@@ -109,6 +109,7 @@ fun playerDebugSections(
                                 "Dropped frames",
                                 runtimeDiagnostics.droppedVideoFrames?.toString() ?: PLAYER_DEBUG_UNAVAILABLE,
                             ),
+                            PlayerDebugRowModel("Position", formatDuration(playbackState.positionMs)),
                             PlayerDebugRowModel(
                                 "Buffer policy",
                                 runtimeDiagnostics.bufferPolicy?.name ?: PLAYER_DEBUG_UNAVAILABLE,

@@ -125,6 +125,7 @@ class PlayerDebugProjectionTest {
                 "Decoded size",
                 "Renderer target",
                 "Dropped frames",
+                "Position",
                 "Buffer policy",
                 "Target / allocated",
                 "Buffered ahead",
@@ -132,6 +133,7 @@ class PlayerDebugProjectionTest {
             ),
             sections.single { section -> section.title == "Runtime" }.rows.map(PlayerDebugRowModel::label),
         )
+        assertEquals("1:05", sections.row("Position").value)
         assertEquals(
             listOf(
                 "Source bitrate",
