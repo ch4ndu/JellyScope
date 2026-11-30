@@ -6,15 +6,19 @@ Setup and commands: [`BUILD.md`](../BUILD.md). Contract ownership:
 ## 1. Define The Change
 
 Before editing, record behavior, affected platforms, observable success, and
-relevant edge cases. Resolve behavior-changing interpretations and obtain
+relevant edge cases; one or two sentences suffice for a small task.
+Resolve behavior-changing interpretations and obtain
 approval before weakening a contract. Check Git status, preserve unrelated work, and read the current
 implementation, tests, owning guide, and known issues. A clean checkout must
 remain understandable without local artifacts.
 
-Consider empty/single and first/last states, extremes, clamping, missing data,
-rapid input, cancellation, stale callbacks, focus restoration, dismissal, Back,
-and platform differences. Do not rely on incidental callback timing or assume
-every case needs an automated test.
+Where relevant to the changed flow, consider empty/single and first/last states,
+extremes, clamping, missing data, rapid input, cancellation, stale callbacks,
+focus restoration, dismissal, Back, and platform differences. Do not rely on
+incidental callback timing or assume
+every case needs an automated test. Expand handling only for a supported input,
+reachable failure, or documented contract; hypothetical cases alone do not
+justify work.
 
 ## 2. Bound Scope And Coordination
 
@@ -23,6 +27,12 @@ Reuse existing domain operations, UI, resources, utilities, and fixtures. Extrac
 repeated knowledge, not merely similar syntax; keep responsibilities cohesive
 and avoid forwarding wrappers, speculative options, and unrelated cleanup.
 Remove code and documentation made obsolete by the change.
+
+Treat solution size and maintenance cost as acceptance criteria. Before adding
+scope, identify the concrete failure or dependency that makes it necessary for
+the requested outcome. Do not add abstractions, configuration, fallback layers,
+or infrastructure for hypothetical future needs. Remove unnecessary expansion;
+seek approval for necessary expansion under the gate below.
 
 ### Complexity Expansion Decision Gate
 
@@ -166,6 +176,9 @@ persistence, security/request shape, durable state transitions, causal
 concurrency, recurring bugs, and complex pure policy warrant consideration, not
 automatic coverage.
 
+Hypothetical edge cases, coverage increases alone, and tests that merely mirror
+the implementation do not justify new tests or fixtures.
+
 Native tvOS SwiftUI code in `tvos-app` has no automated test target. Do not add
 SwiftUI unit, UI, or snapshot tests. Use source tracing and platform builds;
 device checks still require authorization. Preserve the existing Kotlin
@@ -286,6 +299,12 @@ correctness review and authorizes no functional change. Apply the
 Use [`audit.md`](audit.md); Compose-sensitive work also uses
 [`compose-performance-audit.md`](compose-performance-audit.md).
 
+Actionable defect findings name a concrete trigger, reachable path, and
+meaningful consequence. Separate defects introduced by the change from
+pre-existing issues and optional improvements. Check whether the remedy's
+maintenance cost is proportionate to the demonstrated risk. Ask what can be
+removed while preserving the requested behavior and existing contracts.
+
 Review one stable integrated candidate. Separate defect/reachability from remedy
 proportionality, apply accepted findings in one pass, rerun invalidated checks,
 then perform one focused recheck. Material blockers or new scope require a
@@ -315,6 +334,11 @@ unchanged. Broad tasks run the aggregate matrix after integrated review and its
 focused recheck; later repairs rerun invalidated dimensions, or the aggregate
 matrix when shared/build/dependency/package/release inputs invalidate it. Do not
 reopen an unbounded review after that matrix.
+
+Once the requested behavior is verified and applicable checks pass, stop.
+Further hardening, cleanup, or test expansion requires new evidence of a defect
+against the request or an existing contract, or explicit user authorization.
+Do not turn speculative concerns into mandatory follow-up work.
 
 ### Platform-Specific Final Checks
 

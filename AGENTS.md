@@ -26,9 +26,17 @@ Read the current implementation and only the guides relevant to the task.
 
 ## Required Gates
 
+TRIP planning and implementation use the installed
+[`trip-explorer-workflow`](.agents/skills/trip-explorer-workflow/SKILL.md),
+maintained from the upstream `trip-explorer-workflow` package. The legacy
+`TRIP-*` suite and its `codex-*` helpers are retired. Release actions require
+explicit authorization and follow [`RELEASE.md`](docs/RELEASE.md).
+
 All implementation follows the [development workflow](docs/engineering/workflow.md),
 including its scope-expansion and delegation approval rules, single integration
 responsibility, selective-test policy, and limits on Git/release authority.
+Keep changes proportional to the request; follow its evidence requirements for
+scope expansion and its stopping rule.
 Completion requires its [final candidate verification](docs/engineering/workflow.md#7-verify-the-final-candidate)
 and [documentation update rule](docs/engineering/workflow.md#8-maintain-documentation),
 including its [concise writing guidance](docs/engineering/workflow.md#concise-useful-documentation).
