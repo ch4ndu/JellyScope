@@ -92,6 +92,7 @@ class SeerrViewModel(
     private var authToken: SeerrPublicationToken? = null
     private var relatedJob: Job? = null
     private var relatedRevision = 0L
+    private var quickConnectGeneration: Long? = null
     private var visible = false
     private var entrySequence = 0L
 
@@ -110,11 +111,12 @@ class SeerrViewModel(
 
     fun accept(intent: SeerrIntent) {
         observePolicy(observeSessionState().value)
-        if (intent == SeerrIntent.Disposed) {
+        if (intent == SeerrIntent.Paused || intent == SeerrIntent.Disposed) {
             visible = false
             cancelRelated()
             cancelLibrary()
-            cancelAuth()
+            val quickConnectActive = state.value.connection.authenticating && quickConnectGeneration == managementGeneration
+            if (intent == SeerrIntent.Disposed || !quickConnectActive) cancelAuth()
             return
         }
         if (!state.value.ownerValid) return
@@ -360,7 +362,7 @@ class SeerrViewModel(
                 }
                 updateDetail { it.copy(focusedId = intent.id) }
             }
-            SeerrIntent.Disposed -> Unit
+            SeerrIntent.Paused, SeerrIntent.Disposed -> Unit
         }
     }
 
@@ -610,6 +612,7 @@ class SeerrViewModel(
         cancelReads()
         managementJob?.cancel()
         val generation = ++managementGeneration
+        quickConnectGeneration = generation
         authToken = captured
         connection { it.copy(busy = true, authenticating = true, error = null, credentialRevision = it.credentialRevision + 1) }
         managementJob =

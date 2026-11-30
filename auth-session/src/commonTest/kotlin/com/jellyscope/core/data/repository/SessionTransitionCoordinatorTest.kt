@@ -201,7 +201,7 @@ class SessionTransitionCoordinatorTest {
 
             withTimeout(1.seconds) {
                 coordinator.commitSwitch(
-                    currentAccountIdentity = current,
+                    currentAccountIdentity = { current },
                     load = {
                         participant.events += "load"
                         val stored = storedSession(replacement)
@@ -247,7 +247,7 @@ class SessionTransitionCoordinatorTest {
             coordinator.commitLoggedIn(
                 session = stored.toDomain(),
                 authenticationAttempt = null,
-                previousAccountIdentity = account,
+                currentAccountIdentity = { account },
                 persist = {
                     participant.events += "persist"
                     snapshot
@@ -286,7 +286,7 @@ class SessionTransitionCoordinatorTest {
                 coordinator.commitLoggedIn(
                     session = storedSession(current).toDomain(),
                     authenticationAttempt = null,
-                    previousAccountIdentity = current,
+                    currentAccountIdentity = { current },
                     persist = { throw IllegalStateException("persist failed") },
                     publish = { _, _ -> published = true },
                 )
@@ -314,7 +314,7 @@ class SessionTransitionCoordinatorTest {
 
             assertFailsWith<IllegalStateException> {
                 coordinator.commitSwitch(
-                    currentAccountIdentity = current,
+                    currentAccountIdentity = { current },
                     load = { throw IllegalStateException("load failed") },
                     publish = { _, _ -> published = true },
                 )
@@ -345,7 +345,7 @@ class SessionTransitionCoordinatorTest {
 
             assertFailsWith<IllegalStateException> {
                 coordinator.commitSwitch(
-                    currentAccountIdentity = current,
+                    currentAccountIdentity = { current },
                     load = {
                         loaded = true
                         val stored = storedSession(replacement)

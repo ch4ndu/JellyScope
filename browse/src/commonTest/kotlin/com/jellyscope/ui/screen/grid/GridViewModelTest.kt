@@ -189,45 +189,31 @@ class GridViewModelTest {
         }
 
     @Test
-    fun sortCompletingAfterANewerLoadDoesNotOverwriteContent() =
+    fun retryFromErrorRequestsTheRibbonOnceWhileLoading() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
             Dispatchers.setMain(dispatcher)
             try {
-                val repository =
-                    GridMediaRepository(
-                        Result.success(
-                            listOf(
-                                media(id = "b", name = "Beta"),
-                                media(id = "a", name = "Alpha"),
-                            ),
-                        ),
-                    )
+                val repository = GridMediaRepository(Result.failure(IllegalStateException()))
                 val viewModel = repository.gridViewModel(HomeRow.RecentlyAdded, dispatcher)
                 advanceUntilIdle()
+                assertEquals(true, assertIs<GridUiState.Error>(viewModel.state.value).retryable)
+                assertEquals(1, repository.ribbonRequests.size)
 
-                // Start a sort, then invalidate it with a reload before it commits.
-                viewModel.accept(GridIntent.SetSort(GridSort.Title))
+                viewModel.accept(GridIntent.Retry)
+                assertIs<GridUiState.Loading>(viewModel.state.value)
                 viewModel.accept(GridIntent.Retry)
                 advanceUntilIdle()
 
-                // The reload republished content; the older sort must not have
-                // overwritten it with cards mapped from the pre-reload snapshot.
-                val content = viewModel.state.value as GridUiState.Content
-                assertEquals(2, content.items.size)
+                assertEquals(2, repository.ribbonRequests.size)
             } finally {
                 Dispatchers.resetMain()
             }
         }
 
     @Test
-    fun aLoadRacingASortDoesNotDropThePersistedUserChoice() =
+    fun retryFromContentSkipsReloadAndPreservesTheSelectedSort() =
         runTest {
-            // Regression: the persistence write records user INTENT, so a
-            // concurrent load() must not cancel it. Guarding that write on the
-            // shared load/sort generation silently skipped it, leaving the
-            // displayed sort diverged from the persisted one after relaunch —
-            // the same class of defect the guard exists to close.
             val dispatcher = StandardTestDispatcher(testScheduler)
             Dispatchers.setMain(dispatcher)
             try {
@@ -248,6 +234,7 @@ class GridViewModelTest {
                 viewModel.accept(GridIntent.Retry)
                 advanceUntilIdle()
 
+                assertEquals(1, repository.ribbonRequests.size)
                 assertEquals(GridSort.Title.name, store.savedSort("server-1:${HomeRow.RecentlyAdded.name}"))
                 assertEquals(GridSort.Title, (viewModel.state.value as GridUiState.Content).sort)
             } finally {

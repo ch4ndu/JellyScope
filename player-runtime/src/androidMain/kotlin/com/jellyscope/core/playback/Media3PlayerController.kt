@@ -783,7 +783,7 @@ class Media3PlayerController(
                 exoPlayer.setMediaItem(livePlan.toMediaItem(liveSubtitleAsset))
                 exoPlayer.seekTo(resumeMs)
                 exoPlayer.prepare()
-                if (playIntent && playbackFocusAdmitted && !initialAudioGate) exoPlayer.play()
+                if (playIntent && playbackFocusAdmitted && !initialAudioGate && !resumeAfterTransientFocusLoss) exoPlayer.play()
             }
     }
 
@@ -1400,6 +1400,9 @@ class Media3PlayerController(
         val plan = lastPlan ?: return false
         val generation = playbackGeneration
         val resumeMs = exoPlayer.safePosition().coerceAtLeast(0L)
+        pendingEmbeddedAudioSelection = null
+        initialAudioGate = false
+        audioActivationConfirmation.clear()
         audioDisabledForOutputFailure = true
         recoveringFromAudioOutputFailure = true
         exoPlayer.trackSelectionParameters =
@@ -1417,13 +1420,18 @@ class Media3PlayerController(
         audioRecoveryJob?.cancel()
         audioRecoveryJob =
             scope.launch {
-                if (!media3RecoveryIsCurrent(released, generation, playbackGeneration, lastPlan === plan)) return@launch
-                subtitleActivationConfirmation.beginForPlan(plan, plan.subtitleAsset)
+                if (released || generation != playbackGeneration) return@launch
+                val livePlan = lastPlan?.takeIf { it.itemId == plan.itemId } ?: return@launch
+                subtitleActivationConfirmation.beginForPlan(livePlan, livePlan.subtitleAsset)
                 exoPlayer.stop()
-                exoPlayer.setMediaItem(plan.toMediaItem(plan.subtitleAsset))
+                exoPlayer.setMediaItem(livePlan.toMediaItem(livePlan.subtitleAsset))
                 exoPlayer.seekTo(resumeMs)
                 exoPlayer.prepare()
-                if (playIntent && playbackFocusAdmitted && !initialAudioGate) exoPlayer.play()
+                if (playIntent && !playbackFocusAdmitted) {
+                    play()
+                } else if (playIntent && !resumeAfterTransientFocusLoss) {
+                    exoPlayer.play()
+                }
             }
         return true
     }

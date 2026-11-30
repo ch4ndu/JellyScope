@@ -81,7 +81,9 @@ internal fun TvPickerOverlay(
     TvFocusTrapEffect()
 
     LaunchedEffect(content.pickerVisible, content.backendSwitchInProgress) {
-        firstRowRequester.requestFocusSafely()
+        if (!firstRowRequester.requestFocusSafely()) {
+            requestTvFocusWithRetry { firstRowRequester.requestFocusSafely() }
+        }
     }
 
     Box(

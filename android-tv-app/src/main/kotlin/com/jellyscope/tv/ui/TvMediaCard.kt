@@ -2,7 +2,6 @@
 
 package com.jellyscope.tv.ui
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -31,7 +31,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
-import coil3.toBitmap
+import coil3.SingletonImageLoader
+import coil3.compose.LocalPlatformContext
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.tv.R
 import com.jellyscope.ui.adaptive.tileScaled
@@ -57,7 +58,7 @@ internal fun TvMediaCard(
     onFocused: () -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onPosterLoaded: ((Bitmap) -> Unit)? = null,
+    onPosterLoaded: ((artworkKey: String, sample: TvAmbientArtworkSample) -> Unit)? = null,
     focusRequester: FocusRequester? = null,
     focusChildModifier: Modifier = Modifier,
     onPlayDirect: (() -> Unit)? = null,
@@ -67,7 +68,16 @@ internal fun TvMediaCard(
     val focusedScale = if (LocalTvFocusZoomEnabled.current) 1.1f else 1f
     // Wide cards crop portrait posters badly; prefer the backdrop.
     val imageUrl = if (wide) item.backdropUrl ?: item.imageUrl else item.imageUrl
-    val loadedPosterBitmap = remember(item.id, imageUrl) { mutableStateOf<Bitmap?>(null) }
+    val artworkKey =
+        if (onPosterLoaded != null) {
+            remember(session.serverId, session.userId, item.id, wide, imageUrl, item.backdropUrl, item.imageRef) {
+                item.ambientImageCacheKey("${session.serverId}|${session.userId}", wide)
+            }
+        } else {
+            null
+        }
+    val loadedPoster =
+        artworkKey?.let { remember(session, it, imageUrl) { mutableStateOf<TvAmbientArtworkSample?>(null) } }
 
     Column(
         modifier =
@@ -96,12 +106,9 @@ internal fun TvMediaCard(
                             }
                     }.onFocusChanged { state ->
                         if (state.isFocused) {
-                            // Coil does not re-run onSuccess merely because an
-                            // already-composed card regains focus. Re-publish
-                            // its decoded bitmap so the bounded ambient cache
-                            // can recover after eviction without another fetch.
-                            loadedPosterBitmap.value?.let { bitmap ->
-                                onPosterLoaded?.invoke(bitmap)
+                            // A composed card can regain focus without another image success.
+                            if (artworkKey != null) {
+                                loadedPoster?.value?.let { sample -> onPosterLoaded?.invoke(artworkKey, sample) }
                             }
                             onFocused()
                         }
@@ -112,11 +119,6 @@ internal fun TvMediaCard(
                 if (artwork != null) {
                     artwork()
                 } else if (imageUrl != null) {
-                    // Decode at the size the card is drawn at. A 1080p TV draws this
-                    // card ~210px wide; it used to decode every poster at a fixed
-                    // 480x720 — 5.2x the pixels — by upscaling a 300px download and
-                    // then letting the GPU scale it back down. Both the decode and
-                    // the palette bitmap below shrink with it.
                     val density = LocalDensity.current
                     val aspect = if (wide) CardImageAspect.Wide else CardImageAspect.Poster
                     val cardWidth = (if (wide) TvDimens.libraryWidth else TvDimens.posterWidth).tileScaled()
@@ -136,26 +138,26 @@ internal fun TvMediaCard(
                             ?.takeIf { usesPrimaryImage }
                             ?.let { ref -> authenticatedImageRequest(ref, session, decode) }
                             ?: authenticatedImageRequest(imageUrl, session, decode)
-                    AsyncImage(
-                        model = request,
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                        onSuccess = { state ->
-                            onPosterLoaded?.let { callback ->
-                                val image = state.result.image
-                                val bitmap =
-                                    image.toBitmap(
-                                        width = image.width.coerceAtLeast(1),
-                                        height = image.height.coerceAtLeast(1),
-                                    )
-                                loadedPosterBitmap.value = bitmap
-                                callback(
-                                    bitmap,
-                                )
-                            }
-                        },
-                    )
+                    val imageLoader = SingletonImageLoader.get(LocalPlatformContext.current)
+                    key(artworkKey) {
+                        AsyncImage(
+                            model = request,
+                            imageLoader = imageLoader,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                            onSuccess =
+                                if (onPosterLoaded != null && artworkKey != null && loadedPoster != null) {
+                                    {
+                                        val sample = TvAmbientArtworkSample(request, imageLoader)
+                                        loadedPoster.value = sample
+                                        onPosterLoaded(artworkKey, sample)
+                                    }
+                                } else {
+                                    null
+                                },
+                        )
+                    }
                 } else {
                     Box(
                         modifier =

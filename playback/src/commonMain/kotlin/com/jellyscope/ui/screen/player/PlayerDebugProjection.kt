@@ -6,7 +6,7 @@ import com.jellyscope.core.domain.playback.PlaybackOutputColor
 import com.jellyscope.core.domain.playback.PlaybackOutputColorConversion
 import com.jellyscope.core.domain.playback.PlaybackRendererRange
 import com.jellyscope.core.domain.playback.PlaybackRuntimeDiagnostics
-import com.jellyscope.core.domain.playback.PlaybackState
+import com.jellyscope.core.domain.playback.PlaybackStatus
 import com.jellyscope.core.domain.playback.PlaybackVideoDecodingMode
 import com.jellyscope.core.domain.playback.PlayerBackend
 
@@ -23,9 +23,10 @@ data class PlayerDebugRowModel(
 
 fun playerDebugSections(
     debugInfo: PlayerDebugInfo?,
-    playbackState: PlaybackState,
+    playbackStatus: PlaybackStatus,
     runtimeDiagnostics: PlaybackRuntimeDiagnostics,
     mpvLabels: PlayerDebugMpvLabels,
+    playbackPositionMs: Long = 0L,
 ): List<PlayerDebugSection> {
     if (debugInfo == null) {
         return listOf(
@@ -34,7 +35,7 @@ fun playerDebugSections(
                 rows =
                     listOf(
                         PlayerDebugRowModel("Playback info", "Unavailable"),
-                        PlayerDebugRowModel("Status", playbackState.status.name),
+                        PlayerDebugRowModel("Status", playbackStatus.name),
                     ),
             ),
         )
@@ -72,7 +73,7 @@ fun playerDebugSections(
                     )
                     add(PlayerDebugRowModel("Rebuffers", runtimeDiagnostics.rebufferSummary()))
                     add(PlayerDebugRowModel("Audio underruns", runtimeDiagnostics.underrunSummary()))
-                    add(PlayerDebugRowModel("Status", playbackState.status.name))
+                    add(PlayerDebugRowModel("Status", playbackStatus.name))
                 },
         ),
         PlayerDebugSection(
@@ -109,7 +110,7 @@ fun playerDebugSections(
                                 "Dropped frames",
                                 runtimeDiagnostics.droppedVideoFrames?.toString() ?: PLAYER_DEBUG_UNAVAILABLE,
                             ),
-                            PlayerDebugRowModel("Position", formatDuration(playbackState.positionMs)),
+                            PlayerDebugRowModel("Position", formatDuration(playbackPositionMs)),
                             PlayerDebugRowModel(
                                 "Buffer policy",
                                 runtimeDiagnostics.bufferPolicy?.name ?: PLAYER_DEBUG_UNAVAILABLE,

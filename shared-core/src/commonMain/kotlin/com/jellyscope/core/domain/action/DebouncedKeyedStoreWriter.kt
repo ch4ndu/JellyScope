@@ -41,7 +41,7 @@ internal class DebouncedKeyedStoreWriter<K : Any, V : Any>(
     private val jobs = mutableMapOf<K, Job>()
     private var latest: Deferred<Unit>? = null
 
-    // Guards only the visible requests and handoff flags; never held across suspension, writes,
+    // Guards the latest completion, visible requests and handoff flags; never held across suspension, writes,
     // job cancellation, or Deferred completion. The coroutine mutex may take it, never the reverse.
     private val visibilityLock = ReentrantLock()
     private val visible = mutableMapOf<K, PendingWrite<V>>()
@@ -51,10 +51,10 @@ internal class DebouncedKeyedStoreWriter<K : Any, V : Any>(
         value: V,
     ): Deferred<Unit> {
         val completion = CompletableDeferred<Unit>()
-        latest = completion
         val request = PendingWrite(value, completion)
         // Publish and dispatch together so publication order matches enqueue order.
         visibilityLock.withVisibilityLock {
+            latest = completion
             visible[key] = request
             val enqueue =
                 scope.launch(writeDispatcher) {
@@ -85,11 +85,11 @@ internal class DebouncedKeyedStoreWriter<K : Any, V : Any>(
     /** Latest value submitted for [key] whose write has not yet terminated. */
     fun outstanding(key: K): V? = visibilityLock.withVisibilityLock { visible[key]?.value }
 
-    fun latestWrite(): Deferred<Unit>? = latest
+    fun latestWrite(): Deferred<Unit>? = visibilityLock.withVisibilityLock { latest }
 
     fun drainLatest(timeoutMs: Long): Job =
         scope.launch(writeDispatcher) {
-            val deferred = latest ?: return@launch
+            val deferred = latestWrite() ?: return@launch
             withTimeoutOrNull(timeoutMs) {
                 try {
                     deferred.await()

@@ -2,7 +2,6 @@
 
 package com.jellyscope.tv.ui
 
-import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -226,24 +225,20 @@ private fun metadataLine(parts: List<String>): String {
     return line
 }
 
-private const val POSTER_BITMAP_CACHE_SIZE = 24
+private const val POSTER_SAMPLE_CACHE_SIZE = 24
 internal const val HERO_SETTLE_MS = 220L
 internal const val BACKDROP_PREFETCH_DEBOUNCE_MS = 120L
 
-// Retains the most recently decoded poster bitmaps keyed by item id. A single
-// slot only held the last-loaded tile, so focusing a card whose poster had
-// already decoded (overwritten by later tiles) found no bitmap and the ambient
-// color never updated past the first item. A small keyed cache bridges the gap
-// between "poster decoded" and "card focused later".
-internal class PosterBitmapSlot {
-    private val bitmaps = LruCache<String, Bitmap>(POSTER_BITMAP_CACHE_SIZE)
+// Remembers successful card requests that arrive before their item becomes the hero.
+internal class PosterSampleSlot {
+    private val samples = LruCache<String, TvAmbientArtworkSample>(POSTER_SAMPLE_CACHE_SIZE)
 
     fun update(
-        itemId: String,
-        bitmap: Bitmap,
+        artworkKey: String,
+        sample: TvAmbientArtworkSample,
     ) {
-        bitmaps.put(itemId, bitmap)
+        samples.put(artworkKey, sample)
     }
 
-    fun bitmapFor(itemId: String): Bitmap? = bitmaps.get(itemId)
+    fun sampleFor(artworkKey: String): TvAmbientArtworkSample? = samples.get(artworkKey)
 }

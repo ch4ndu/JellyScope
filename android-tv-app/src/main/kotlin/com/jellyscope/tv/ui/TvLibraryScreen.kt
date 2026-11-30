@@ -405,8 +405,9 @@ internal fun TvLibraryContent(
     onAmbientPresentationChanged: (TvHeroAmbientPresentation) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var focusedItem by remember { mutableStateOf<MediaCardUi?>(null) }
-    var heroItem by remember { mutableStateOf<MediaCardUi?>(null) }
+    var focusedCard by remember { mutableStateOf<Pair<MediaCardUi, Boolean>?>(null) }
+    var heroCard by remember { mutableStateOf<Pair<MediaCardUi, Boolean>?>(null) }
+    val heroItem = heroCard?.first
     var sortPickerOpen by rememberSaveable { mutableStateOf(false) }
     var filterPickerOpen by rememberSaveable { mutableStateOf(false) }
     val sortButtonRequester = remember { FocusRequester() }
@@ -415,16 +416,17 @@ internal fun TvLibraryContent(
     val gridFocusRequester = remember { FocusRequester() }
     val loadingFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(focusedItem) {
-        val target = focusedItem ?: return@LaunchedEffect
-        if (heroItem != null && heroItem?.id != target.id) delay(HERO_SETTLE_MS)
-        heroItem = target
+    LaunchedEffect(focusedCard) {
+        val target = focusedCard ?: return@LaunchedEffect
+        if (heroItem != null && heroItem.id != target.first.id) delay(HERO_SETTLE_MS)
+        heroCard = target
     }
     val heroVisible = showGridHero && state.items.isNotEmpty()
     val ambientState =
         rememberTvHeroAmbientState(
             item = heroItem.takeIf { heroVisible },
             surface = TvHeroAmbientSurface.Library,
+            wide = heroCard?.second == true,
             accountKey = "${session.serverId}|${session.userId}",
         )
     SideEffect {
@@ -475,7 +477,7 @@ internal fun TvLibraryContent(
     val currentBrowseState = rememberUpdatedState(state)
     LaunchedEffect(Unit) {
         snapshotFlow {
-            val currentId = focusedItem?.id ?: return@snapshotFlow null to null
+            val currentId = focusedCard?.first?.id ?: return@snapshotFlow null to null
             val browseState = currentBrowseState.value
             when {
                 browseState.isLoading || browseState.isLoadingMore -> currentId to null
@@ -752,9 +754,9 @@ internal fun TvLibraryContent(
                 onLoadMore = onLoadMore,
                 onItemSelected = onItemSelected,
                 onItemPlayDirect = onItemPlayDirect,
-                onItemFocused = { item -> focusedItem = item },
+                onItemFocused = { item, wide -> focusedCard = item to wide },
                 onFocusRegionChanged = onFocusRegionChanged,
-                onPosterLoaded = ambientState.onPosterLoaded,
+                onPosterLoaded = if (heroVisible) ambientState.onPosterLoaded else null,
                 modifier = Modifier.weight(1f),
             )
         }

@@ -75,7 +75,7 @@ fun AdaptiveNavRail(
                 Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(
-                        WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical),
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start),
                     ).padding(vertical = Dimensions.adaptiveNavRailVerticalPadding),
             verticalArrangement = Arrangement.spacedBy(Dimensions.contentSpacing),
         ) {

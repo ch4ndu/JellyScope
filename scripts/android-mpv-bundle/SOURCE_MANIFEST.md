@@ -73,8 +73,12 @@ disappears or a pinned artifact changes,
 refresh the source record before publishing. A Maven POM alone is not a native
 corresponding-source notice.
 
-The project wrapper additionally carries `stopped-surface-detach`: native
-status-preserving Surface retirement, output-destruction confirmation and an
-INT64 event-drain marker. Its corresponding source is the project's
-`android-libmpv/src/main` tree at the candidate revision. It does not change
-the native bundle libraries; upstream mpv/FFmpeg source revisions are unchanged.
+The project wrapper additionally carries `stopped-surface-detach` (native
+status-preserving Surface retirement, attach-failure cleanup,
+output-destruction confirmation and a single-registration INT64 event-drain
+marker), `process-app-ctx-ref` (process-lifetime FFmpeg Android
+application-context global reference), and `confirmed-stop-status`
+(`stopPlayback()` returning `mpv_command("stop")`'s native status). Their
+corresponding source is the project's `android-libmpv/src/main` tree at the
+candidate revision. They do not change the native bundle libraries; upstream
+mpv/FFmpeg source revisions are unchanged.

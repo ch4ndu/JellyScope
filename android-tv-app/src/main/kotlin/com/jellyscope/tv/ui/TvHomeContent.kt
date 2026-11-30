@@ -2,7 +2,6 @@
 
 package com.jellyscope.tv.ui
 
-import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -87,8 +86,8 @@ internal fun TvHomeContent(
     restoredFocusViewAll: Boolean,
     ambientPresentation: TvHeroAmbientPresentation,
     onRetry: (HomeRow) -> Unit,
-    onFocusedItem: (MediaCardUi, HomeRow) -> Unit,
-    onPosterLoaded: (String, Bitmap) -> Unit,
+    onFocusedItem: (MediaCardUi, HomeRow, Boolean) -> Unit,
+    onPosterLoaded: ((String, TvAmbientArtworkSample) -> Unit)?,
     onItemSelected: (MediaCardUi) -> Unit,
     onItemPlayDirect: (MediaCardUi) -> Unit,
     onViewAllSelected: (HomeRow) -> Unit,
@@ -467,7 +466,7 @@ internal fun TvHomeContent(
                                     focusedLoadingRow = null
                                     lastFocusedRow = homeRow
                                     contentFocusEstablished = true
-                                    onFocusedItem(item, homeRow)
+                                    onFocusedItem(item, homeRow, rowSpec.wide)
                                 },
                                 onLoadingPlaceholderFocused = {
                                     val target = focusTarget

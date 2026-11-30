@@ -29,8 +29,11 @@ class WatchNextSyncWorker(
             runCatching { GlobalContext.get() }
                 .getOrElse { return Result.retry() }
         val loggedIn =
-            awaitLoggedInSession(observeSessionStateUseCase = koin.get())
-                ?: return Result.retry()
+            when (val state = awaitSessionState(koin.get())) {
+                is SessionState.LoggedIn -> state
+                is SessionState.LoggedOut -> return Result.success()
+                SessionState.Restoring -> return Result.retry()
+            }
         val registry = koin.get<ServerScopedStoreRegistry>()
         val lease = registry.acquireWorkLease(loggedIn.session.accountIdentity(), loggedIn.boundaryEpoch) ?: return Result.retry()
 
@@ -54,13 +57,11 @@ class WatchNextSyncWorker(
         )
     }
 
-    private suspend fun awaitLoggedInSession(observeSessionStateUseCase: ObserveSessionStateUseCase): SessionState.LoggedIn? {
+    private suspend fun awaitSessionState(observeSessionStateUseCase: ObserveSessionStateUseCase): SessionState {
         val stateFlow = observeSessionStateUseCase()
-        val restoredState =
-            withTimeoutOrNull(SESSION_RESTORE_TIMEOUT) {
-                stateFlow.first { state -> state !is SessionState.Restoring }
-            } ?: stateFlow.value
-        return restoredState as? SessionState.LoggedIn
+        return withTimeoutOrNull(SESSION_RESTORE_TIMEOUT) {
+            stateFlow.first { state -> state !is SessionState.Restoring }
+        } ?: stateFlow.value
     }
 }
 

@@ -59,6 +59,7 @@ JellyScope-owned files remain available under MPL-2.0 and are additionally
 distributed under GPL-3.0 for this Larger Work through MPL-2.0 Section 3.3.
 This notice does not replace the license texts or `SOURCE_MANIFEST.md`.
 
-Project wrapper patch `stopped-surface-detach` is recorded in
-[wrapper provenance](../../android-libmpv/UPSTREAM.md); it changes the project
+Project wrapper patches `stopped-surface-detach`, `process-app-ctx-ref`, and
+`confirmed-stop-status` are recorded in
+[wrapper provenance](../../android-libmpv/UPSTREAM.md); they change the project
 JNI bridge and Kotlin adapter, not the pinned native dependency graph.

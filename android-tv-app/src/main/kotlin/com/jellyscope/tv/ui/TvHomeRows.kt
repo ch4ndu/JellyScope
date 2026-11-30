@@ -2,7 +2,6 @@
 
 package com.jellyscope.tv.ui
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.BringIntoViewSpec
@@ -72,7 +71,7 @@ internal fun TvHomeRow(
     onLoadingPlaceholderReplaced: () -> Unit,
     onRetryFocused: () -> Unit,
     onViewAllFocused: () -> Unit,
-    onPosterLoaded: (String, Bitmap) -> Unit,
+    onPosterLoaded: ((String, TvAmbientArtworkSample) -> Unit)?,
     onItemSelected: (MediaCardUi) -> Unit,
     onItemPlayDirect: (MediaCardUi) -> Unit,
     onViewAllSelected: () -> Unit,
@@ -261,12 +260,6 @@ internal fun TvHomeRow(
                             }
                         val onItemClick = remember(item, onItemSelected) { { onItemSelected(item) } }
                         val onItemPlay = remember(item, onItemPlayDirect) { { onItemPlayDirect(item) } }
-                        val onItemPosterLoad =
-                            remember(item.id, onPosterLoaded) {
-                                { bitmap: Bitmap ->
-                                    onPosterLoaded(item.id, bitmap)
-                                }
-                            }
                         TvMediaCard(
                             session = session,
                             item = item,
@@ -276,7 +269,7 @@ internal fun TvHomeRow(
                                 rowFocusScope.onChildFocused(itemKey, TvFocusTargetKind.Item, index)
                                 onFocusedItem(item)
                             },
-                            onPosterLoaded = onItemPosterLoad,
+                            onPosterLoaded = onPosterLoaded,
                             onClick = onItemClick,
                             onPlayDirect = onItemPlay,
                         )

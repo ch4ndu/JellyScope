@@ -13,6 +13,7 @@ import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.network.ktor3.KtorNetworkFetcherFactory
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import coil3.size.Precision
 import coil3.size.Scale
 import com.jellyscope.core.data.local.AccountScopedClearableStore
@@ -221,6 +222,7 @@ internal class LauncherImageScope(
                 ?.size(LauncherStyle.HERO_MAX_WIDTH, LauncherStyle.HERO_MAX_HEIGHT)
                 ?.scale(Scale.FIT)
                 ?.precision(Precision.EXACT)
+                ?.allowHardware(false)
                 ?.build()
         }
 

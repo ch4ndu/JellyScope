@@ -197,6 +197,14 @@ class SafeDiagnosticsTest {
 
     @Test
     fun unknownAndFreeformCaptureIntentMessagesRemainRejected() {
+        listOf('\t', '\n', '\r').forEach { separator ->
+            assertNull(
+                LogScrubber.capture(
+                    DiagnosticTag.AmbientColor.wireValue,
+                    "stage=ambient-color event=failed${separator}itemId=private",
+                ),
+            )
+        }
         assertNull(LogScrubber.capture("UnknownProducer", "stage=repository event=failed"))
         assertNull(
             LogScrubber.capture(

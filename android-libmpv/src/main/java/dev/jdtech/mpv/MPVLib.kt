@@ -108,6 +108,12 @@ class MPVLib private constructor(nativePtr: Long) {
     }
     private external fun nativeSetSurfaceDetachFence(instance: Long, sequence: Long): Int
 
+    fun stopPlayback(): Int {
+        checkCreated()
+        return nativeStopPlayback(nativeInstance)
+    }
+    private external fun nativeStopPlayback(instance: Long): Int
+
     fun command(cmd: Array<String>) {
         checkCreated()
         nativeCommand(nativeInstance, cmd)

@@ -24,7 +24,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +64,8 @@ import com.jellyscope.ui.screen.player.playerDebugMpvLabels
 import com.jellyscope.ui.screen.player.playerDebugSections
 import com.jellyscope.ui.theme.LocalJellyfinPalette
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.jellyscope.ui.component.DetailBodyStyle as TvBodyStyle
 import com.jellyscope.ui.component.DetailSecondaryStyle as TvSecondaryStyle
 import com.jellyscope.ui.component.DetailText as TvText
@@ -121,14 +122,27 @@ private fun TvDebugMenuContent(
     playbackStateFlow: StateFlow<PlaybackState>,
     runtimeDiagnosticsFlow: StateFlow<PlaybackRuntimeDiagnostics>,
 ) {
-    val playback by playbackStateFlow.collectAsStateWithLifecycle()
+    val playbackDebugFlow =
+        remember(playbackStateFlow) {
+            playbackStateFlow
+                .map { state -> state.status to (state.positionMs.coerceAtLeast(0L) / 1_000L) * 1_000L }
+                .distinctUntilChanged()
+        }
+    val initialPlaybackDebug =
+        remember(playbackStateFlow) {
+            playbackStateFlow.value.let { state ->
+                state.status to (state.positionMs.coerceAtLeast(0L) / 1_000L) * 1_000L
+            }
+        }
+    val playbackDebug by playbackDebugFlow.collectAsStateWithLifecycle(initialValue = initialPlaybackDebug)
     val runtimeDiagnostics by runtimeDiagnosticsFlow.collectAsStateWithLifecycle()
     val mpvLabels = playerDebugMpvLabels()
     val genericRows =
-        remember(debugInfo, playback, runtimeDiagnostics, mpvLabels) {
+        remember(debugInfo, playbackDebug, runtimeDiagnostics, mpvLabels) {
             playerDebugSections(
                 debugInfo = debugInfo,
-                playbackState = playback,
+                playbackStatus = playbackDebug.first,
+                playbackPositionMs = playbackDebug.second,
                 runtimeDiagnostics = runtimeDiagnostics,
                 mpvLabels = mpvLabels,
             ).flatMap(PlayerDebugSection::rows)
@@ -629,8 +643,9 @@ internal fun TvPlayerError(
     // select button acts on it without an extra click (Retry when retryable,
     // otherwise Cancel).
     LaunchedEffect(retryable) {
-        withFrameNanos { }
-        primaryActionRequester.requestFocusSafely()
+        if (!primaryActionRequester.requestFocusSafely()) {
+            requestTvFocusWithRetry { primaryActionRequester.requestFocusSafely() }
+        }
     }
     Column(
         modifier =

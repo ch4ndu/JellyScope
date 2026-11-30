@@ -71,7 +71,7 @@ class GridViewModel(
 
     fun accept(intent: GridIntent) {
         when (intent) {
-            GridIntent.Retry -> retry()
+            GridIntent.Retry -> if ((_state.value as? GridUiState.Error)?.retryable == true) load()
             is GridIntent.SetSort -> setSort(intent.sort)
             GridIntent.BuildShuffleQueue -> {
                 accept(GridIntent.BuildShuffleQueue)
@@ -80,10 +80,6 @@ class GridViewModel(
     }
 
     init {
-        load()
-    }
-
-    private fun retry() {
         load()
     }
 

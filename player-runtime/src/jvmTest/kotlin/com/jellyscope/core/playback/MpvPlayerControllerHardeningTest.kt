@@ -294,15 +294,12 @@ class MpvPlayerControllerHardeningTest {
     }
 
     @Test
-    fun endFileErrorWithoutSubtitleAttachmentFailsWithNativeClassification() {
+    fun ownedStartupErrorBeforeFileLoadedFailsWithNativeClassification() {
         val lib = HardeningLibMpv(tracks = listOf(videoTrack))
         withController(lib) { controller ->
             controller.prepare(playbackPlan())
             val entryId = lib.currentPlaylistEntryId
             lib.enqueueStart(entryId)
-            lib.enqueueFileLoaded()
-            waitUntil { controller.playbackState.value.status == PlaybackStatus.Paused }
-
             lib.enqueueEnd(entryId, LibMpv.END_FILE_REASON_ERROR, LibMpv.MPV_ERROR_LOADING_FAILED)
             waitUntil { controller.playbackState.value.status == PlaybackStatus.Failed }
 
@@ -311,13 +308,14 @@ class MpvPlayerControllerHardeningTest {
     }
 
     @Test
-    fun endFileNativeUnsupportedCodesReachUnsupportedMedia() {
+    fun loadedErrorsWithUnresolvedPlaylistEntryReachUnsupportedMedia() {
         listOf(
             LibMpv.MPV_ERROR_NOTHING_TO_PLAY,
             LibMpv.MPV_ERROR_UNKNOWN_FORMAT,
             LibMpv.MPV_ERROR_UNSUPPORTED,
         ).forEach { nativeCode ->
             val lib = HardeningLibMpv(tracks = listOf(videoTrack))
+            lib.playlistEntryAvailable.set(false)
             withController(lib) { controller ->
                 controller.prepare(playbackPlan())
                 val entryId = lib.currentPlaylistEntryId

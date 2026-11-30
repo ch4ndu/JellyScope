@@ -354,7 +354,10 @@ fun SeerrDetailContent(
                         Text(stringResource(Res.string.seerr_cast), modifier = content, style = MaterialTheme.typography.titleLarge)
                         val castScroll = rememberLazyListState(state.castScroll.index, state.castScroll.offset)
                         LaunchedEffect(castScroll) {
-                            snapshotFlow { SeerrScrollPosition(castScroll.firstVisibleItemIndex, castScroll.firstVisibleItemScrollOffset) }
+                            snapshotFlow {
+                                if (castScroll.isScrollInProgress) return@snapshotFlow null
+                                SeerrScrollPosition(castScroll.firstVisibleItemIndex, castScroll.firstVisibleItemScrollOffset)
+                            }.filterNotNull()
                                 .distinctUntilChanged()
                                 .collect { onIntent(SeerrIntent.RememberCastScroll(it)) }
                         }
@@ -632,7 +635,10 @@ private fun SeerrSimilarContent(
 ) {
     val scroll = rememberLazyListState(state.related.scroll.index, state.related.scroll.offset)
     LaunchedEffect(scroll) {
-        snapshotFlow { SeerrScrollPosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset) }
+        snapshotFlow {
+            if (scroll.isScrollInProgress) return@snapshotFlow null
+            SeerrScrollPosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset)
+        }.filterNotNull()
             .distinctUntilChanged()
             .collect { onIntent(SeerrIntent.RememberRelatedScroll(it)) }
     }
@@ -691,6 +697,8 @@ private fun SeerrSimilarContent(
                     onClick = {
                         if (state.relatedEnabled) {
                             onIntent(SeerrIntent.Focused("similar:${row.id}"))
+                            val position = SeerrScrollPosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset)
+                            onIntent(SeerrIntent.RememberRelatedScroll(position))
                             onIntent(SeerrIntent.OpenSimilar(row.id))
                         }
                     },
@@ -748,7 +756,10 @@ private fun SeerrSeasonsContent(
     } else {
         val scroll = rememberLazyListState(state.seasonScroll.index, state.seasonScroll.offset)
         LaunchedEffect(scroll) {
-            snapshotFlow { SeerrScrollPosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset) }
+            snapshotFlow {
+                if (scroll.isScrollInProgress) return@snapshotFlow null
+                SeerrScrollPosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset)
+            }.filterNotNull()
                 .distinctUntilChanged()
                 .collect { onIntent(SeerrIntent.RememberSeasonScroll(it)) }
         }

@@ -13,6 +13,6 @@ struct MPVInstance {
     std::atomic<bool> event_thread_request_exit;
 
     jobject javaObject;
-    jobject appCtx;
+    bool surface_detach_fence_observed = false;
     jobject surface;
 };

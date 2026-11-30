@@ -13,6 +13,7 @@ import com.jellyscope.core.data.local.ServerScopedStoreRegistry
 import com.jellyscope.core.data.local.StoredSeerrSession
 import com.jellyscope.core.data.remote.SeerrApi
 import com.jellyscope.core.data.remote.SeerrApiResponse
+import com.jellyscope.core.data.remote.SeerrCookie
 import com.jellyscope.core.data.remote.SeerrTransportSession
 import com.jellyscope.core.data.remote.SeerrWireDetail
 import com.jellyscope.core.data.remote.SeerrWireQuickConnect
@@ -96,28 +97,30 @@ class DefaultSeerrRepository(
         withContext(workDispatcher) {
             val lease = registry.acquireWorkLease(owner.account, owner.boundaryEpoch) ?: return@withContext stale()
             try {
-                var loadedSavedConnection = false
-                val connection =
+                val (connection, needsOperation) =
                     registry.withGuardedLease(lease) {
                         mutex.withLock {
                             checkOwner(owner, catalog = false)
                             val existing = active?.takeIf { it.token.owner == owner }
-                            if (existing != null) return@withLock existing
-                            val saved = persistence { store.read(owner.account) }
-                            loadedSavedConnection = saved != null
-                            replace(owner, saved?.endpoint).also { created ->
-                                if (saved != null) {
-                                    created.transport = SeerrTransportSession(saved.endpoint, saved.cookies)
-                                    created.loginMethod = SeerrLoginMethod.valueOf(saved.loginMethod)
-                                    created.expectedUserId = saved.seerrUserId
+                            val saved = if (existing == null) persistence { store.read(owner.account) } else null
+                            val loadedSavedConnection = saved != null
+                            val connection =
+                                existing ?: replace(owner, saved?.endpoint).also { created ->
+                                    if (saved != null) {
+                                        created.transport = SeerrTransportSession(saved.endpoint, saved.cookies)
+                                        created.lastPersistedCookies = saved.cookies
+                                        created.loginMethod = SeerrLoginMethod.valueOf(saved.loginMethod)
+                                        created.expectedUserId = saved.seerrUserId
+                                    }
                                 }
-                            }
+                            val eligible = connection.transport != null && (connection.verified || connection.expectedUserId != null)
+                            val needsOperation =
+                                eligible &&
+                                    (forceVerify || loadedSavedConnection || (connection.expectedUserId != null && !connection.verified))
+                            connection to needsOperation
                         }
                     } ?: return@withContext stale()
-                if ((!forceVerify && !loadedSavedConnection) ||
-                    connection.transport == null ||
-                    (connection.expectedUserId == null && !connection.verified)
-                ) {
+                if (!needsOperation) {
                     return@withContext registry.withGuardedLease(lease) {
                         mutex.withLock {
                             checkToken(connection.token, catalog = false)
@@ -810,7 +813,12 @@ class DefaultSeerrRepository(
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) {
                 work.connection.transport = transport.copy(cookies = response.cookies)
-                if (work.connection.verified && response.error != SeerrError.SessionExpired) persist(work.connection)
+                if (work.connection.verified &&
+                    response.error != SeerrError.SessionExpired &&
+                    response.cookies != work.connection.lastPersistedCookies
+                ) {
+                    persist(work.connection)
+                }
             }
         }
         if (response.error == SeerrError.SessionExpired) invalidateConnection(work, SeerrError.SessionExpired)
@@ -822,7 +830,12 @@ class DefaultSeerrRepository(
                 currentCoroutineContext().ensureActive()
                 withContext(NonCancellable) {
                     work.connection.transport = probeTransport.copy(cookies = probe.cookies)
-                    if (work.connection.verified && probe.error != SeerrError.SessionExpired) persist(work.connection)
+                    if (work.connection.verified &&
+                        probe.error != SeerrError.SessionExpired &&
+                        probe.cookies != work.connection.lastPersistedCookies
+                    ) {
+                        persist(work.connection)
+                    }
                 }
             }
             if (probe.error == SeerrError.SessionExpired) invalidateConnection(work, SeerrError.SessionExpired)
@@ -878,6 +891,7 @@ class DefaultSeerrRepository(
                 ),
             )
         }
+        connection.lastPersistedCookies = transport.cookies
     }
 
     private suspend fun clearSavedConnection(connection: Connection) {
@@ -990,6 +1004,7 @@ class DefaultSeerrRepository(
         var transport: SeerrTransportSession?,
     ) {
         val requests = Mutex()
+        var lastPersistedCookies: List<SeerrCookie>? = null
         var service: SeerrServiceInfo? = null
         var user: SeerrWireUser? = null
         var expectedUserId: Int? = null
@@ -1018,6 +1033,7 @@ class DefaultSeerrRepository(
 
         fun erase() {
             transport = null
+            lastPersistedCookies = null
             user = null
             quickConnect = null
             uncertain = null

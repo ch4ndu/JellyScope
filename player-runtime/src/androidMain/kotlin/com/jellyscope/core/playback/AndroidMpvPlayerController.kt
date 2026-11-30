@@ -70,6 +70,7 @@ import com.jellyscope.core.playback.AndroidMpvLifecycleEvent.Stop
 import com.jellyscope.core.playback.toMpvSubtitleProperties
 import com.jellyscope.core.util.DiagnosticTag
 import com.jellyscope.core.util.diagnosticLogger
+import com.jellyscope.core.util.runCatchingCancellable
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -154,7 +155,7 @@ internal class AndroidMpvPlayerController(
     private val engineFactory: AndroidMpvEngineFactory = AndroidMpvDefaultEngineFactory,
     private val nativeDispatcher: CoroutineDispatcher = Dispatchers.IO,
     nativeDispatcherIsAlreadySerial: Boolean = false,
-    mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val startupTimeout: Duration = 15.seconds,
     private val seekConfirmationTimeout: Duration = 5.seconds,
     private val networkPolicy: AndroidMpvNetworkPolicyContract =
@@ -206,6 +207,11 @@ internal class AndroidMpvPlayerController(
 
     private var engine: AndroidMpvEngine? = null
 
+    // Destroy can throw after invalidating the wrapper handle. Keep the uncertain
+    // engine and its leases without issuing another command against that handle.
+    @Volatile
+    private var unclosedEngine: AndroidMpvEngine? = null
+
     /** Written on the native queue, read from Main to gate the destroy barrier. */
     @Volatile
     private var engineAttachedSurface: Surface? = null
@@ -256,6 +262,8 @@ internal class AndroidMpvPlayerController(
     private var audioRouteOutput = AndroidMpvAudioRouteOutput()
     private var appliedAudioOutput = AndroidMpvAudioOutput()
     private var surfaceView: AndroidMpvSurfaceView? = null
+
+    @Volatile
     private var attachedSurface: Surface? = null
     private var surfaceWidth = 0
     private var surfaceHeight = 0
@@ -271,13 +279,11 @@ internal class AndroidMpvPlayerController(
     private var externalSubtitleTrackTitle: String? = null
     private var networkRequest: AndroidMpvNetworkRequest? = null
     private var startupWatchdog: Job? = null
+    private var offlineAdmission = 0L
     private val offlineLeaseHolder = OfflineArtifactLeaseHolder()
 
-    /**
-     * Leases detached by an enqueued native stop. A stop callback may race release(): callbacks
-     * leave the lease here once release has claimed the controller, and the destroy job drains it
-     * only after the engine has actually stopped and been destroyed.
-     */
+    // Guarded by offlineLeaseLock. A loadfile attempt transfers the active lease to native ownership.
+    private var unsubmittedOfflineLease: OfflineArtifactLease? = null
     private val pendingNativeStopLeases = mutableListOf<OfflineArtifactLease>()
     private val offlineLeaseLock = Any()
     private var offlinePath: String? = null
@@ -293,10 +299,29 @@ internal class AndroidMpvPlayerController(
     @Volatile
     private var diagnosticLogPath: String? = null
     private var diagnosticLogWatchdog: Job? = null
+    private var diagnosticPreferenceJob: Job? = null
     private var initialAudioGate = false
+
+    @Volatile
     private var tvSurfaceLossGeneration: Long? = null
     private var tvSurfaceReloadAttemptedGeneration: Long? = null
-    private val awaitingEmbeddedSurface = AtomicBoolean(false)
+
+    private data class SurfacePresentationSnapshot(
+        val presentation: AndroidSurfacePresentation,
+        val width: Int,
+        val height: Int,
+    )
+
+    private data class PendingEmbeddedSurfacePrepare(
+        val generation: Long,
+        val plan: PlaybackPlan,
+        val subtitleAsset: SubtitleAsset?,
+        val offlineLease: OfflineArtifactLease?,
+        val surface: SurfacePresentationSnapshot,
+        val playbackFacts: PlaybackFacts,
+    )
+
+    private val pendingEmbeddedSurfacePrepare = AtomicReference<PendingEmbeddedSurfacePrepare?>(null)
     private var playbackFacts = PlaybackFacts()
     private var outputDropBaseline: Long? = null
     private var decoderDropBaseline: Long? = null
@@ -564,22 +589,16 @@ internal class AndroidMpvPlayerController(
         attachedSurface = surface
         surfaceWidth = width
         surfaceHeight = height
-        enqueueNativeSurfaceAttach(surface)
-        logNativeMilestone(PlaybackNativePlayerMilestone.SurfaceAttached)
-        val reloadGeneration =
-            if (shouldReloadForTvSurface) {
-                beginTvSurfaceReload()
+        val reloadGeneration = if (shouldReloadForTvSurface) beginTvSurfaceReload() else null
+        if (reloadGeneration == null && enginePolicy.videoOutput == "mediacodec_embed") tvSurfaceLossGeneration = null
+        val reloadInputs =
+            if (reloadGeneration != null) {
+                lastPlan?.let { prepareSnapshot(it.copy(startPositionMs = playbackFacts.positionMs), lastSubtitleAsset) }
             } else {
                 null
             }
-        if (reloadGeneration != null) {
-            enqueueNativeSurfaceReload(reloadGeneration)
-        } else if (awaitingEmbeddedSurface.compareAndSet(true, false)) {
-            lastPlan?.let { plan ->
-                val requestGeneration = generation
-                nativeScope.launch { prepareNative(requestGeneration, plan, lastSubtitleAsset) }
-            }
-        }
+        enqueueNativeSurfaceAttach(surface, resumePending = reloadGeneration == null, reloadInputs = reloadInputs)
+        logNativeMilestone(PlaybackNativePlayerMilestone.SurfaceAttached)
         tryStartIfReady()
         publishDerivedState()
     }
@@ -667,6 +686,7 @@ internal class AndroidMpvPlayerController(
         val outgoingGeneration = generation
         val reloadGeneration = outgoingGeneration + 1L
         generation = reloadGeneration
+        pendingEmbeddedSurfacePrepare.set(null)
         awaitReplacementHotSamples(reloadGeneration)
         nativeEventGeneration.set(NO_NATIVE_EVENT_GENERATION)
         clearOutputColor()
@@ -699,48 +719,40 @@ internal class AndroidMpvPlayerController(
         return reloadGeneration
     }
 
-    private fun enqueueNativeSurfaceReload(requestGeneration: Long) {
-        val plan = lastPlan ?: return
-        if (enginePolicy.videoOutput == "mediacodec_embed" && networkRequest == null) {
-            nativeScope.launch {
-                prepareNative(requestGeneration, plan.copy(startPositionMs = playbackFacts.positionMs), lastSubtitleAsset)
-            }
-            return
-        }
-        nativeScope.launch {
+    private suspend fun reloadNativeSurface(
+        inputs: PendingEmbeddedSurfacePrepare,
+        surface: Surface,
+        request: AndroidMpvNetworkRequest?,
+        speed: Float,
+    ) {
+        val requestGeneration = inputs.generation
+        val fullPrepare =
             nativeMutex.withLock {
-                if (releasedFlag.get() || lifecycle.state.stopped || requestGeneration != generation) return@withLock
-                if (
-                    enginePolicy.videoOutput == "mediacodec_embed" &&
-                    (attachedSurface?.isValid != true || tvSurfaceLossGeneration == generation)
-                ) {
-                    return@withLock
+                if (attachedSurface !== surface || !readyForNativeLoad(inputs)) return
+                val native = engine
+                if (native == null || (enginePolicy.videoOutput == "mediacodec_embed" && request == null)) {
+                    return@withLock true
                 }
-                val native = engine ?: return@withLock
-                val request =
-                    networkRequest ?: run {
-                        postLifecycleFailure(requestGeneration, PlaybackError.Network)
-                        return@withLock
-                    }
+                if (request == null) {
+                    postLifecycleFailure(requestGeneration, PlaybackError.Network)
+                    return
+                }
                 var replacementEndExpected = false
                 val failure =
                     runCatching {
                         native.setPropertyString("http-header-fields", "")
                         native.setPropertyString("http-header-fields", request.authorizationHeader.orEmpty())
                         native.setPropertyBoolean("pause", true)
-                        val speed = _playbackState.value.playbackSpeed
                         native.setPropertyDouble("speed", speed.toDouble())
                         refreshAudioRoute()
                         applyAudioOutput(native, desiredAudioOutput(native, speed))
                         applyTimingOffsets(native)
-                        applyPresentation(native)
-                        attachedSurface?.takeIf(Surface::isValid)?.let { surface ->
-                            ensureNativeSurfaceAttached(native, surface, logRetained = true)
-                        }
+                        applyPresentation(native, inputs.surface)
+                        if (attachedSurface !== surface || !readyForNativeLoad(inputs)) return
                         replacementEndExpected = markExpectedReplacementEndFile()
                         nativeReady = true
                         nativeEventGeneration.set(requestGeneration)
-                        native.command(androidMpvLoadCommand(request.url, playbackFacts.positionMs))
+                        native.command(androidMpvLoadCommand(request.url, inputs.playbackFacts.positionMs))
                         logNativeMilestone(
                             milestone = PlaybackNativePlayerMilestone.LoadCommandDispatched,
                             commandShape = PlaybackNativeCommandShape.LoadFileUrlFlagsIndexOptions,
@@ -752,7 +764,7 @@ internal class AndroidMpvPlayerController(
                     nativeEventGeneration.compareAndSet(requestGeneration, NO_NATIVE_EVENT_GENERATION)
                     runCatching { native.setPropertyString("http-header-fields", "") }
                     postLifecycleFailure(requestGeneration, PlaybackError.Unknown)
-                    return@withLock
+                    return
                 }
                 postMain {
                     if (requestGeneration == generation && !releasedFlag.get()) {
@@ -762,8 +774,9 @@ internal class AndroidMpvPlayerController(
                         }
                     }
                 }
+                false
             }
-        }
+        if (fullPrepare) prepareNative(inputs)
     }
 
     override fun prepare(
@@ -771,7 +784,9 @@ internal class AndroidMpvPlayerController(
         subtitleAsset: SubtitleAsset?,
     ) {
         if (releasedFlag.get()) return warnReleased(PlayerOperation.Prepare)
+        offlineAdmission += 1L
         if (plan.streamMode != com.jellyscope.core.domain.playback.StreamMode.Offline) {
+            synchronized(offlineLeaseLock) { detachAndRetireOfflineLeaseLocked() }?.release()
             offlinePath = null
             offlineSidecarPath = null
         } else if (offlinePath == null) {
@@ -813,7 +828,7 @@ internal class AndroidMpvPlayerController(
         externalSubtitleCommandAccepted = false
         externalSubtitleTrackTitle = null
         tvSurfaceLossGeneration = null
-        awaitingEmbeddedSurface.set(false)
+        pendingEmbeddedSurfacePrepare.set(null)
         tvSurfaceReloadAttemptedGeneration = null
         playbackFacts = PlaybackFacts(positionMs = plan.startPositionMs.coerceAtLeast(0L))
         outputDropBaseline = null
@@ -851,35 +866,50 @@ internal class AndroidMpvPlayerController(
             )
         }
         publishState(PlaybackStatus.Loading, positionMs = playbackFacts.positionMs, durationMs = null)
-        val requestGeneration = generation
-        nativeScope.launch {
-            prepareNative(requestGeneration, plan, subtitleAsset)
-        }
+        val inputs = prepareSnapshot(plan, subtitleAsset)
+        nativeScope.launch { prepareNative(inputs) }
     }
 
     override suspend fun prepareOffline(plan: PlaybackPlan): OfflinePrepareResult {
-        if (releasedFlag.get()) return OfflinePrepareResult.Unavailable(PlaybackError.OfflinePlayerUnavailable(PlayerBackend.Mpv))
-        val resolver =
-            offlineArtifactResolver
-                ?: return OfflinePrepareResult.Unavailable(PlaybackError.OfflineArtifactUnavailable)
-        stop()
-        val lease =
-            when (val resolution = resolver.acquireForOfflinePlan(plan, session.accountIdentity())) {
-                is OfflineArtifactResolution.Available -> resolution.lease
-                is OfflineArtifactResolution.Unavailable ->
-                    return OfflinePrepareResult.Unavailable(PlaybackError.OfflineArtifactUnavailable)
+        val unavailable = OfflinePrepareResult.Unavailable(PlaybackError.OfflinePlayerUnavailable(PlayerBackend.Mpv))
+        val resolver = offlineArtifactResolver ?: return OfflinePrepareResult.Unavailable(PlaybackError.OfflineArtifactUnavailable)
+        val admission =
+            withContext(mainDispatcher) {
+                if (releasedFlag.get() || unclosedEngine != null) return@withContext null
+                stop()
+                offlineAdmission
+            } ?: return unavailable
+        return withContext(nativeDispatcher) {
+            val lease =
+                when (val resolution = resolver.acquireForOfflinePlan(plan, session.accountIdentity())) {
+                    is OfflineArtifactResolution.Available -> resolution.lease
+                    is OfflineArtifactResolution.Unavailable ->
+                        return@withContext OfflinePrepareResult.Unavailable(PlaybackError.OfflineArtifactUnavailable)
+                }
+            var installed = false
+            try {
+                withContext(mainDispatcher) install@{
+                    synchronized(offlineLeaseLock) {
+                        if (releasedFlag.get() || unclosedEngine != null || admission != offlineAdmission) return@install unavailable
+                        offlineLeaseHolder.replace(lease)
+                        unsubmittedOfflineLease = lease
+                        installed = true
+                    }
+                    offlinePath = lease.mainPathForController
+                    offlineSidecarPath = lease.sidecarPathsForController.firstOrNull()
+                    try {
+                        prepare(plan)
+                        OfflinePrepareResult.Started
+                    } catch (_: Throwable) {
+                        offlinePath = null
+                        offlineSidecarPath = null
+                        retireOfflineLeaseAndRetryStop(generation)
+                        unavailable
+                    }
+                }
+            } finally {
+                if (!installed) lease.release()
             }
-        offlineLeaseHolder.replace(lease)
-        offlinePath = lease.mainPathForController
-        offlineSidecarPath = lease.sidecarPathsForController.firstOrNull()
-        return try {
-            prepare(plan)
-            OfflinePrepareResult.Started
-        } catch (_: Throwable) {
-            offlinePath = null
-            offlineSidecarPath = null
-            releaseOfflineLeaseAfterNativeStop(offlineLeaseHolder.detach())
-            OfflinePrepareResult.Unavailable(PlaybackError.OfflinePlayerUnavailable(PlayerBackend.Mpv))
         }
     }
 
@@ -991,8 +1021,9 @@ internal class AndroidMpvPlayerController(
     }
 
     override fun stop() {
-        awaitingEmbeddedSurface.set(false)
+        pendingEmbeddedSurfacePrepare.set(null)
         if (releasedFlag.get()) return warnReleased(PlayerOperation.Stop)
+        offlineAdmission += 1L
         playIntent = false
         resumeConfirmationFromPositionMs = null
         startupWatchdog?.cancel()
@@ -1007,16 +1038,18 @@ internal class AndroidMpvPlayerController(
         playbackFocusAdmitted = false
         audioActivationConfirmation.clear()
         subtitleActivationConfirmation.clear()
-        val detachedOfflineLease = offlineLeaseHolder.detach()
-        detachedOfflineLease?.let(::queueNativeStopLease)
-        enqueueNative(
-            action = { native ->
-                native.setPropertyString("http-header-fields", "")
-                native.command(arrayOf("stop"))
-                restoreUnduckedVolume(native)
-            },
-            onComplete = detachedOfflineLease?.let { lease -> { completeNativeStopLease(lease) } },
-        )
+        val (unsubmitted, coveredLeases) =
+            synchronized(offlineLeaseLock) { detachAndRetireOfflineLeaseLocked() to pendingNativeStopLeases.toList() }
+        unsubmitted?.release()
+        nativeScope.launch {
+            nativeMutex.withLock {
+                val native = engine
+                if (releasedFlag.get() && native != null) return@withLock
+                native?.setPropertyString("http-header-fields", "")
+                if (stopPlaybackOrConfirmAbsent(native)) settleNativeStopLeases(coveredLeases)
+                if (native != null && !releasedFlag.get()) restoreUnduckedVolume(native)
+            }
+        }
         publishState(PlaybackStatus.Idle)
         offlinePath = null
         offlineSidecarPath = null
@@ -1061,7 +1094,8 @@ internal class AndroidMpvPlayerController(
 
     override fun release() {
         if (!releasedFlag.compareAndSet(false, true)) return
-        awaitingEmbeddedSurface.set(false)
+        offlineAdmission += 1L
+        pendingEmbeddedSurfacePrepare.set(null)
         startupWatchdog?.cancel()
         startupWatchdog = null
         diagnosticLogWatchdog?.cancel()
@@ -1082,11 +1116,7 @@ internal class AndroidMpvPlayerController(
         audioActivationConfirmation.clear()
         subtitleActivationConfirmation.clear()
         val observer = engineObserver
-        val detachedOfflineLease = offlineLeaseHolder.detach()
-        val pendingNativeLeases =
-            synchronized(offlineLeaseLock) {
-                pendingNativeStopLeases.toList().also { pendingNativeStopLeases.clear() }
-            }
+        synchronized(offlineLeaseLock) { detachAndRetireOfflineLeaseLocked() }?.release()
         nativeScope.launch {
             nativeMutex.withLock {
                 runCatching { engine?.setPropertyString("http-header-fields", "") }
@@ -1099,12 +1129,17 @@ internal class AndroidMpvPlayerController(
                     runCatching { native.detachSurface() }
                 }
                 runCatching { engine?.removeObserver(observer) }
-                val destroyed = runCatching { engine?.destroy() }.isSuccess
-                engineAttachedSurface = null
-                if (destroyed) logNativeMilestone(PlaybackNativePlayerMilestone.SurfaceEngineDestroyed)
-                engine = null
-                detachedOfflineLease?.release()
-                pendingNativeLeases.forEach(OfflineArtifactLease::release)
+                val destroyed = unclosedEngine == null && runCatching { engine?.destroy() }.isSuccess
+                if (destroyed) {
+                    engineAttachedSurface = null
+                    engine = null
+                    logNativeMilestone(PlaybackNativePlayerMilestone.SurfaceEngineDestroyed)
+                    val leases =
+                        synchronized(offlineLeaseLock) {
+                            pendingNativeStopLeases.toList().also { pendingNativeStopLeases.clear() }
+                        }
+                    leases.forEach(OfflineArtifactLease::release)
+                }
             }
             nativeScope.cancel()
         }
@@ -1120,41 +1155,63 @@ internal class AndroidMpvPlayerController(
         durationMs: Long,
     ) = Unit
 
-    private suspend fun prepareNative(
-        requestGeneration: Long,
+    private fun surfaceSnapshot() = SurfacePresentationSnapshot(presentation, surfaceWidth, surfaceHeight)
+
+    private fun prepareSnapshot(
         plan: PlaybackPlan,
         subtitleAsset: SubtitleAsset?,
-    ) {
-        nativeMutex.withLock {
-            if (releasedFlag.get() || lifecycle.state.stopped || requestGeneration != generation) return
-            if (
-                enginePolicy.videoOutput == "mediacodec_embed" &&
-                (attachedSurface?.isValid != true || tvSurfaceLossGeneration == generation)
-            ) {
-                awaitingEmbeddedSurface.set(true)
-                return
-            }
-            // Explicitly end the previous native item before a new loadfile. The deferred lease
-            // is released only after this native stop command has been submitted under the same
-            // mutex, never when stop() merely enqueues work from Main.
-            val stopSucceeded =
-                runCatching {
-                    engine?.command(arrayOf("stop"))
-                    true
-                }.getOrDefault(false)
-            if (plan.streamMode != com.jellyscope.core.domain.playback.StreamMode.Offline) {
-                offlineLeaseHolder.detach()?.let { lease ->
-                    if (stopSucceeded) {
-                        lease.release()
-                    } else {
-                        // Do not load the replacement while the old engine has not accepted a
-                        // stop. Queue the exact lease and retry the stop after this mutex turn;
-                        // continuing would let that queued stop terminate the new item instead.
-                        releaseOfflineLeaseAfterNativeStop(lease)
-                        postLifecycleFailure(requestGeneration, PlaybackError.Unknown)
-                        return
-                    }
+    ) = PendingEmbeddedSurfacePrepare(generation, plan, subtitleAsset, offlineLeaseHolder.current, surfaceSnapshot(), playbackFacts)
+
+    // Called under nativeMutex. Surface creation takes the same mutex before consuming
+    // the record, including when a failed detach destroyed the previous engine.
+    private fun readyForNativeLoad(inputs: PendingEmbeddedSurfacePrepare): Boolean {
+        val state = lifecycle.state
+        if (
+            releasedFlag.get() ||
+            state.stopped ||
+            state.outcome != AndroidMpvLifecycleOutcome.Active ||
+            inputs.generation != generation
+        ) {
+            return false
+        }
+        if (unclosedEngine != null) {
+            synchronized(offlineLeaseLock) {
+                if (inputs.offlineLease != null && inputs.offlineLease === unsubmittedOfflineLease && inputs.generation == generation) {
+                    detachAndRetireOfflineLeaseLocked()
+                } else {
+                    null
                 }
+            }?.release()
+            postLifecycleFailure(inputs.generation, PlaybackError.Unknown)
+            return false
+        }
+        if (
+            enginePolicy.videoOutput == "mediacodec_embed" &&
+            (attachedSurface?.isValid != true || tvSurfaceLossGeneration == inputs.generation)
+        ) {
+            pendingEmbeddedSurfacePrepare.set(inputs)
+            return false
+        }
+        return true
+    }
+
+    private suspend fun prepareNative(inputs: PendingEmbeddedSurfacePrepare) {
+        val requestGeneration = inputs.generation
+        val plan = inputs.plan
+        nativeMutex.withLock {
+            if (!readyForNativeLoad(inputs)) return
+            val coveredLeases =
+                synchronized(offlineLeaseLock) {
+                    if (requestGeneration != generation || lifecycle.state.stopped || releasedFlag.get()) return
+                    pendingNativeStopLeases.toList()
+                }
+            val stopSucceeded = stopPlaybackOrConfirmAbsent(engine)
+            if (stopSucceeded) {
+                settleNativeStopLeases(coveredLeases)
+            } else if (coveredLeases.isNotEmpty()) {
+                retryNativeStop(requestGeneration)
+                postLifecycleFailure(requestGeneration, PlaybackError.Unknown)
+                return
             }
             runCatching {
                 engine?.setPropertyBoolean("pause", true)
@@ -1163,16 +1220,15 @@ internal class AndroidMpvPlayerController(
                 postLifecycleFailure(requestGeneration, PlaybackError.Unknown)
                 return
             }
-            val trustedPath = offlinePath
             if (plan.streamMode == com.jellyscope.core.domain.playback.StreamMode.Offline) {
-                val path =
-                    trustedPath
+                val lease =
+                    inputs.offlineLease
                         ?: run {
                             postLifecycleFailure(requestGeneration, PlaybackError.OfflineArtifactUnavailable)
                             return
                         }
                 val native =
-                    runCatching {
+                    runCatchingCancellable {
                         ensureEngine()
                         engine
                     }.getOrNull()
@@ -1189,16 +1245,27 @@ internal class AndroidMpvPlayerController(
                     refreshAudioRoute()
                     applyAudioOutput(native, desiredAudioOutput(native, speed))
                     applyTimingOffsets(native)
-                    applyPresentation(native)
-                    applySubtitleStyle(native)
+                    applyPresentation(native, inputs.surface)
                     attachedSurface?.takeIf(Surface::isValid)?.let { surface ->
-                        ensureNativeSurfaceAttached(native, surface, logRetained = true)
+                        ensureNativeSurfaceAttached(native, surface, inputs.surface, logRetained = true)
+                    }
+                    if (!readyForNativeLoad(inputs)) return
+                    val command = androidMpvLoadCommand(lease.mainPathForController, plan.startPositionMs)
+                    synchronized(offlineLeaseLock) {
+                        if (
+                            requestGeneration != generation ||
+                            lifecycle.state.stopped ||
+                            releasedFlag.get() ||
+                            offlineLeaseHolder.current !== lease
+                        ) {
+                            return
+                        }
+                        unsubmittedOfflineLease = null
                     }
                     replacementEndExpected = markExpectedReplacementEndFile()
                     nativeReady = true
                     nativeEventGeneration.set(requestGeneration)
-                    // mpv accepts this resolver-owned absolute path; Java file:/ URIs are not mpv file URLs.
-                    native.command(androidMpvLoadCommand(path, plan.startPositionMs))
+                    native.command(command)
                     logNativeMilestone(
                         milestone = PlaybackNativePlayerMilestone.LoadCommandDispatched,
                         commandShape = PlaybackNativeCommandShape.LoadFileUrlFlagsIndexOptions,
@@ -1219,13 +1286,13 @@ internal class AndroidMpvPlayerController(
                 return
             }
             val request =
-                runCatching { networkPolicy.loadRequest(plan, subtitleAsset) }
+                runCatching { networkPolicy.loadRequest(plan, inputs.subtitleAsset) }
                     .getOrElse {
                         postLifecycleFailure(requestGeneration, PlaybackError.Network)
                         return
                     }
             val native =
-                runCatching {
+                runCatchingCancellable {
                     ensureEngine()
                     engine
                 }.getOrNull()
@@ -1239,7 +1306,9 @@ internal class AndroidMpvPlayerController(
                 return
             }
             val accepted = request as AndroidMpvNetworkResult.Accepted
-            networkRequest = accepted.request
+            postMain {
+                if (requestGeneration == generation && !releasedFlag.get()) networkRequest = accepted.request
+            }
             logNativeMilestone(PlaybackNativePlayerMilestone.NetworkRequestAccepted)
             var replacementEndExpected = false
             runCatching {
@@ -1251,11 +1320,11 @@ internal class AndroidMpvPlayerController(
                 refreshAudioRoute()
                 applyAudioOutput(native, desiredAudioOutput(native, speed))
                 applyTimingOffsets(native)
-                applyPresentation(native)
-                applySubtitleStyle(native)
+                applyPresentation(native, inputs.surface)
                 attachedSurface?.takeIf(Surface::isValid)?.let { surface ->
-                    ensureNativeSurfaceAttached(native, surface, logRetained = true)
+                    ensureNativeSurfaceAttached(native, surface, inputs.surface, logRetained = true)
                 }
+                if (!readyForNativeLoad(inputs)) return
                 replacementEndExpected = markExpectedReplacementEndFile()
                 nativeReady = true
                 nativeEventGeneration.set(requestGeneration)
@@ -1316,28 +1385,30 @@ internal class AndroidMpvPlayerController(
     /** Follows mid-session toggles: off closes and forgets the file, on reopens fresh. */
     private fun observeDiagnosticLogPreference() {
         val store = logCollectionPreferences ?: return
-        scope.launch {
-            store.enabled.drop(1).collect { enabled ->
-                enqueueNative { native ->
-                    val result = runCatching { requestDiagnosticLogMessages(native, enabled) }.getOrDefault(-1)
-                    if (result < 0) {
-                        postMain { logNativeMilestone(PlaybackNativePlayerMilestone.VideoFormatCaptureFailed, warning = true) }
+        if (diagnosticPreferenceJob != null) return
+        diagnosticPreferenceJob =
+            scope.launch {
+                store.enabled.drop(1).collect { enabled ->
+                    enqueueNative { native ->
+                        val result = runCatching { requestDiagnosticLogMessages(native, enabled) }.getOrDefault(-1)
+                        if (result < 0) {
+                            postMain { logNativeMilestone(PlaybackNativePlayerMilestone.VideoFormatCaptureFailed, warning = true) }
+                        }
+                    }
+                    if (enabled) {
+                        val path =
+                            withContext(Dispatchers.IO) { prepareMpvDiagnosticLog() }
+                                ?: return@collect
+                        enqueueNative { native -> native.setOptionString("log-file", path) }
+                        startDiagnosticLogWatchdog()
+                    } else {
+                        diagnosticLogWatchdog?.cancel()
+                        diagnosticLogWatchdog = null
+                        diagnosticLogPath = null
+                        enqueueNative { native -> native.setOptionString("log-file", "") }
                     }
                 }
-                if (enabled) {
-                    val path =
-                        withContext(Dispatchers.IO) { prepareMpvDiagnosticLog() }
-                            ?: return@collect
-                    enqueueNative { native -> native.setOptionString("log-file", path) }
-                    startDiagnosticLogWatchdog()
-                } else {
-                    diagnosticLogWatchdog?.cancel()
-                    diagnosticLogWatchdog = null
-                    diagnosticLogPath = null
-                    enqueueNative { native -> native.setOptionString("log-file", "") }
-                }
             }
-        }
     }
 
     /** Optional format capture must not prevent playback or replace ordinary error reporting. */
@@ -2743,7 +2814,7 @@ internal class AndroidMpvPlayerController(
                 startupWatchdog?.cancel()
                 startupWatchdog = null
                 if (lastPlan?.streamMode == com.jellyscope.core.domain.playback.StreamMode.Offline) {
-                    releaseOfflineLeaseAfterNativeStop(offlineLeaseHolder.detach())
+                    retireOfflineLeaseAndRetryStop(generation)
                     offlinePath = null
                     offlineSidecarPath = null
                 }
@@ -2929,58 +3000,85 @@ internal class AndroidMpvPlayerController(
         }
     }
 
-    private fun enqueueNative(
-        onComplete: (() -> Unit)? = null,
-        action: (AndroidMpvEngine) -> Unit,
-    ): Job =
+    private fun enqueueNative(action: (AndroidMpvEngine) -> Unit): Job =
         nativeScope.launch {
-            try {
-                nativeMutex.withLock {
-                    if (!releasedFlag.get()) engine?.let(action)
-                }
-            } finally {
-                onComplete?.invoke()
+            nativeMutex.withLock {
+                if (!releasedFlag.get()) engine?.let(action)
             }
         }
 
-    private fun releaseOfflineLeaseAfterNativeStop(lease: OfflineArtifactLease?) {
-        if (lease == null) return
-        queueNativeStopLease(lease)
-        enqueueNative(
-            action = { native -> native.command(arrayOf("stop")) },
-            onComplete = { completeNativeStopLease(lease) },
-        )
+    private fun stopPlaybackOrConfirmAbsent(native: AndroidMpvEngine?): Boolean =
+        if (native == null) unclosedEngine == null else runCatchingCancellable { native.stopPlayback() == 0 }.getOrDefault(false)
+
+    // Returns a never-submitted lease for release outside the lock.
+    private fun detachAndRetireOfflineLeaseLocked(): OfflineArtifactLease? {
+        val lease = offlineLeaseHolder.detach() ?: return null
+        if (lease === unsubmittedOfflineLease) {
+            unsubmittedOfflineLease = null
+            return lease
+        }
+        pendingNativeStopLeases += lease
+        return null
     }
 
-    private fun queueNativeStopLease(lease: OfflineArtifactLease) {
-        synchronized(offlineLeaseLock) {
-            pendingNativeStopLeases += lease
+    private fun retireOfflineLeaseAndRetryStop(requestGeneration: Long) {
+        synchronized(offlineLeaseLock) { detachAndRetireOfflineLeaseLocked() }?.release()
+        retryNativeStop(requestGeneration)
+    }
+
+    private fun retryNativeStop(requestGeneration: Long) {
+        nativeScope.launch {
+            nativeMutex.withLock {
+                if (releasedFlag.get() || requestGeneration != generation) return@withLock
+                val coveredLeases = synchronized(offlineLeaseLock) { pendingNativeStopLeases.toList() }
+                if (coveredLeases.isNotEmpty() && stopPlaybackOrConfirmAbsent(engine)) settleNativeStopLeases(coveredLeases)
+            }
         }
     }
 
-    private fun completeNativeStopLease(lease: OfflineArtifactLease) {
-        synchronized(offlineLeaseLock) {
-            if (releasedFlag.get()) return
-            pendingNativeStopLeases.remove(lease)
-            lease.release()
-        }
+    private fun settleNativeStopLeases(coveredLeases: List<OfflineArtifactLease>) {
+        val settled = synchronized(offlineLeaseLock) { coveredLeases.filter(pendingNativeStopLeases::remove) }
+        settled.forEach(OfflineArtifactLease::release)
     }
 
-    private fun enqueueNativeSurfaceAttach(surface: Surface): Job =
-        trackSurfaceOp(
-            enqueueNative { native ->
-                if (attachedSurface === surface && surface.isValid) {
-                    ensureNativeSurfaceAttached(native, surface)
+    private fun enqueueNativeSurfaceAttach(
+        surface: Surface,
+        resumePending: Boolean = false,
+        reloadInputs: PendingEmbeddedSurfacePrepare? = null,
+    ): Job {
+        val requestGeneration = generation
+        val snapshot = surfaceSnapshot()
+        val request = networkRequest
+        val speed = _playbackState.value.playbackSpeed
+        return trackSurfaceOp(
+            nativeScope.launch {
+                val pending =
+                    nativeMutex.withLock {
+                        if (releasedFlag.get() || attachedSurface !== surface || !surface.isValid) return@launch
+                        runCatchingCancellable {
+                            engine?.let { ensureNativeSurfaceAttached(it, surface, snapshot) }
+                        }.onFailure {
+                            val pending = pendingEmbeddedSurfacePrepare.get()
+                            if (pending?.generation == requestGeneration) {
+                                pendingEmbeddedSurfacePrepare.compareAndSet(pending, null)
+                            }
+                            postLifecycleFailure(requestGeneration, PlaybackError.Unknown)
+                            return@launch
+                        }
+                        if (requestGeneration != generation || lifecycle.state.stopped) return@launch
+                        if (!resumePending) return@withLock null
+                        pendingEmbeddedSurfacePrepare.getAndSet(null)?.takeIf { it.generation == requestGeneration }
+                    }
+                if (reloadInputs != null) {
+                    reloadNativeSurface(reloadInputs, surface, request, speed)
+                } else if (pending != null) {
+                    prepareNative(pending.copy(surface = snapshot))
                 }
             },
         )
+    }
 
-    /**
-     * Every native surface attach/detach enqueue must pass through here so the
-     * destroy barrier's [outstandingSurfaceOps] predicate stays complete
-     * (enqueueNativeSurfaceReload's re-attach is exempt only because a tracked
-     * attach always precedes it).
-     */
+    /** Keep the destroy barrier active through the attach and any dependent reload. */
     private fun trackSurfaceOp(job: Job): Job {
         outstandingSurfaceOps.incrementAndGet()
         job.invokeOnCompletion { outstandingSurfaceOps.decrementAndGet() }
@@ -2990,27 +3088,23 @@ internal class AndroidMpvPlayerController(
     private fun ensureNativeSurfaceAttached(
         native: AndroidMpvEngine,
         surface: Surface,
+        snapshot: SurfacePresentationSnapshot,
         logRetained: Boolean = false,
     ) {
         if (engineAttachedSurface === surface) {
+            if (snapshot.width > 0 && snapshot.height > 0) applyPresentation(native, snapshot)
             if (logRetained) {
                 logNativeMilestone(PlaybackNativePlayerMilestone.SurfaceAlreadyAttached)
             }
             return
         }
-        attachNativeSurface(native, surface)
-    }
 
-    private fun attachNativeSurface(
-        native: AndroidMpvEngine,
-        surface: Surface,
-    ) {
+        applyPresentation(native, snapshot)
         native.attachSurface(surface)
+        engineAttachedSurface = surface
         logRuntimeSurfaceOptionResult(
             nativeCode = native.setOptionString("force-window", "yes"),
         )
-        engineAttachedSurface = surface
-        applyPresentation(native)
     }
 
     private fun markExpectedReplacementEndFile(): Boolean =
@@ -3034,23 +3128,40 @@ internal class AndroidMpvPlayerController(
         }
     }
 
-    private fun enqueueNativeSurfaceDetach(): Job =
-        trackSurfaceOp(
+    private fun enqueueNativeSurfaceDetach(): Job {
+        val detachGeneration = generation
+        return trackSurfaceOp(
             enqueueNative { native ->
                 if (engineAttachedSurface != null) {
                     if (enginePolicy.videoOutput == "mediacodec_embed") {
                         nativeEventGeneration.set(NO_NATIVE_EVENT_GENERATION)
                         logNativeMilestone(PlaybackNativePlayerMilestone.SurfaceDetachRequested)
+                        val (coveredLeases, activeLeaseBeforeDetach) =
+                            synchronized(offlineLeaseLock) { pendingNativeStopLeases.toMutableList() to offlineLeaseHolder.current }
                         val result =
                             runCatching { native.detachSurfaceAfterStop(releasedFlag::get) }
                                 .getOrDefault(-20)
-                        if (releasedFlag.get()) return@enqueueNative
                         if (result == 0) {
+                            val settled =
+                                synchronized(offlineLeaseLock) {
+                                    if (activeLeaseBeforeDetach != null) {
+                                        if (offlineLeaseHolder.current === activeLeaseBeforeDetach) {
+                                            // The download stays leased for reload, but native has closed its reader.
+                                            unsubmittedOfflineLease = activeLeaseBeforeDetach
+                                        } else {
+                                            coveredLeases += activeLeaseBeforeDetach
+                                        }
+                                    }
+                                    coveredLeases.filter(pendingNativeStopLeases::remove)
+                                }
+                            settled.forEach(OfflineArtifactLease::release)
+                            if (releasedFlag.get()) return@enqueueNative
                             nativeLoadOutstanding.set(false)
                             expectedReplacementEndFiles.set(0)
                             engineAttachedSurface = null
                             logNativeMilestone(PlaybackNativePlayerMilestone.SurfaceDetached)
                         } else {
+                            if (releasedFlag.get()) return@enqueueNative
                             logNativeMilestone(
                                 PlaybackNativePlayerMilestone.SurfaceDetachFailed,
                                 warning = true,
@@ -3059,12 +3170,19 @@ internal class AndroidMpvPlayerController(
                             // Failed probes/timeouts retain the reference. Destroy,
                             // rather than weakening the predicate to clear wid.
                             runCatching { native.removeObserver(engineObserver) }
-                            runCatching { native.destroy() }
+                            if (runCatching { native.destroy() }.isSuccess) {
+                                engineAttachedSurface = null
+                                if (unclosedEngine == null) {
+                                    val retiredLeases = synchronized(offlineLeaseLock) { pendingNativeStopLeases.toList() }
+                                    settleNativeStopLeases(retiredLeases)
+                                }
+                            } else {
+                                synchronized(offlineLeaseLock) { unclosedEngine = native }
+                            }
                             engine = null
-                            engineAttachedSurface = null
                             nativeLoadOutstanding.set(false)
                             expectedReplacementEndFiles.set(0)
-                            postLifecycleFailure(generation, PlaybackError.Unknown)
+                            postLifecycleFailure(detachGeneration, PlaybackError.Unknown)
                         }
                     } else {
                         logRuntimeSurfaceOptionResult(
@@ -3076,6 +3194,7 @@ internal class AndroidMpvPlayerController(
                 }
             },
         )
+    }
 
     private fun logRuntimeSurfaceOptionResult(nativeCode: Int) {
         if (nativeCode < 0) {
@@ -3088,9 +3207,17 @@ internal class AndroidMpvPlayerController(
         }
     }
 
-    private fun enqueuePresentationUpdate() = enqueueNative { native -> applyPresentation(native) }
+    private fun enqueuePresentationUpdate() {
+        val snapshot = surfaceSnapshot()
+        val requestGeneration = generation
+        enqueueNative { native -> if (requestGeneration == generation) applyPresentation(native, snapshot) }
+    }
 
-    private fun enqueueSubtitleStyle() = enqueueNative { native -> applySubtitleStyle(native) }
+    private fun enqueueSubtitleStyle() {
+        val snapshot = surfaceSnapshot()
+        val requestGeneration = generation
+        enqueueNative { native -> if (requestGeneration == generation) applySubtitleStyle(native, snapshot) }
+    }
 
     private fun enqueueTimingOffset(
         kind: PlaybackTimingKind,
@@ -3112,13 +3239,16 @@ internal class AndroidMpvPlayerController(
         }
     }
 
-    private fun applySubtitleStyle(native: AndroidMpvEngine) {
+    private fun applySubtitleStyle(
+        native: AndroidMpvEngine,
+        snapshot: SurfacePresentationSnapshot,
+    ) {
         if (directVideoOutput) return
         val scaledMargin =
             when {
-                surfaceHeight <= 0 -> 180
-                presentation.subtitleBottomInsetPx <= 0 -> MPV_DEFAULT_SUBTITLE_BOTTOM_MARGIN_PX
-                else -> maxOf(180, (presentation.subtitleBottomInsetPx * 720f / surfaceHeight).roundToInt())
+                snapshot.height <= 0 -> 180
+                snapshot.presentation.subtitleBottomInsetPx <= 0 -> MPV_DEFAULT_SUBTITLE_BOTTOM_MARGIN_PX
+                else -> maxOf(180, (snapshot.presentation.subtitleBottomInsetPx * 720f / snapshot.height).roundToInt())
             }
         native.setPropertyString("sub-font-size", ANDROID_MPV_SUBTITLE_BASE_FONT_SIZE.toString())
         _playbackState.value.subtitleStyle
@@ -3126,12 +3256,15 @@ internal class AndroidMpvPlayerController(
             .forEach { (name, value) -> native.setPropertyString(name, value) }
     }
 
-    private fun applyPresentation(native: AndroidMpvEngine) {
-        if (surfaceWidth > 0 && surfaceHeight > 0) {
-            native.setPropertyString("android-surface-size", "${surfaceWidth}x$surfaceHeight")
+    private fun applyPresentation(
+        native: AndroidMpvEngine,
+        snapshot: SurfacePresentationSnapshot,
+    ) {
+        if (snapshot.width > 0 && snapshot.height > 0) {
+            native.setPropertyString("android-surface-size", "${snapshot.width}x${snapshot.height}")
         }
         if (directVideoOutput) return
-        when (presentation.resizeMode) {
+        when (snapshot.presentation.resizeMode) {
             AndroidSurfaceResizeMode.Fit -> {
                 native.setPropertyDouble("video-aspect-override", -1.0)
                 native.setPropertyDouble("video-zoom", 0.0)
@@ -3139,7 +3272,7 @@ internal class AndroidMpvPlayerController(
             }
             AndroidSurfaceResizeMode.Fill -> {
                 val aspect =
-                    if (surfaceWidth > 0 && surfaceHeight > 0) surfaceWidth.toDouble() / surfaceHeight else -1.0
+                    if (snapshot.width > 0 && snapshot.height > 0) snapshot.width.toDouble() / snapshot.height else -1.0
                 native.setPropertyDouble("video-aspect-override", aspect)
                 native.setPropertyDouble("video-zoom", 0.0)
                 native.setPropertyDouble("panscan", 0.0)
@@ -3150,7 +3283,7 @@ internal class AndroidMpvPlayerController(
                 native.setPropertyDouble("panscan", 1.0)
             }
         }
-        applySubtitleStyle(native)
+        applySubtitleStyle(native, snapshot)
     }
 
     private fun publishDerivedState() {

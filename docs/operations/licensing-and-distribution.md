@@ -110,10 +110,10 @@ cinterop use that prepared path. JellyScope does not mirror VLCKit or maintain
 a duplicate build script.
 
 tvOS consumes its own device/simulator VLCKit cinterop and links the matching
-XCFramework slice through the same local package. This enables VLC offline
-playback; online playback continues through AVPlayer. Its managed dependency
-graph remains `review-required`; successful compilation and the pinned native
-source record do not constitute tvOS distribution approval.
+XCFramework slice through the same local package. Online tvOS playback supports
+both AVPlayer and VLCKit, while offline tvOS playback requires VLCKit. Its
+managed dependency graph remains `review-required`; successful compilation and
+the pinned native source record do not constitute tvOS distribution approval.
 
 The iOS release gate requires the exact source/notices record and a clean source
 revision. App signing, App Store metadata, privacy declarations, and final

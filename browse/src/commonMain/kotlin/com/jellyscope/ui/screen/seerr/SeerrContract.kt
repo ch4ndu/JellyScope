@@ -357,6 +357,8 @@ sealed interface SeerrIntent {
 
     data object Resumed : SeerrIntent
 
+    data object Paused : SeerrIntent
+
     data object Disposed : SeerrIntent
 
     data class RememberScroll(

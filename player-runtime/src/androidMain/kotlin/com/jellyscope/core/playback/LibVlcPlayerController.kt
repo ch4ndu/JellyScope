@@ -136,7 +136,10 @@ class LibVlcPlayerController(
     private var nativeActiveMedia: Media? = null
     private var pendingNativePrepare: NativePrepareRequest? = null
     private var pendingNativeStop: NativeStopRequest? = null
-    private val pendingNativeStopLeases = mutableListOf<OfflineArtifactLease>()
+
+    // A null retirement generation identifies the admitted item. Dequeueing a native
+    // transition never transfers ownership out of this registry.
+    private val offlineLeaseRetirements = mutableMapOf<OfflineArtifactLease, Long?>()
     private var nativePrepareLoopActive = false
 
     // Guarded by nativeTransitionMutex. Prevents a dequeued loop iteration from
@@ -146,7 +149,6 @@ class LibVlcPlayerController(
     private var pendingPrepareSeekTargetMs: Long? = null
     private var surfaceView: VLCVideoLayout? = null
     private var attachedSurfaceView: VLCVideoLayout? = null
-    private val offlineLeaseHolder = OfflineArtifactLeaseHolder()
     private var offlinePath: String? = null
     private var offlineSidecarPath: String? = null
     private var offlineArtifactResolver: OfflineArtifactResolver? = null
@@ -196,7 +198,6 @@ class LibVlcPlayerController(
         data class Stop(
             val generation: Long,
             val diagnosticSessionSequence: Long,
-            val leases: List<OfflineArtifactLease>,
         ) : NativeTransition()
     }
 
@@ -381,7 +382,6 @@ class LibVlcPlayerController(
                                 NativeTransition.Stop(
                                     generation = request.generation,
                                     diagnosticSessionSequence = request.diagnosticSessionSequence,
-                                    leases = pendingNativeStopLeases.toList().also { pendingNativeStopLeases.clear() },
                                 )
                             }
                             else ->
@@ -410,11 +410,11 @@ class LibVlcPlayerController(
                                 )
                                 if (!nativeTeardownStarted) {
                                     captureFailure { mediaPlayer.stop() }
+                                    if (failure == null) releaseRetiredOfflineLeases(transition.generation)
                                     val activeMedia = nativeActiveMedia
                                     nativeActiveMedia = null
                                     captureFailure { activeMedia?.release() }
                                 }
-                                transition.leases.forEach(OfflineArtifactLease::release)
                                 failure
                             }
                         logNativeTransition(
@@ -470,28 +470,7 @@ class LibVlcPlayerController(
         val activeMedia = nativeActiveMedia
         nativeActiveMedia = null
         runCatching { activeMedia?.release() }
-        if (request.plan.streamMode != com.jellyscope.core.domain.playback.StreamMode.Offline) {
-            // The native stop above is the first point at which the previous file-backed item
-            // is no longer allowed to read its artifact. Detach/release exactly that generation
-            // here; never drain a shared lease queue that could contain a replacement.
-            offlineLeaseHolder.detach()?.let { lease ->
-                if (stopFailure == null) {
-                    lease.release()
-                } else {
-                    // A thrown stop is not proof of teardown. Retry through the
-                    // serialized Stop transition and keep this exact generation
-                    // leased until that transition completes.
-                    pendingNativeStopLeases += lease
-                    pendingNativeStop =
-                        pendingNativeStop
-                            ?: NativeStopRequest(
-                                generation = request.generation,
-                                diagnosticSessionSequence =
-                                    request.plan.diagnosticSessionSequence ?: request.generation,
-                            )
-                }
-            }
-        }
+        if (stopFailure == null) releaseRetiredOfflineLeases(request.generation)
         if (request.previousMedia !== activeMedia) {
             runCatching { request.previousMedia?.release() }
         }
@@ -541,9 +520,8 @@ class LibVlcPlayerController(
                 pendingNativeStop =
                     pendingNativeStop
                         ?: NativeStopRequest(
-                            generation = request.generation,
-                            diagnosticSessionSequence =
-                                request.plan.diagnosticSessionSequence ?: request.generation,
+                            generation = generation,
+                            diagnosticSessionSequence = lastPlan?.diagnosticSessionSequence ?: generation,
                         )
             }
             return
@@ -562,12 +540,9 @@ class LibVlcPlayerController(
             )
             stopped = true
             failure?.let { exception -> logFailureDiagnostic(PlaybackDiagnosticStage.Prepare, exception) }
-            // A failed prepare is not itself proof that LibVLC has finished
-            // closing the previous file-backed media. Route the exact detached
-            // lease through the same serialized native stop transition used by
-            // stop()/replacement; releasing it on this callback would let the
-            // transfer delete a file while the engine is still unwinding.
-            offlineLeaseHolder.detach()?.let(pendingNativeStopLeases::add)
+            // Native assignment can fail after opening the file. Keep this generation
+            // leased until the serialized retry confirms stop or release closes the player.
+            retireCurrentOfflineLease()
             pendingNativeStop =
                 pendingNativeStop
                     ?: NativeStopRequest(
@@ -933,6 +908,7 @@ class LibVlcPlayerController(
         }
         mediaPlayer.setEventListener(null)
         generation += 1L
+        if (plan.streamMode != com.jellyscope.core.domain.playback.StreamMode.Offline) retireCurrentOfflineLease()
         stopped = true
         tickerOwner.invalidateGeneration()
         audioFocusCoordinator?.abandon()
@@ -1058,37 +1034,66 @@ class LibVlcPlayerController(
         enqueueNativePrepare()
     }
 
-    override suspend fun prepareOffline(plan: PlaybackPlan): OfflinePrepareResult {
-        if (released) return OfflinePrepareResult.Unavailable(PlaybackError.OfflinePlayerUnavailable(PlayerBackend.LibVlc))
-        val resolver =
-            offlineArtifactResolver
-                ?: return OfflinePrepareResult.Unavailable(PlaybackError.OfflineArtifactUnavailable)
-        stop()
-        val lease =
-            when (val resolution = resolver.acquireForOfflinePlan(plan, session.accountIdentity())) {
-                is OfflineArtifactResolution.Available -> resolution.lease
-                is OfflineArtifactResolution.Unavailable ->
-                    return OfflinePrepareResult.Unavailable(PlaybackError.OfflineArtifactUnavailable)
+    private fun retireCurrentOfflineLease() {
+        synchronized(offlineLeaseRetirements) {
+            offlineLeaseRetirements.entries.firstOrNull { it.value == null }?.setValue(generation)
+        }
+    }
+
+    private fun releaseRetiredOfflineLeases(throughGeneration: Long) {
+        val retired =
+            synchronized(offlineLeaseRetirements) {
+                offlineLeaseRetirements.filterValues { it != null && it <= throughGeneration }.keys.also {
+                    offlineLeaseRetirements.keys.removeAll(it)
+                }
             }
-        offlineLeaseHolder.replace(lease)
-        offlinePath = lease.mainPathForController
-        offlineSidecarPath = lease.sidecarPathsForController.firstOrNull()
-        return try {
-            prepare(plan)
-            OfflinePrepareResult.Started
-        } catch (_: Throwable) {
-            offlinePath = null
-            offlineSidecarPath = null
-            val failedLease = offlineLeaseHolder.detach()
-            pendingNativeStopLeases += listOfNotNull(failedLease)
-            pendingNativeStop =
-                pendingNativeStop
-                    ?: NativeStopRequest(
-                        generation = generation,
-                        diagnosticSessionSequence = plan.diagnosticSessionSequence ?: generation,
-                    )
-            enqueueNativePrepare()
-            OfflinePrepareResult.Unavailable(PlaybackError.OfflinePlayerUnavailable(PlayerBackend.LibVlc))
+        retired.forEach(OfflineArtifactLease::release)
+    }
+
+    override suspend fun prepareOffline(plan: PlaybackPlan): OfflinePrepareResult {
+        val unavailable = OfflinePrepareResult.Unavailable(PlaybackError.OfflinePlayerUnavailable(PlayerBackend.LibVlc))
+        val resolver = offlineArtifactResolver ?: return OfflinePrepareResult.Unavailable(PlaybackError.OfflineArtifactUnavailable)
+        val admission =
+            withContext(Dispatchers.Main.immediate) {
+                if (released) return@withContext null
+                stop()
+                generation
+            } ?: return unavailable
+        return withContext(Dispatchers.IO) {
+            val lease =
+                when (val resolution = resolver.acquireForOfflinePlan(plan, session.accountIdentity())) {
+                    is OfflineArtifactResolution.Available -> resolution.lease
+                    is OfflineArtifactResolution.Unavailable ->
+                        return@withContext OfflinePrepareResult.Unavailable(PlaybackError.OfflineArtifactUnavailable)
+                }
+            var submitted = false
+            try {
+                withContext(Dispatchers.Main.immediate) install@{
+                    if (released || admission != generation) return@install unavailable
+                    synchronized(offlineLeaseRetirements) { offlineLeaseRetirements[lease] = null }
+                    submitted = true
+                    offlinePath = lease.mainPathForController
+                    offlineSidecarPath = lease.sidecarPathsForController.firstOrNull()
+                    try {
+                        prepare(plan)
+                        OfflinePrepareResult.Started
+                    } catch (_: Throwable) {
+                        offlinePath = null
+                        offlineSidecarPath = null
+                        retireCurrentOfflineLease()
+                        pendingNativeStop =
+                            pendingNativeStop
+                                ?: NativeStopRequest(
+                                    generation = generation,
+                                    diagnosticSessionSequence = plan.diagnosticSessionSequence ?: generation,
+                                )
+                        enqueueNativePrepare()
+                        unavailable
+                    }
+                }
+            } finally {
+                if (!submitted) lease.release()
+            }
         }
     }
 
@@ -1384,7 +1389,7 @@ class LibVlcPlayerController(
         _runtimeDiagnostics.value = PlaybackRuntimeDiagnostics.EMPTY
         currentMedia = null
         pendingNativePrepare = null
-        offlineLeaseHolder.detach()?.let(pendingNativeStopLeases::add)
+        retireCurrentOfflineLease()
         val stopDiagnosticSessionSequence = lastPlan?.diagnosticSessionSequence ?: generation
         pendingNativeStop =
             NativeStopRequest(
@@ -1495,8 +1500,7 @@ class LibVlcPlayerController(
         pendingNativeStop = null
         nativePrepareGeneration = null
         pendingPrepareSeekTargetMs = null
-        val detachedOfflineLease = offlineLeaseHolder.detach()
-        val pendingOfflineLeases = pendingNativeStopLeases.toList().also { pendingNativeStopLeases.clear() }
+        retireCurrentOfflineLease()
         val releaseGeneration = generation
         val releaseDiagnosticSessionSequence = lastPlan?.diagnosticSessionSequence ?: releaseGeneration
         logNativeTransition(
@@ -1512,9 +1516,10 @@ class LibVlcPlayerController(
                 nativeTransitionMutex.withLock {
                     var failure: Throwable? = null
 
-                    fun captureFailure(block: () -> Unit) {
+                    fun captureFailure(block: () -> Unit): Boolean {
                         val result = runCatching(block)
                         if (failure == null) failure = result.exceptionOrNull()
+                        return result.isSuccess
                     }
 
                     logNativeTransition(
@@ -1537,10 +1542,9 @@ class LibVlcPlayerController(
                     if (media !== activeMedia) captureFailure { media?.release() }
                     captureFailure { activeMedia?.release() }
                     captureFailure { mediaPlayer.stop() }
-                    captureFailure { mediaPlayer.release() }
-                    captureFailure { libVlc.release() }
-                    detachedOfflineLease?.release()
-                    pendingOfflineLeases.forEach(OfflineArtifactLease::release)
+                    val playerClosed = captureFailure { mediaPlayer.release() }
+                    val libraryClosed = captureFailure { libVlc.release() }
+                    if (playerClosed && libraryClosed) releaseRetiredOfflineLeases(releaseGeneration)
                     failure
                 }
             logNativeTransition(

@@ -3,7 +3,6 @@
 package com.jellyscope.ui.screen.seerr
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -43,9 +42,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
@@ -62,6 +60,8 @@ import com.jellyscope.ui.adaptive.adaptiveHorizontalContentPadding
 import com.jellyscope.ui.adaptive.tileScaled
 import com.jellyscope.ui.component.LoadMoreOnApproachEnd
 import com.jellyscope.ui.component.MediaCard
+import com.jellyscope.ui.component.clearFocusOnEscape
+import com.jellyscope.ui.component.keepKeyboardOnTap
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.seerr_clear
 import com.jellyscope.ui.generated.resources.seerr_discover
@@ -123,7 +123,7 @@ fun SeerrScreenEffects(
     DisposableEffect(viewModel, lifecycleOwner) {
         val observer =
             LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) viewModel.accept(SeerrIntent.Disposed)
+                if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) viewModel.accept(SeerrIntent.Paused)
             }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
@@ -143,19 +143,15 @@ private fun SeerrContent(
     onIntent: (SeerrIntent) -> Unit,
     modifier: Modifier,
 ) {
-    val keyboard = LocalSoftwareKeyboardController.current
-    val focus = LocalFocusManager.current
     Column(
         modifier
             .fillMaxSize()
             .background(LocalAppBackgroundBrush.current)
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = {
-                    keyboard?.hide()
-                    focus.clearFocus()
-                })
-            }.onPreviewKeyEvent {
-                if (it.key == Key.Escape && it.type == KeyEventType.KeyDown && state.detail != null) {
+            .onKeyEvent {
+                val handlesBack =
+                    state.ownerValid &&
+                        (state.detail != null || state.connection.authenticating || state.section == SeerrSection.Connection)
+                if (it.key == Key.Escape && it.type == KeyEventType.KeyDown && handlesBack) {
                     onIntent(SeerrIntent.Back)
                     true
                 } else {
@@ -170,12 +166,14 @@ private fun SeerrContent(
                 state.hideAvailable,
                 browseEligible = state.ownerValid && !state.restricted && state.connected && !state.connection.busy,
                 onIntent = onIntent,
+                onSettingsClick = onSettingsClick,
                 refreshEnabled = !state.feed.loading,
             )
         }
         when {
             !state.ownerValid -> Text(stringResource(Res.string.seerr_owner_changed), Modifier.padding(Dimensions.screenPadding))
-            state.section == SeerrSection.Connection -> SeerrConnectionContent(state.connection, onIntent, Modifier.weight(1f))
+            state.section == SeerrSection.Connection ->
+                SeerrConnectionContent(state.connection, onIntent, Modifier.weight(1f), bottomContentPadding)
             state.restricted -> Text(stringResource(Res.string.seerr_restricted), Modifier.padding(Dimensions.screenPadding))
             !state.connected ->
                 Column(Modifier.padding(Dimensions.screenPadding), verticalArrangement = Arrangement.spacedBy(Dimensions.formSpacing)) {
@@ -287,7 +285,12 @@ private fun SeerrFeedContent(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { submit() }),
-                        modifier = Modifier.widthIn(max = Dimensions.formControlMaxWidth).fillMaxWidth(),
+                        modifier =
+                            Modifier
+                                .widthIn(max = Dimensions.formControlMaxWidth)
+                                .fillMaxWidth()
+                                .keepKeyboardOnTap()
+                                .clearFocusOnEscape(),
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Dimensions.inlineSpacing)) {
                         Button(

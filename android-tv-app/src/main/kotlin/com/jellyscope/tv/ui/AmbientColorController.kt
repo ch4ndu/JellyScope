@@ -2,7 +2,6 @@
 
 package com.jellyscope.tv.ui
 
-import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -13,6 +12,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import co.touchlab.kermit.Logger
+import coil3.BitmapImage
+import coil3.ImageLoader
+import coil3.request.CachePolicy
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.size.Precision
+import coil3.size.Scale
 import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.core.util.DiagnosticOperation
 import com.jellyscope.core.util.DiagnosticTag
@@ -28,6 +36,8 @@ import com.jellyscope.ui.component.PublicArtworkOwner
 import com.jellyscope.ui.component.rememberArtworkAmbientColor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
@@ -114,7 +124,7 @@ private data class AmbientExtractionRequest(
 private enum class AmbientPosterSource(
     val token: String,
 ) {
-    BitmapCache("bitmap-cache"),
+    SampleCache("sample-cache"),
     ImageLoader("image-loader"),
 }
 
@@ -130,17 +140,30 @@ private sealed interface AmbientExtractionResult {
     ) : AmbientExtractionResult
 }
 
+internal class TvAmbientArtworkSample(
+    val request: ImageRequest,
+    val imageLoader: ImageLoader,
+)
+
+private const val AMBIENT_SAMPLE_SIZE = 96
+
 private class AmbientColorController(
     private val scope: CoroutineScope,
     private val onResult: (AmbientExtractionRequest, AmbientExtractionResult) -> Boolean,
 ) {
     private val cache = LruCache<String, Color>(64)
 
+    private var extractionJob: Job? = null
+
+    fun cancelExtraction() {
+        extractionJob?.cancel()
+    }
+
     fun colorFor(cacheKey: String): Color? = cache.get(cacheKey)
 
     fun extractFromPoster(
         request: AmbientExtractionRequest,
-        bitmap: Bitmap,
+        sample: TvAmbientArtworkSample,
         source: AmbientPosterSource,
     ) {
         logAmbientTransition(
@@ -149,49 +172,61 @@ private class AmbientColorController(
             event = "extraction",
             source = source.token,
             result = "requested",
-            width = bitmap.width,
-            height = bitmap.height,
         )
         cache.get(request.cacheKey)?.let { cached ->
             publishResult(
                 request = request,
                 result = AmbientExtractionResult.ColorReady(cached),
                 source = "color-cache",
-                width = bitmap.width,
-                height = bitmap.height,
             )
             return
         }
 
-        scope.launch(Dispatchers.Default) {
-            val result =
-                runCatchingCancellable {
-                    extractHeroAmbientColor(bitmap)?.let { AmbientExtractionResult.ColorReady(it) }
-                        ?: AmbientExtractionResult.NoSwatch
-                }.getOrElse { error -> AmbientExtractionResult.Failed(error) }
+        cancelExtraction()
+        extractionJob =
+            scope.launch(Dispatchers.Default) {
+                val result =
+                    runCatchingCancellable {
+                        val sampleRequest =
+                            sample.request
+                                .newBuilder()
+                                .size(AMBIENT_SAMPLE_SIZE, AMBIENT_SAMPLE_SIZE)
+                                .scale(Scale.FIT)
+                                .precision(Precision.EXACT)
+                                .allowHardware(false)
+                                .memoryCachePolicy(CachePolicy.DISABLED)
+                                .target(null)
+                                .listener(null)
+                                .build()
+                        val decoded = sample.imageLoader.execute(sampleRequest)
+                        ensureActive()
+                        val bitmap =
+                            when (decoded) {
+                                is SuccessResult -> (decoded.image as? BitmapImage)?.bitmap
+                                is ErrorResult -> throw decoded.throwable
+                            }
+                        bitmap?.let(::extractHeroAmbientColor)?.let { AmbientExtractionResult.ColorReady(it) }
+                            ?: AmbientExtractionResult.NoSwatch
+                    }.getOrElse { error -> AmbientExtractionResult.Failed(error) }
 
-            withContext(Dispatchers.Main) {
-                val color = (result as? AmbientExtractionResult.ColorReady)?.color
-                if (color != null) {
-                    cache.put(request.cacheKey, color)
+                withContext(Dispatchers.Main) {
+                    val color = (result as? AmbientExtractionResult.ColorReady)?.color
+                    if (color != null) {
+                        cache.put(request.cacheKey, color)
+                    }
+                    publishResult(
+                        request = request,
+                        result = result,
+                        source = "palette",
+                    )
                 }
-                publishResult(
-                    request = request,
-                    result = result,
-                    source = "palette",
-                    width = bitmap.width,
-                    height = bitmap.height,
-                )
             }
-        }
     }
 
     private fun publishResult(
         request: AmbientExtractionRequest,
         result: AmbientExtractionResult,
         source: String,
-        width: Int,
-        height: Int,
     ) {
         if (result is AmbientExtractionResult.Failed) {
             ambientFailureLogger.w { formatAmbientColorFailureDiagnostic(result.throwable) }
@@ -204,8 +239,6 @@ private class AmbientColorController(
                 event = "extraction",
                 source = source,
                 result = "stale-rejected",
-                width = width,
-                height = height,
             )
             return
         }
@@ -218,8 +251,6 @@ private class AmbientColorController(
                     event = "extraction",
                     source = source,
                     result = "applied",
-                    width = width,
-                    height = height,
                     color = result.color,
                 )
             AmbientExtractionResult.NoSwatch ->
@@ -229,8 +260,6 @@ private class AmbientColorController(
                     event = "extraction",
                     source = source,
                     result = "no-swatch",
-                    width = width,
-                    height = height,
                 )
             is AmbientExtractionResult.Failed ->
                 logAmbientTransition(
@@ -239,8 +268,6 @@ private class AmbientColorController(
                     event = "extraction",
                     source = source,
                     result = "failed",
-                    width = width,
-                    height = height,
                     exceptionType = result.throwable.safeDiagnosticType(),
                 )
         }
@@ -257,7 +284,7 @@ internal fun formatAmbientColorFailureDiagnostic(throwable: Throwable): String =
 
 internal data class TvHeroAmbientState(
     val presentation: TvHeroAmbientPresentation,
-    val onPosterLoaded: (itemId: String, bitmap: Bitmap) -> Unit,
+    val onPosterLoaded: ((artworkKey: String, sample: TvAmbientArtworkSample) -> Unit)?,
     val onArtworkLoaded: (AmbientImageSource) -> Unit = {},
 )
 
@@ -266,6 +293,7 @@ internal fun rememberTvHeroAmbientState(
     item: MediaCardUi?,
     surface: TvHeroAmbientSurface,
     accountKey: String,
+    wide: Boolean = false,
     artworkAccount: AccountIdentity? = null,
     entry: String = surface.token,
     publicOwner: PublicArtworkOwner? = null,
@@ -282,17 +310,17 @@ internal fun rememberTvHeroAmbientState(
                 } else {
                     TvHeroAmbientPresentation(owner, 0L, ambient.color, clearWhenColorMissing = true)
                 },
-            onPosterLoaded = { _, _ -> },
+            onPosterLoaded = null,
             onArtworkLoaded = ambient::onImageLoaded,
         )
     }
     val requestedOwnerKey =
-        remember(item?.id, item?.imageUrl, item?.backdropUrl, item?.imageRef, surface, accountKey) {
+        remember(item?.id, item?.imageUrl, item?.backdropUrl, item?.imageRef, wide, surface, accountKey) {
             item?.id?.let { itemId ->
                 TvHeroAmbientOwnerKey(
                     itemId = itemId,
                     surface = surface,
-                    cacheKey = item.ambientImageCacheKey(accountKey),
+                    cacheKey = item.ambientImageCacheKey(accountKey, wide),
                 )
             }
         }
@@ -328,16 +356,16 @@ internal fun rememberTvHeroAmbientState(
                 ownerIsCurrent
             }
         }
-    val posterBitmaps = remember { PosterBitmapSlot() }
+    val posterSamples = remember(accountKey) { PosterSampleSlot() }
     val onPosterLoaded =
-        remember(controller, posterBitmaps) {
-            { itemId: String, bitmap: Bitmap ->
-                posterBitmaps.update(itemId, bitmap)
+        remember(controller, posterSamples) {
+            { artworkKey: String, sample: TvAmbientArtworkSample ->
+                posterSamples.update(artworkKey, sample)
                 val ownerKey = currentRequestedOwnerKey.value
                 val current = ownershipState.value
                 if (
                     ownerKey != null &&
-                    ownerKey.itemId == itemId &&
+                    ownerKey.cacheKey == artworkKey &&
                     current.ownerKey === ownerKey &&
                     current.transition > 0L
                 ) {
@@ -347,19 +375,17 @@ internal fun rememberTvHeroAmbientState(
                         event = "poster",
                         source = AmbientPosterSource.ImageLoader.token,
                         result = "arrived",
-                        width = bitmap.width,
-                        height = bitmap.height,
                     )
                     controller.extractFromPoster(
                         request =
                             AmbientExtractionRequest(
-                                itemId = itemId,
+                                itemId = ownerKey.itemId,
                                 cacheKey = ownerKey.cacheKey,
                                 ownerKey = ownerKey,
                                 transition = current.transition,
                                 surface = ownerKey.surface,
                             ),
-                        bitmap = bitmap,
+                        sample = sample,
                         source = AmbientPosterSource.ImageLoader,
                     )
                 }
@@ -367,6 +393,7 @@ internal fun rememberTvHeroAmbientState(
         }
 
     LaunchedEffect(requestedOwnerKey) {
+        controller.cancelExtraction()
         val ownerKey = requestedOwnerKey
         if (ownerKey == null) {
             ownershipState.value = selectTvHeroAmbientOwner(ownerKey = null, transition = 0L)
@@ -404,17 +431,15 @@ internal fun rememberTvHeroAmbientState(
             return@LaunchedEffect
         }
 
-        val cachedBitmap = posterBitmaps.bitmapFor(ownerKey.itemId)
+        val cachedSample = posterSamples.sampleFor(ownerKey.cacheKey)
         logAmbientTransition(
             surface = ownerKey.surface,
             transition = transition,
             event = "poster",
-            source = AmbientPosterSource.BitmapCache.token,
-            result = if (cachedBitmap == null) "miss" else "hit",
-            width = cachedBitmap?.width,
-            height = cachedBitmap?.height,
+            source = AmbientPosterSource.SampleCache.token,
+            result = if (cachedSample == null) "miss" else "hit",
         )
-        if (cachedBitmap != null) {
+        if (cachedSample != null) {
             controller.extractFromPoster(
                 request =
                     AmbientExtractionRequest(
@@ -424,8 +449,8 @@ internal fun rememberTvHeroAmbientState(
                         transition = transition,
                         surface = ownerKey.surface,
                     ),
-                bitmap = cachedBitmap,
-                source = AmbientPosterSource.BitmapCache,
+                sample = cachedSample,
+                source = AmbientPosterSource.SampleCache,
             )
         }
     }
@@ -454,13 +479,17 @@ internal fun rememberTvHeroAmbientState(
     )
 }
 
-private fun MediaCardUi.ambientImageCacheKey(accountKey: String): String {
-    val reference = imageRef
-    val selectedImage = backdropUrl ?: imageUrl.orEmpty()
+internal fun MediaCardUi.ambientImageCacheKey(
+    accountKey: String,
+    wide: Boolean,
+): String {
+    val usesBackdrop = wide && backdropUrl != null
+    val reference = if (usesBackdrop) null else imageRef
     return listOf(
         accountKey,
         id,
-        selectedImage,
+        if (usesBackdrop) "backdrop" else "poster",
+        (if (usesBackdrop) backdropUrl else imageUrl).orEmpty(),
         reference?.type?.apiValue.orEmpty(),
         reference?.tag.orEmpty(),
     ).joinToString("|")
@@ -472,8 +501,6 @@ private fun logAmbientTransition(
     event: String,
     source: String,
     result: String,
-    width: Int? = null,
-    height: Int? = null,
     color: Color? = null,
     exceptionType: String? = null,
 ) {
@@ -489,12 +516,6 @@ private fun logAmbientTransition(
             append(source)
             append(" result=")
             append(result)
-            if (width != null && height != null) {
-                append(" width=")
-                append(width)
-                append(" height=")
-                append(height)
-            }
             if (color != null) {
                 append(" color=")
                 append(

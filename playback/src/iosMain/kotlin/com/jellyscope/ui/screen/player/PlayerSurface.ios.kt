@@ -9,7 +9,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.interop.UIKitView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.jellyscope.core.data.local.PictureInPictureStore
 import com.jellyscope.core.domain.playback.PlaybackDiagnostic
 import com.jellyscope.core.domain.playback.PlaybackDiagnosticEvent
 import com.jellyscope.core.domain.playback.PlaybackDiagnosticPlatform
@@ -17,6 +16,7 @@ import com.jellyscope.core.domain.playback.PlaybackDiagnosticStage
 import com.jellyscope.core.domain.playback.PlayerController
 import com.jellyscope.core.domain.playback.formatPlaybackDiagnostic
 import com.jellyscope.core.domain.playback.playbackExceptionType
+import com.jellyscope.core.domain.usecase.ObservePictureInPictureEnabledUseCase
 import com.jellyscope.core.playback.IosPictureInPictureStartAdmission
 import com.jellyscope.core.playback.IosPictureInPictureSurfaceCallbacks
 import com.jellyscope.core.playback.IosPictureInPictureSurfaceProvider
@@ -57,8 +57,8 @@ actual fun PlayerSurface(
     pictureInPictureRequiresLinearPlayback: Boolean,
 ) {
     // iOS owns subtitle rendering in its player/controller; this desktop-only signal is inert.
-    val pictureInPictureStore = koinInject<PictureInPictureStore>()
-    val pictureInPictureEnabled by pictureInPictureStore.enabled.collectAsStateWithLifecycle()
+    val observePictureInPictureEnabled = koinInject<ObservePictureInPictureEnabledUseCase>()
+    val pictureInPictureEnabled by observePictureInPictureEnabled().collectAsStateWithLifecycle()
 
     if (controller is IosPlaybackSurfaceProvider) {
         val surfaceProvider = controller

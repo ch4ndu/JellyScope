@@ -2,7 +2,6 @@
 
 package com.jellyscope.tv.ui
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
@@ -99,9 +98,9 @@ internal fun TvLibraryBody(
     onLoadMore: () -> Unit,
     onItemSelected: (MediaCardUi) -> Unit,
     onItemPlayDirect: (MediaCardUi) -> Unit,
-    onItemFocused: (MediaCardUi) -> Unit = {},
+    onItemFocused: (MediaCardUi, Boolean) -> Unit = { _, _ -> },
     onFocusRegionChanged: (TvLibraryFocusRegion) -> Unit = {},
-    onPosterLoaded: (itemId: String, bitmap: Bitmap) -> Unit = { _, _ -> },
+    onPosterLoaded: ((artworkKey: String, sample: TvAmbientArtworkSample) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) {
@@ -193,9 +192,9 @@ private fun TvLibraryGrid(
     onLoadMore: () -> Unit,
     onItemSelected: (MediaCardUi) -> Unit,
     onItemPlayDirect: (MediaCardUi) -> Unit,
-    onItemFocused: (MediaCardUi) -> Unit,
+    onItemFocused: (MediaCardUi, Boolean) -> Unit,
     onFocusRegionChanged: (TvLibraryFocusRegion) -> Unit,
-    onPosterLoaded: (itemId: String, bitmap: Bitmap) -> Unit,
+    onPosterLoaded: ((artworkKey: String, sample: TvAmbientArtworkSample) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val coordinator = requireNotNull(LocalTvFocusCoordinator.current)
@@ -493,10 +492,11 @@ private fun TvLibraryGrid(
                         gridFocusScope.register(itemKey, itemFocusRequester)
                         onDispose { gridFocusScope.unregister(itemKey, itemFocusRequester) }
                     }
+                    val wide = item.kind == MediaCardKind.Library
                     TvMediaCard(
                         session = session,
                         item = item,
-                        wide = item.kind == MediaCardKind.Library,
+                        wide = wide,
                         modifier =
                             Modifier.onPreviewKeyEvent { event ->
                                 if (event.type != KeyEventType.KeyDown) {
@@ -535,9 +535,9 @@ private fun TvLibraryGrid(
                                     coordinator.resolveRestore(restore.token, focusedPath)
                                 }
                             }
-                            onItemFocused(item)
+                            onItemFocused(item, wide)
                         },
-                        onPosterLoaded = { bitmap -> onPosterLoaded(item.id, bitmap) },
+                        onPosterLoaded = onPosterLoaded,
                         onClick = { onItemSelected(item) },
                         onPlayDirect = { onItemPlayDirect(item) },
                     )

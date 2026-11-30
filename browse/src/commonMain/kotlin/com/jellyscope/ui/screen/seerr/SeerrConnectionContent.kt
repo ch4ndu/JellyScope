@@ -31,9 +31,12 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.Dp
 import com.jellyscope.core.domain.model.SeerrConnectionPhase
 import com.jellyscope.core.domain.model.SeerrError
 import com.jellyscope.core.domain.model.SeerrLoginMethod
+import com.jellyscope.ui.component.clearFocusOnEscape
+import com.jellyscope.ui.component.keepKeyboardOnTap
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.seerr_cancel
 import com.jellyscope.ui.generated.resources.seerr_connected
@@ -96,6 +99,7 @@ fun SeerrConnectionContent(
     state: SeerrConnectionUi,
     onIntent: (SeerrIntent) -> Unit,
     modifier: Modifier = Modifier,
+    bottomContentPadding: Dp = Dimensions.zero,
 ) {
     var identifier by remember(state.credentialRevision) { mutableStateOf("") }
     var password by remember(state.credentialRevision) { mutableStateOf("") }
@@ -120,7 +124,13 @@ fun SeerrConnectionContent(
     val service = state.connection.service
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(Dimensions.screenPadding),
+        contentPadding =
+            PaddingValues(
+                start = Dimensions.screenPadding,
+                end = Dimensions.screenPadding,
+                top = Dimensions.screenPadding,
+                bottom = Dimensions.screenPadding + bottomContentPadding,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(Dimensions.formSpacing),
     ) {
@@ -162,7 +172,7 @@ fun SeerrConnectionContent(
                             focus.clearFocus()
                             onIntent(SeerrIntent.ValidateService)
                         }),
-                    modifier = field,
+                    modifier = field.keepKeyboardOnTap().clearFocusOnEscape(),
                 )
             }
             item {
@@ -226,7 +236,7 @@ fun SeerrConnectionContent(
                                 )
                             },
                             singleLine = true,
-                            modifier = field,
+                            modifier = field.keepKeyboardOnTap().clearFocusOnEscape(),
                             keyboardOptions =
                                 KeyboardOptions(
                                     keyboardType =
@@ -250,7 +260,7 @@ fun SeerrConnectionContent(
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
                             keyboardActions = KeyboardActions(onGo = { submit() }),
-                            modifier = field,
+                            modifier = field.keepKeyboardOnTap().clearFocusOnEscape(),
                         )
                     }
                     item {

@@ -35,8 +35,11 @@ jni_func(jint, nativeBeginSurfaceDetach, jlong instance) {
 jni_func(jint, nativeSetSurfaceDetachFence, jlong instance, jlong sequence) {
     auto mpv_instance = reinterpret_cast<MPVInstance*>(instance);
     const char *property = "user-data/jellyscope-surface-detach";
-    int result = mpv_observe_property(mpv_instance->mpv, 0, property, MPV_FORMAT_INT64);
-    if (result < 0) return result;
+    if (!mpv_instance->surface_detach_fence_observed) {
+        int observe = mpv_observe_property(mpv_instance->mpv, 0, property, MPV_FORMAT_INT64);
+        if (observe < 0) return observe;
+        mpv_instance->surface_detach_fence_observed = true;
+    }
     int64_t value = sequence;
     return mpv_set_property(mpv_instance->mpv, property, MPV_FORMAT_INT64, &value);
 }

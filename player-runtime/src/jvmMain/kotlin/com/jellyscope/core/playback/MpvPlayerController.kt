@@ -349,7 +349,11 @@ class MpvPlayerController private constructor(
     private var fallbackReason: MpvOpenGlSurfaceUnavailableReason? = null
     private var fallbackJob: Job? = null
     private var initializationJob: Job? = null
-    private var openGlTeardownJob: Job? = null
+    private var lastOpenGlTeardownDisposition: MpvOpenGlDetachDisposition? = null
+    private var lastOpenGlTeardownSurfaceGeneration: Long? = null
+    private var openGlLifecycleScopeCancelled = false
+
+    @Volatile
     private var openGlTeardownScheduled = false
     private val openGlDetachCallbacks = mutableListOf<MpvOpenGlDetachCallback>()
     private var softwareInitializationStarted = false
@@ -411,6 +415,7 @@ class MpvPlayerController private constructor(
 
     private data class OpenGlTeardownAdmission(
         val initializationJob: Job?,
+        val surface: MpvSurfaceLifetime?,
     )
 
     private data class OpenGlRenderState(
@@ -452,17 +457,18 @@ class MpvPlayerController private constructor(
         val lib: LibMpv,
         val context: Pointer,
         val renderState: OpenGlRenderState,
-        val finishesOpenGlTeardown: Boolean,
     )
+
+    private class RetiringInstalledEngine(
+        val context: Pointer,
+        val surface: MpvSurfaceLifetime?,
+        var finishesOpenGlTeardown: Boolean,
+    )
+
+    private var retiringInstalledEngine: RetiringInstalledEngine? = null
 
     @Volatile
     private var engineAwaitingDestroy: PendingEngineDestroy? = null
-
-    private enum class EngineTermination {
-        Terminated,
-        Quarantined,
-        Deferred,
-    }
 
     private data class ExternalSubtitleAttachmentDraft(
         val target: SubtitleActivationTarget,
@@ -635,7 +641,7 @@ class MpvPlayerController private constructor(
                     } else {
                         // Keep a failed-stop generation leased until engine destruction; the
                         // command did not prove that mpv released the old file.
-                        pendingOfflineLeaseReleases += replacedOfflineLease
+                        synchronized(engineLock) { pendingOfflineLeaseReleases += replacedOfflineLease }
                     }
                 }
                 val streamUrl =
@@ -978,10 +984,7 @@ class MpvPlayerController private constructor(
         }
         scheduleOpenGlTeardown(
             MpvOpenGlDetachCallback { disposition ->
-                if (
-                    disposition == MpvOpenGlDetachDisposition.Terminated ||
-                    presentationPreference != MpvPresentationPreference.MacOsNativeMetal
-                ) {
+                if (disposition == MpvOpenGlDetachDisposition.Terminated) {
                     detachedOfflineLease?.release()
                     releasePendingOfflineLeaseReleases()
                 } else {
@@ -989,6 +992,8 @@ class MpvPlayerController private constructor(
                         synchronized(engineLock) { pendingOfflineLeaseReleases += lease }
                     }
                 }
+                synchronized(engineLock) { openGlLifecycleScopeCancelled = true }
+                openGlLifecycleScope.cancel()
             },
         )
         offlinePath = null
@@ -1012,6 +1017,8 @@ class MpvPlayerController private constructor(
                 ) {
                     return@synchronized null
                 }
+                lastOpenGlTeardownDisposition = null
+                lastOpenGlTeardownSurfaceGeneration = null
                 activeOpenGlSurfaceGeneration = surface.generation
                 engineInitializationToken = nextPositiveGeneration(engineInitializationToken)
                 val token = engineInitializationToken
@@ -1085,6 +1092,8 @@ class MpvPlayerController private constructor(
                 ) {
                     return@synchronized null
                 }
+                lastOpenGlTeardownDisposition = null
+                lastOpenGlTeardownSurfaceGeneration = null
                 activeOpenGlSurfaceGeneration = generation
                 fallbackReason = reason
                 if (pendingPrepareAwaitingEngine) {
@@ -1103,39 +1112,11 @@ class MpvPlayerController private constructor(
         generation: Long,
         onDetached: MpvOpenGlDetachCallback,
     ) {
-        val shouldDetach =
-            synchronized(engineLock) {
-                val matches = activeOpenGlSurfaceGeneration == generation
-                if (matches) {
-                    activeOpenGlSurfaceGeneration = null
-                    engineInitializationToken = nextPositiveGeneration(engineInitializationToken)
-                }
-                matches
-            }
-        if (!shouldDetach) {
-            onDetached(
-                if (quarantinedEngine != null) {
-                    MpvOpenGlDetachDisposition.Quarantined
-                } else {
-                    MpvOpenGlDetachDisposition.Terminated
-                },
-            )
-            return
-        }
-        scheduleOpenGlTeardown(
-            MpvOpenGlDetachCallback { disposition ->
-                synchronized(engineLock) {
-                    if (!released.get()) {
-                        _presentationState.value = MpvPresentationState.Failed
-                    }
-                }
-                onDetached(disposition)
-            },
-        )
+        scheduleOpenGlTeardown(onDetached, openGlGeneration = generation)
     }
 
     override fun requestOpenGlRender(generation: Long) {
-        if (released.get() || activeOpenGlSurfaceGeneration != generation) return
+        if (released.get() || openGlTeardownScheduled || activeOpenGlSurfaceGeneration != generation) return
         scheduleOpenGlRender(force = true)
     }
 
@@ -1155,6 +1136,8 @@ class MpvPlayerController private constructor(
                     return@synchronized null
                 }
                 nativeSurface = surface
+                lastOpenGlTeardownDisposition = null
+                lastOpenGlTeardownSurfaceGeneration = null
                 activeNativeSurfaceGeneration = surface.generation
                 engineInitializationToken = nextPositiveGeneration(engineInitializationToken)
                 val token = engineInitializationToken
@@ -1192,6 +1175,7 @@ class MpvPlayerController private constructor(
                 synchronized(engineLock) {
                     surface.generation == activeNativeSurfaceGeneration ||
                         surface === nativeSurface ||
+                        surface === retiringInstalledEngine?.surface ||
                         surface === engineAwaitingDestroy?.renderState?.nativeSurface ||
                         surface === quarantinedEngine?.renderState?.nativeSurface
                 }
@@ -1214,30 +1198,7 @@ class MpvPlayerController private constructor(
         generation: Long,
         onDetached: MpvOpenGlDetachCallback,
     ) {
-        val ownsSurface =
-            synchronized(engineLock) {
-                (activeNativeSurfaceGeneration == generation).also { matches ->
-                    if (matches) engineInitializationToken = nextPositiveGeneration(engineInitializationToken)
-                }
-            }
-        if (!ownsSurface) {
-            onDetached(
-                if (quarantinedEngine?.renderState?.nativeSurface?.generation == generation) {
-                    MpvOpenGlDetachDisposition.Quarantined
-                } else {
-                    MpvOpenGlDetachDisposition.Terminated
-                },
-            )
-            return
-        }
-        scheduleOpenGlTeardown(
-            MpvOpenGlDetachCallback { disposition ->
-                synchronized(engineLock) {
-                    if (!released.get()) _presentationState.value = MpvPresentationState.Failed
-                }
-                onDetached(disposition)
-            },
-        )
+        scheduleOpenGlTeardown(onDetached, nativeGeneration = generation)
     }
 
     private fun failNativePresentation(
@@ -1477,6 +1438,7 @@ class MpvPlayerController private constructor(
                         nativeSurface !== surface ||
                         ctx != null ||
                         quarantinedEngine != null ||
+                        retiringInstalledEngine != null ||
                         engineAwaitingDestroy != null
                     ) {
                         false
@@ -1503,7 +1465,6 @@ class MpvPlayerController private constructor(
                             active.lib,
                             active.ctx,
                             OpenGlRenderState(null, null, null, null, null, null, nativeSurface = surface),
-                            finishesOpenGlTeardown = false,
                         ),
                     )
                 }
@@ -1680,6 +1641,7 @@ class MpvPlayerController private constructor(
                             activeOpenGlSurfaceGeneration != surface?.generation
                     ) ||
                     quarantinedEngine != null ||
+                    retiringInstalledEngine != null ||
                     engineAwaitingDestroy != null ||
                     openGlTeardownScheduled ||
                     ctx != null
@@ -1974,6 +1936,8 @@ class MpvPlayerController private constructor(
                 ) {
                     return@synchronized null
                 }
+                lastOpenGlTeardownDisposition = null
+                lastOpenGlTeardownSurfaceGeneration = null
                 softwareInitializationStarted = true
                 fallbackReason = reason
                 activeOpenGlSurfaceGeneration = null
@@ -2071,14 +2035,20 @@ class MpvPlayerController private constructor(
             }
         }
 
-    private fun terminateInstalledEngine(finishesOpenGlTeardown: Boolean = false): EngineTermination {
-        if (quarantinedEngine != null) return EngineTermination.Quarantined
+    private fun terminateInstalledEngine(teardown: OpenGlTeardownAdmission? = null) {
+        var idleDisposition = MpvOpenGlDetachDisposition.Terminated
+        var idleSurface: MpvSurfaceLifetime? = null
         var pollJobToCancel: Job? = null
         val active =
             synchronized(lifecycleLock) {
                 completionReadiness.invalidate()
                 synchronized(engineLock) {
-                    if (engineAwaitingDestroy != null) return EngineTermination.Deferred
+                    retiringInstalledEngine?.let { retiring ->
+                        if (teardown != null) retiring.finishesOpenGlTeardown = true
+                        return
+                    }
+                    idleSurface = nativeSurface ?: openGlSurface ?: teardown?.surface
+                    if (quarantinedEngine != null) idleDisposition = MpvOpenGlDetachDisposition.Quarantined
                     val lib = mpv
                     val context = ctx
                     // Clearing the installed context under `engineLock` is what
@@ -2088,11 +2058,17 @@ class MpvPlayerController private constructor(
                     mpv = null
                     ctx = null
                     pollJobToCancel = pollJob.also { pollJob = null }
-                    if (lib != null && context != null) ActiveMpv(lib, context) else null
+                    if (lib != null && context != null) {
+                        retiringInstalledEngine = RetiringInstalledEngine(context, idleSurface, teardown != null)
+                        ActiveMpv(lib, context)
+                    } else {
+                        null
+                    }
                 }
             } ?: run {
-                releasePendingOfflineLeaseReleases()
-                return EngineTermination.Terminated
+                if (idleDisposition == MpvOpenGlDetachDisposition.Terminated) releasePendingOfflineLeaseReleases()
+                if (teardown != null) completeOpenGlTeardown(idleSurface, idleDisposition)
+                return
             }
         pollJobToCancel?.cancel()
         onFrameAvailable.set(null)
@@ -2156,17 +2132,12 @@ class MpvPlayerController private constructor(
                 }
             }
         if (!renderDrained) {
-            synchronized(engineLock) {
-                quarantinedEngine =
-                    QuarantinedEngine(
-                        lib = active.lib,
-                        context = active.ctx,
-                        renderState = renderState,
-                        renderExecutor = renderExecutor,
-                    )
-            }
+            finishEngineDestroy(
+                active.ctx,
+                QuarantinedEngine(active.lib, active.ctx, renderState, renderExecutor),
+            )
             logMpvDiagnostic(PlaybackDiagnosticStage.Release, PlaybackDiagnosticEvent.Failed)
-            return EngineTermination.Quarantined
+            return
         }
 
         val pending =
@@ -2174,7 +2145,6 @@ class MpvPlayerController private constructor(
                 lib = active.lib,
                 context = active.ctx,
                 renderState = renderState,
-                finishesOpenGlTeardown = finishesOpenGlTeardown,
             )
         if (!drainEngineLeasesOrDefer(pending)) {
             // A command is still inside libmpv. Never free under a live caller;
@@ -2182,11 +2152,9 @@ class MpvPlayerController private constructor(
             // the detach as terminated. A failed native Metal destroy retains
             // the layer instead of acknowledging termination.
             logMpvDiagnostic(PlaybackDiagnosticStage.Release, PlaybackDiagnosticEvent.Timeout)
-            return EngineTermination.Deferred
+            return
         }
-        val termination = destroyEngine(pending)
-        if (termination == EngineTermination.Terminated) releasePendingOfflineLeaseReleases()
-        return termination
+        destroyEngine(pending)
     }
 
     /**
@@ -2217,7 +2185,7 @@ class MpvPlayerController private constructor(
         }
     }
 
-    private fun destroyEngine(pending: PendingEngineDestroy): EngineTermination {
+    private fun destroyEngine(pending: PendingEngineDestroy) {
         pending.renderState.renderContext?.let { renderContext ->
             runCatching { pending.lib.mpv_render_context_set_update_callback(renderContext, null, null) }
                 .onFailure { throwable ->
@@ -2247,15 +2215,35 @@ class MpvPlayerController private constructor(
                 .onFailure { throwable ->
                     logMpvDiagnostic(PlaybackDiagnosticStage.Release, PlaybackDiagnosticEvent.Failed, throwable)
                 }
-        if (destroyed.isFailure && pending.renderState.nativeSurface != null) {
-            // The call's completion is unknown. Never retry destruction or let
-            // the host release a layer that the native swapchain may still use.
+        val quarantine =
+            if (destroyed.isFailure) QuarantinedEngine(pending.lib, pending.context, pending.renderState, null) else null
+        finishEngineDestroy(pending.context, quarantine)
+    }
+
+    private fun finishEngineDestroy(
+        context: Pointer,
+        quarantine: QuarantinedEngine?,
+    ) {
+        val (retiring, leases) =
             synchronized(engineLock) {
-                quarantinedEngine = QuarantinedEngine(pending.lib, pending.context, pending.renderState, null)
+                if (quarantine != null) quarantinedEngine = quarantine
+                val owner = retiringInstalledEngine?.takeIf { it.context === context } ?: return
+                retiringInstalledEngine = null
+                val detached =
+                    if (quarantine == null) {
+                        pendingOfflineLeaseReleases.toList().also { pendingOfflineLeaseReleases.clear() }
+                    } else {
+                        emptyList()
+                    }
+                owner to detached
             }
-            return EngineTermination.Quarantined
+        leases.forEach(OfflineArtifactLease::release)
+        if (retiring.finishesOpenGlTeardown) {
+            completeOpenGlTeardown(
+                retiring.surface,
+                if (quarantine == null) MpvOpenGlDetachDisposition.Terminated else MpvOpenGlDetachDisposition.Quarantined,
+            )
         }
-        return EngineTermination.Terminated
     }
 
     /**
@@ -2296,18 +2284,7 @@ class MpvPlayerController private constructor(
                     null
                 }
             } ?: return
-        val termination = destroyEngine(pending)
-        if (termination == EngineTermination.Terminated) releasePendingOfflineLeaseReleases()
-        if (pending.finishesOpenGlTeardown) {
-            completeOpenGlTeardown(
-                pending.renderState.nativeSurface ?: pending.renderState.surface,
-                if (termination == EngineTermination.Terminated) {
-                    MpvOpenGlDetachDisposition.Terminated
-                } else {
-                    MpvOpenGlDetachDisposition.Quarantined
-                },
-            )
-        }
+        destroyEngine(pending)
     }
 
     private inline fun <T> withEngineLease(block: (ActiveMpv) -> T): T? {
@@ -2358,20 +2335,23 @@ class MpvPlayerController private constructor(
         nativeStopSucceeded: Boolean?,
     ) {
         if (lease == null) return
-        if (nativeStopSucceeded == true || (nativeStopSucceeded == null && !nativeEngineStillOwnsFiles())) {
-            lease.release()
-        } else {
-            synchronized(engineLock) { pendingOfflineLeaseReleases += lease }
-        }
+        val releaseNow =
+            synchronized(engineLock) {
+                val stillOwned =
+                    mpv != null ||
+                        ctx != null ||
+                        quarantinedEngine != null ||
+                        engineAwaitingDestroy != null ||
+                        retiringInstalledEngine != null
+                if (nativeStopSucceeded == true || !stillOwned) {
+                    true
+                } else {
+                    pendingOfflineLeaseReleases += lease
+                    false
+                }
+            }
+        if (releaseNow) lease.release()
     }
-
-    private fun nativeEngineStillOwnsFiles(): Boolean =
-        synchronized(engineLock) {
-            mpv != null ||
-                ctx != null ||
-                quarantinedEngine != null ||
-                engineAwaitingDestroy != null
-        }
 
     private fun awaitRenderExecutorTermination(executor: ExecutorService): Boolean =
         try {
@@ -2381,35 +2361,67 @@ class MpvPlayerController private constructor(
             false
         }
 
-    private fun scheduleOpenGlTeardown(onComplete: MpvOpenGlDetachCallback? = null) {
+    private fun scheduleOpenGlTeardown(
+        onComplete: MpvOpenGlDetachCallback? = null,
+        openGlGeneration: Long? = null,
+        nativeGeneration: Long? = null,
+    ) {
+        var immediateDisposition: MpvOpenGlDetachDisposition? = null
         val admission =
             synchronized(engineLock) {
-                if (onComplete != null) {
+                val completed = lastOpenGlTeardownDisposition
+                val surfaceGeneration = openGlGeneration ?: nativeGeneration
+                val ownsSurface =
+                    (openGlGeneration == null || openGlGeneration == activeOpenGlSurfaceGeneration) &&
+                        (nativeGeneration == null || nativeGeneration == activeNativeSurfaceGeneration)
+                if (openGlLifecycleScopeCancelled || completed != null || !ownsSurface) {
+                    immediateDisposition =
+                        when {
+                            surfaceGeneration != null -> {
+                                val retained = quarantinedEngine?.renderState
+                                val retainedGeneration =
+                                    if (nativeGeneration != null) retained?.nativeSurface?.generation else retained?.surface?.generation
+                                val completedQuarantine =
+                                    completed == MpvOpenGlDetachDisposition.Quarantined &&
+                                        lastOpenGlTeardownSurfaceGeneration == surfaceGeneration
+                                if (completedQuarantine || retainedGeneration == surfaceGeneration) {
+                                    MpvOpenGlDetachDisposition.Quarantined
+                                } else {
+                                    MpvOpenGlDetachDisposition.Terminated
+                                }
+                            }
+                            completed != null -> completed
+                            quarantinedEngine != null -> MpvOpenGlDetachDisposition.Quarantined
+                            else -> MpvOpenGlDetachDisposition.Terminated
+                        }
+                    return@synchronized null
+                }
+                if (surfaceGeneration != null && onComplete != null) {
+                    engineInitializationToken = nextPositiveGeneration(engineInitializationToken)
+                    openGlDetachCallbacks +=
+                        MpvOpenGlDetachCallback { disposition ->
+                            synchronized(engineLock) {
+                                if (!released.get()) _presentationState.value = MpvPresentationState.Failed
+                            }
+                            onComplete(disposition)
+                        }
+                } else if (onComplete != null) {
                     openGlDetachCallbacks += onComplete
                 }
-                if (openGlTeardownScheduled) {
-                    null
-                } else {
-                    openGlTeardownScheduled = true
-                    OpenGlTeardownAdmission(initializationJob)
+                if (openGlTeardownScheduled) return@synchronized null
+                openGlTeardownScheduled = true
+                retiringInstalledEngine?.let { retiring ->
+                    retiring.finishesOpenGlTeardown = true
+                    return@synchronized null
                 }
+                OpenGlTeardownAdmission(initializationJob, nativeSurface ?: openGlSurface)
             }
+        immediateDisposition?.let { onComplete?.invoke(it) }
         if (admission == null) return
-        openGlTeardownJob =
-            openGlLifecycleScope.launch {
-                admission.initializationJob?.join()
-                val surface = nativeSurface ?: openGlSurface
-                when (terminateInstalledEngine(finishesOpenGlTeardown = true)) {
-                    // The destroy is pending on an in-flight native command:
-                    // hold the surface open and keep the detach callbacks
-                    // queued until the last lease release completes it.
-                    EngineTermination.Deferred -> Unit
-                    EngineTermination.Terminated ->
-                        completeOpenGlTeardown(surface, MpvOpenGlDetachDisposition.Terminated)
-                    EngineTermination.Quarantined ->
-                        completeOpenGlTeardown(surface, MpvOpenGlDetachDisposition.Quarantined)
-                }
-            }
+        openGlLifecycleScope.launch {
+            admission.initializationJob?.join()
+            terminateInstalledEngine(admission)
+        }
     }
 
     private fun completeOpenGlTeardown(
@@ -2424,23 +2436,22 @@ class MpvPlayerController private constructor(
         }
         val callbacks =
             synchronized(engineLock) {
+                lastOpenGlTeardownSurfaceGeneration = activeOpenGlSurfaceGeneration ?: activeNativeSurfaceGeneration
                 activeOpenGlSurfaceGeneration = null
                 activeNativeSurfaceGeneration = null
                 if (disposition == MpvOpenGlDetachDisposition.Terminated) nativeSurface = null
                 initializationJob = null
-                openGlTeardownJob = null
+                lastOpenGlTeardownDisposition = disposition
                 openGlTeardownScheduled = false
                 openGlDetachCallbacks.toList().also { openGlDetachCallbacks.clear() }
             }
         callbacks.forEach { callback -> callback(disposition) }
-        if (released.get()) {
-            openGlLifecycleScope.cancel()
-        }
     }
 
     private fun releasePendingOfflineLeaseReleases() {
         val leases =
             synchronized(engineLock) {
+                if (retiringInstalledEngine != null || quarantinedEngine != null || ctx != null || mpv != null) return
                 pendingOfflineLeaseReleases.toList().also { pendingOfflineLeaseReleases.clear() }
             }
         leases.forEach(OfflineArtifactLease::release)
@@ -2842,14 +2853,11 @@ class MpvPlayerController private constructor(
         }
 
         val nativeOutput = presentationPreference == MpvPresentationPreference.MacOsNativeMetal
-        val authoritativeNativeEntry =
-            nativeOutput &&
-                active.ctx === ctx &&
-                completionReadiness.ownsStartedEntry(prepareGeneration.load(), event.playlistEntryId)
+        val ownsStartedEntry = completionReadiness.ownsStartedEntry(prepareGeneration.load(), event.playlistEntryId)
         if (
             event.reason == LibMpv.END_FILE_REASON_ERROR &&
             isCurrentEntry &&
-            (if (nativeOutput) authoritativeNativeEntry else loaded.get()) &&
+            (if (nativeOutput) active.ctx === ctx && ownsStartedEntry else loaded.get() || ownsStartedEntry) &&
             !released.get() &&
             !stopping.get() &&
             _playbackState.value.status != PlaybackStatus.Failed

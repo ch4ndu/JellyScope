@@ -75,7 +75,6 @@ fun AdaptiveDetailScreen(
     ambientColorExtractor: AmbientColorExtractor = koinInject(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
     val downloadEntryState by viewModel.downloadEntryState.collectAsStateWithLifecycle()
     var searchVisible by remember { mutableStateOf(false) }
     var originalDownloadVisible by remember { mutableStateOf(false) }
@@ -188,10 +187,14 @@ fun AdaptiveDetailScreen(
                 )
         }
         if (originalDownloadVisible && detail != null) {
+            val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
+            val submitting by viewModel.downloadSubmitting.collectAsStateWithLifecycle()
             OriginalDownloadDialog(
                 detail = detail,
                 initialLocalAssetId = selectedLocalAssetId,
                 state = downloadState,
+                submitting = submitting,
+                onInvalidatePreview = { viewModel.accept(DetailIntent.ResetOriginalDownloadState) },
                 fixedAvailable = viewModel.isFixedDownloadAvailable,
                 onDismiss = {
                     originalDownloadVisible = false
@@ -203,7 +206,7 @@ fun AdaptiveDetailScreen(
                     ->
                     viewModel.accept(DetailIntent.PreviewOriginalDownload(selectedAudioStreamIndex, subtitleSelection))
                 },
-                onConfirm = { viewModel.accept(DetailIntent.EnqueueOriginalDownload) },
+                onConfirm = viewModel::enqueueOriginalDownload,
                 onPreviewFixed = {
                     quality,
                     selectedAudioStreamIndex,
@@ -213,7 +216,7 @@ fun AdaptiveDetailScreen(
                 },
                 onConfirmFixedBurnIn = { viewModel.accept(DetailIntent.ConfirmFixedBurnIn) },
                 onCancelFixedBurnIn = { viewModel.accept(DetailIntent.CancelFixedBurnIn) },
-                onConfirmFixed = { viewModel.accept(DetailIntent.EnqueueFixedDownload) },
+                onConfirmFixed = viewModel::enqueueFixedDownload,
             )
         }
         if (detail != null && sourceId != null) {

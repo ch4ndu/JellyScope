@@ -356,11 +356,14 @@ val prepareDesktopMpvMetalBundle =
         description = "Builds, verifies, and stages the Metal mpv runtime beside Standard on macOS arm64."
         environment(
             "JELLYSCOPE_MPV_METAL_RUNTIME_CACHE_ROOT",
-            providers.environmentVariable("JELLYSCOPE_MPV_METAL_RUNTIME_CACHE_ROOT").orElse(
-                providers.environmentVariable("JELLYSCOPE_DATA_ROOT")
-                    .orElse("${System.getProperty("user.home")}/Private/JellyScopeData")
-                    .map { "$it/caches/desktop-mpv-metal" },
-            ).get(),
+            providers
+                .environmentVariable("JELLYSCOPE_MPV_METAL_RUNTIME_CACHE_ROOT")
+                .orElse(
+                    providers
+                        .environmentVariable("JELLYSCOPE_DATA_ROOT")
+                        .orElse("${System.getProperty("user.home")}/Private/JellyScopeData")
+                        .map { "$it/caches/desktop-mpv-metal" },
+                ).get(),
         )
         dependsOn(prepareDesktopAppResources)
         mustRunAfter(prepareDesktopMpvBundle, prepareDesktopVlcBundle)
@@ -913,19 +916,10 @@ val notarizeReleaseDmgWithApiKey =
         onlyIf { macosSigningConfigured && macosApiKeyNotarizationConfigured }
         dependsOn("packageReleaseDistributionForCurrentOS")
 
-        var packageFile: File? = null
+        val releaseDmg = macosReleaseDmgOutputDir.get().asFile.resolve("JellyScope-${desktopPackageVersion.get()}.dmg")
         doFirst {
-            packageFile =
-                layout.buildDirectory
-                    .dir("compose/binaries")
-                    .get()
-                    .asFile
-                    .walkTopDown()
-                    .firstOrNull { file -> file.isFile && file.extension.equals("dmg", ignoreCase = true) }
-                    ?: throw GradleException("No macOS DMG was found for API-key notarization.")
-            val dmg = packageFile
-            if (dmg == null) {
-                throw GradleException("No macOS DMG was found for API-key notarization.")
+            if (!releaseDmg.isFile) {
+                throw GradleException("Missing release DMG for notarization: ${releaseDmg.absolutePath}")
             }
             val configuredPrivateKey = File(macosNotaryPrivateKeyPath)
             val privateKey =
@@ -938,7 +932,7 @@ val notarizeReleaseDmgWithApiKey =
                 "xcrun",
                 "notarytool",
                 "submit",
-                dmg.absolutePath,
+                releaseDmg.absolutePath,
                 "--wait",
                 "--key",
                 privateKey.absolutePath,
@@ -949,16 +943,16 @@ val notarizeReleaseDmgWithApiKey =
             )
         }
         doLast {
-            val dmg = packageFile
-            if (dmg != null) {
-                val staple =
-                    ProcessBuilder("xcrun", "stapler", "staple", dmg.absolutePath)
-                        .inheritIO()
-                        .start()
-                        .waitFor()
-                if (staple != 0) {
-                    throw GradleException("Stapling the notarized DMG failed with exit code $staple.")
-                }
+            if (!releaseDmg.isFile) {
+                throw GradleException("Missing release DMG for stapling: ${releaseDmg.absolutePath}")
+            }
+            val staple =
+                ProcessBuilder("xcrun", "stapler", "staple", releaseDmg.absolutePath)
+                    .inheritIO()
+                    .start()
+                    .waitFor()
+            if (staple != 0) {
+                throw GradleException("Stapling the notarized DMG failed with exit code $staple.")
             }
         }
     }

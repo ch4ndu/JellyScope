@@ -4,6 +4,7 @@
 #include <ctime>
 #include <clocale>
 #include <atomic>
+#include <mutex>
 
 #include <mpv/client.h>
 
@@ -26,34 +27,51 @@ extern "C" {
     jni_func(void, nativeInit, jlong instance);
     jni_func(jint, nativeRequestLogMessages, jlong instance, jstring jlevel);
     jni_func(void, nativeDestroy, jlong instance);
+    jni_func(jint, nativeStopPlayback, jlong instance);
     jni_func(void, nativeCommand, jlong instance, jobjectArray jarray);
 };
 
-static void prepare_environment(JNIEnv *env, MPVInstance* instance) {
+static jobject g_app_ctx = nullptr;
+static std::mutex environment_mutex;
+
+static bool prepare_environment(JNIEnv *env, MPVInstance* instance, jobject appctx) {
+    std::lock_guard<std::mutex> lock(environment_mutex);
     setlocale(LC_NUMERIC, "C");
 
     if (env->GetJavaVM(&instance->vm) == JNI_OK && instance->vm)
         av_jni_set_java_vm(instance->vm, nullptr);
 
-    if (instance->appCtx)
-        av_jni_set_android_app_ctx(instance->appCtx, nullptr);
+    if (!g_app_ctx) {
+        jobject ref = env->NewGlobalRef(appctx);
+        if (!ref) return false;
+        if (av_jni_set_android_app_ctx(ref, nullptr) != 0) {
+            env->DeleteGlobalRef(ref);
+            return false;
+        }
+        g_app_ctx = ref;
+    }
 
     init_methods_cache(env);
+    return true;
 }
 
 jni_func(jlong, nativeCreate, jobject thiz, jobject appctx) {
     auto instance = new MPVInstance();
     instance->event_thread_id = 0;
     instance->event_thread_request_exit = false;
+    if (!prepare_environment(env, instance, appctx)) {
+        delete instance;
+        return 0;
+    }
     instance->javaObject = env->NewGlobalRef(thiz);
-    instance->appCtx = env->NewGlobalRef(appctx);
-    prepare_environment(env, instance);
+    if (!instance->javaObject) {
+        delete instance;
+        return 0;
+    }
 
     instance->mpv = mpv_create();
     if (!instance->mpv) {
-        env->DeleteGlobalRef(instance->appCtx);
         env->DeleteGlobalRef(instance->javaObject);
-        instance->appCtx = nullptr;
         instance->javaObject = nullptr;
         delete instance;
         return 0;
@@ -115,9 +133,15 @@ jni_func(void, nativeDestroy, jlong instance) {
         env->DeleteGlobalRef(mpv_instance->surface);
         mpv_instance->surface = nullptr;
     }
-    env->DeleteGlobalRef(mpv_instance->appCtx);
     env->DeleteGlobalRef(mpv_instance->javaObject);
     delete mpv_instance;
+}
+
+jni_func(jint, nativeStopPlayback, jlong instance) {
+    auto mpv_instance = reinterpret_cast<MPVInstance*>(instance);
+    if (!mpv_instance || !mpv_instance->mpv) return MPV_ERROR_UNINITIALIZED;
+    const char *args[] = { "stop", nullptr };
+    return mpv_command(mpv_instance->mpv, args);
 }
 
 jni_func(void, nativeCommand, jlong instance, jobjectArray jarray) {

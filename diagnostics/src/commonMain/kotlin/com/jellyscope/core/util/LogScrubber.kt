@@ -18,7 +18,7 @@ object LogScrubber {
     private val diagnosticMessage =
         Regex(
             pattern =
-                "^(?=.*(?:^|\\s)stage=[A-Za-z][A-Za-z0-9_.-]{0,79})(?=.*(?:^|\\s)event=[A-Za-z][A-Za-z0-9_.-]{0,79})(?:[A-Za-z][A-Za-z0-9]*=[^\\s]+)(?:\\s+[A-Za-z][A-Za-z0-9]*=[^\\s]+)*$",
+                "^(?=.*(?:^| )stage=[A-Za-z][A-Za-z0-9_.-]{0,79})(?=.*(?:^| )event=[A-Za-z][A-Za-z0-9_.-]{0,79})(?:[A-Za-z][A-Za-z0-9]*=[^\\s]+)(?: [A-Za-z][A-Za-z0-9]*=[^\\s]+)*$",
         )
     internal val allowedFields =
         playbackDiagnosticFieldNames +

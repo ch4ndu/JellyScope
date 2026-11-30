@@ -91,6 +91,11 @@ internal interface AndroidMpvEngine {
 
     fun destroy()
 
+    fun stopPlayback(): Int {
+        command(arrayOf("stop"))
+        return 0
+    }
+
     fun command(arguments: Array<String>)
 
     fun getPropertyBoolean(name: String): Boolean?
@@ -278,6 +283,8 @@ private class AndroidMpvLibEngine(
         observers.clear()
         library.destroy()
     }
+
+    override fun stopPlayback(): Int = library.stopPlayback()
 
     override fun command(arguments: Array<String>) = library.command(arguments)
 

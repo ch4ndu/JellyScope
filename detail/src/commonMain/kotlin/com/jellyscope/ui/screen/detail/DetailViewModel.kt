@@ -28,7 +28,6 @@ import com.jellyscope.core.domain.model.MediaItem
 import com.jellyscope.core.domain.model.MediaItemDetail
 import com.jellyscope.core.domain.model.MediaKind
 import com.jellyscope.core.domain.model.MediaPerson
-import com.jellyscope.core.domain.model.OriginalDownloadDraft
 import com.jellyscope.core.domain.model.PlaybackPreferences
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.model.accountIdentity
@@ -168,7 +167,10 @@ class DetailViewModel(
     private var observedDownloads: List<DownloadRecord> = emptyList()
     private var mediaSourceSelectionGeneration = 0L
     private var mediaSourceSelectionJob: Job? = null
-    private var fixedDownloadPreviewGeneration = 0L
+    private val _downloadSubmitting = MutableStateFlow(false)
+    val downloadSubmitting: StateFlow<Boolean> = _downloadSubmitting.asStateFlow()
+    private var originalPreviewJob: Job? = null
+    private var downloadPreviewGeneration = 0L
     private var fixedDownloadPreviewJob: Job? = null
     private var fixedDownloadPreviewKey: FixedDownloadPreviewKey? = null
 
@@ -237,7 +239,7 @@ class DetailViewModel(
     }
 
     private fun resetOriginalDownloadState() {
-        invalidateFixedDownloadPreview()
+        invalidateDownloadPreview()
         publishDownload(DetailDownloadState.Idle)
     }
 
@@ -249,9 +251,11 @@ class DetailViewModel(
         selectedAudioStreamIndex: Int?,
         subtitleSelection: SubtitleSelectionIntent,
     ) {
-        if (!session.enableContentDownloading) return
+        if (!session.enableContentDownloading || _downloadSubmitting.value) return
+        invalidateDownloadPreview()
+        val generation = downloadPreviewGeneration
         val preview = previewOriginalDownloadUseCase ?: return
-        val detail = (_state.value as? DetailUiState.Content)?.detail ?: return
+        val detail = resolvedDownloadDetail() ?: return
         val identity = downloadIdentityProvider()
         val downloadId = DownloadId(identity)
         val draftResult =
@@ -281,33 +285,40 @@ class DetailViewModel(
         }
         val draft = draftResult.draft
         publishDownload(DetailDownloadState.Previewing)
-        viewModelScope.launch {
-            val result =
-                try {
-                    withContext(workDispatcher) { preview(draft) }
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (_: Throwable) {
-                    OriginalDownloadAdmissionResult.Rejected(
-                        DownloadAdmissionDecision.NetworkUnavailable,
-                    )
-                }
-            publishDownload(
-                when (result) {
-                    is OriginalDownloadAdmissionResult.Ready -> DetailDownloadState.Ready(draft, result.request)
-                    is OriginalDownloadAdmissionResult.Rejected -> DetailDownloadState.Rejected(result.decision)
-                },
-            )
-        }
+        originalPreviewJob =
+            viewModelScope.launch {
+                val result =
+                    try {
+                        withContext(workDispatcher) { preview(draft) }
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (_: Throwable) {
+                        OriginalDownloadAdmissionResult.Rejected(
+                            DownloadAdmissionDecision.NetworkUnavailable,
+                        )
+                    }
+                if (generation != downloadPreviewGeneration) return@launch
+                originalPreviewJob = null
+                publishDownload(
+                    when (result) {
+                        is OriginalDownloadAdmissionResult.Ready -> DetailDownloadState.Ready(draft, result.request)
+                        is OriginalDownloadAdmissionResult.Rejected -> DetailDownloadState.Rejected(result.decision)
+                    },
+                )
+            }
     }
 
-    private fun enqueueOriginalDownload() {
-        if (!session.enableContentDownloading) return
-        val enqueue = enqueueDownloadAction ?: return
-        val ready = _downloadState.value as? DetailDownloadState.Ready ?: return
-        viewModelScope.launch {
-            enqueueReadyOriginal(ready.draft, enqueue)
+    fun enqueueOriginalDownload(): Boolean {
+        if (!session.enableContentDownloading) return false
+        val enqueue = enqueueDownloadAction ?: return false
+        val ready = _downloadState.value as? DetailDownloadState.Ready ?: return false
+        val detail = resolvedDownloadDetail()
+        val key = ready.draft.businessKey
+        if (detail == null || detail.itemId != key.itemId || detail.selectedMediaSourceId != key.mediaSourceId) {
+            resetOriginalDownloadState()
+            return false
         }
+        return submitDownload { enqueue(ready.draft) }
     }
 
     private fun previewFixedDownload(
@@ -337,22 +348,20 @@ class DetailViewModel(
 
     private fun cancelFixedBurnIn() {
         if (_downloadState.value is DetailDownloadState.FixedBurnInConfirmation) {
-            invalidateFixedDownloadPreview()
+            invalidateDownloadPreview()
             publishDownload(DetailDownloadState.Idle)
         }
     }
 
-    private fun enqueueFixedDownload() {
-        if (!session.enableContentDownloading) return
-        val enqueue = enqueueFixedDownloadAction ?: return
-        val ready = _downloadState.value as? DetailDownloadState.FixedReady ?: return
-        val previewKey = fixedDownloadPreviewKey ?: return
+    fun enqueueFixedDownload(): Boolean {
+        if (!session.enableContentDownloading) return false
+        val enqueue = enqueueFixedDownloadAction ?: return false
+        val ready = _downloadState.value as? DetailDownloadState.FixedReady ?: return false
+        val previewKey = fixedDownloadPreviewKey ?: return false
         if (!isCurrentFixedDownloadPreview(previewKey) || previewKey != previewKeyFor(ready.draft)) {
-            return
+            return false
         }
-        viewModelScope.launch {
-            enqueueReadyFixed(ready.draft, enqueue)
-        }
+        return submitDownload { enqueue(ready.draft) }
     }
 
     private fun previewFixedDownloadInternal(
@@ -361,10 +370,10 @@ class DetailViewModel(
         subtitleSelection: SubtitleSelectionIntent,
         burnInConfirmed: Boolean,
     ) {
-        if (!session.enableContentDownloading) return
-        invalidateFixedDownloadPreview()
+        if (!session.enableContentDownloading || _downloadSubmitting.value) return
+        invalidateDownloadPreview()
         val preview = previewFixedDownloadUseCase ?: return
-        val detail = (_state.value as? DetailUiState.Content)?.detail ?: return
+        val detail = resolvedDownloadDetail() ?: return
         val identity = downloadIdentityProvider()
         val draftResult =
             buildFixedDownloadDraft(
@@ -401,7 +410,7 @@ class DetailViewModel(
         val draft = draftResult.draft
         val previewKey =
             FixedDownloadPreviewKey(
-                generation = fixedDownloadPreviewGeneration,
+                generation = downloadPreviewGeneration,
                 accountIdentity = draft.businessKey.accountIdentity,
                 itemId = draft.businessKey.itemId,
                 mediaSourceId = draft.businessKey.mediaSourceId,
@@ -434,16 +443,23 @@ class DetailViewModel(
             }
     }
 
-    private fun invalidateFixedDownloadPreview() {
+    private fun invalidateDownloadPreview() {
+        downloadPreviewGeneration++
+        originalPreviewJob?.cancel()
+        originalPreviewJob = null
         fixedDownloadPreviewJob?.cancel()
         fixedDownloadPreviewJob = null
         fixedDownloadPreviewKey = null
-        fixedDownloadPreviewGeneration += 1L
+    }
+
+    private fun resolvedDownloadDetail(): DetailUi? {
+        val detail = (_state.value as? DetailUiState.Content)?.detail ?: return null
+        return detail.takeIf { it.selectedMediaSourceId == selectedMediaSourceId }
     }
 
     private fun isCurrentFixedDownloadPreview(key: FixedDownloadPreviewKey): Boolean {
-        val detail = (_state.value as? DetailUiState.Content)?.detail ?: return false
-        return fixedDownloadPreviewGeneration == key.generation &&
+        val detail = resolvedDownloadDetail() ?: return false
+        return downloadPreviewGeneration == key.generation &&
             fixedDownloadPreviewKey == key &&
             key.accountIdentity == session.accountIdentity() &&
             key.itemId == itemId &&
@@ -453,7 +469,7 @@ class DetailViewModel(
 
     private fun previewKeyFor(draft: FixedDownloadDraft): FixedDownloadPreviewKey =
         FixedDownloadPreviewKey(
-            generation = fixedDownloadPreviewGeneration,
+            generation = downloadPreviewGeneration,
             accountIdentity = draft.businessKey.accountIdentity,
             itemId = draft.businessKey.itemId,
             mediaSourceId = draft.businessKey.mediaSourceId,
@@ -462,34 +478,26 @@ class DetailViewModel(
             subtitleSelection = draft.subtitleSelection,
         )
 
-    private suspend fun enqueueReadyOriginal(
-        draft: OriginalDownloadDraft,
-        enqueue: EnqueueDownloadAction,
-    ) {
-        val result =
+    private fun submitDownload(enqueue: suspend () -> DownloadEnqueueResult): Boolean {
+        if (_downloadSubmitting.value) return false
+        _downloadSubmitting.value = true
+        val generation = downloadPreviewGeneration
+        viewModelScope.launch {
             try {
-                withContext(workDispatcher) { enqueue(draft) }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Throwable) {
-                DownloadEnqueueResult.Rejected(DownloadAdmissionDecision.NetworkUnavailable)
+                val result =
+                    try {
+                        withContext(workDispatcher) { enqueue() }
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (_: Throwable) {
+                        DownloadEnqueueResult.Rejected(DownloadAdmissionDecision.NetworkUnavailable)
+                    }
+                if (generation == downloadPreviewGeneration) publishDownload(result.toDetailDownloadState())
+            } finally {
+                _downloadSubmitting.value = false
             }
-        publishDownload(result.toDetailDownloadState())
-    }
-
-    private suspend fun enqueueReadyFixed(
-        draft: FixedDownloadDraft,
-        enqueue: EnqueueFixedDownloadAction,
-    ) {
-        val result =
-            try {
-                withContext(workDispatcher) { enqueue(draft) }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Throwable) {
-                DownloadEnqueueResult.Rejected(DownloadAdmissionDecision.NetworkUnavailable)
-            }
-        publishDownload(result.toDetailDownloadState())
+        }
+        return true
     }
 
     private fun observeDownloads() {
@@ -778,6 +786,7 @@ class DetailViewModel(
     ) {
         if (requestedSourceId != null && requestedSourceId != resolvedSourceId) {
             mediaSourceSelectionJob?.cancel()
+            resetOriginalDownloadState()
             mediaSourceSelectionGeneration += 1L
         }
         selectedMediaSourceId = resolvedSourceId

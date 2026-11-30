@@ -80,7 +80,7 @@ internal class SubtitleActivationConfirmation(
                     }
                     publish(SubtitleActivationState.Unavailable(target))
                 }
-                timeoutJob = null
+                if (timeoutJob === coroutineContext[Job]) timeoutJob = null
             }
     }
 

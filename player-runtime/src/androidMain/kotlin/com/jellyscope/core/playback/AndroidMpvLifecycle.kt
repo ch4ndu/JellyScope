@@ -196,6 +196,7 @@ internal fun reduceAndroidMpvLifecycle(
 }
 
 internal class AndroidMpvLifecycleKernel {
+    @Volatile
     var state: AndroidMpvLifecycleState = AndroidMpvLifecycleState()
         private set
 

@@ -52,7 +52,10 @@ import io.ktor.http.HttpHeaders
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.useContents
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -180,9 +183,10 @@ class AppleAVPlayerController(
     override val platformPlayer: Any?
         get() = player
     override val activeBackend: PlayerBackend = PlayerBackend.AVPlayer
+    private val activationConfirmationScope = CoroutineScope(SupervisorJob(stateScope.coroutineContext[Job]) + Dispatchers.Main)
     private val subtitleActivationConfirmation =
         SubtitleActivationConfirmation(
-            scope = stateScope,
+            scope = activationConfirmationScope,
             currentState = { _playbackState.value.subtitleActivation },
             publish = { activation ->
                 emitPlaybackState { current -> current.copy(subtitleActivation = activation) }
@@ -191,7 +195,7 @@ class AppleAVPlayerController(
         )
     private val audioActivationConfirmation =
         AudioActivationConfirmation(
-            scope = stateScope,
+            scope = activationConfirmationScope,
             platform = diagnosticPlatform,
             currentState = { _playbackState.value.audioActivation },
             publish = { activation ->
@@ -871,6 +875,7 @@ class AppleAVPlayerController(
 
     override fun release() {
         if (released) return
+        activationConfirmationScope.cancel()
         val hadPendingSidecarLoad = pendingSidecarLoads > 0
         invalidateSeekWork()
         prepareGeneration.addAndFetch(1L)

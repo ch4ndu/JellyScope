@@ -390,7 +390,7 @@ internal fun TvLibraryRecommendedContent(
                                                     )
                                                     focusedItem = item
                                                 },
-                                                onPosterLoaded = { bitmap -> ambientState.onPosterLoaded(item.id, bitmap) },
+                                                onPosterLoaded = if (showHero) ambientState.onPosterLoaded else null,
                                                 onClick = { onItemSelected(item) },
                                                 onPlayDirect = { onItemPlayDirect(item) },
                                             )

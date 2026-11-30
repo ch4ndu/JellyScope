@@ -8,10 +8,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -27,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.Constraints
@@ -242,11 +245,12 @@ private fun LoggedInNavHostContent(
     var adaptiveNavRailExpanded by rememberSaveable(session.serverId, session.userId, boundaryEpoch) {
         mutableStateOf(false)
     }
+    val railStartInset = WindowInsets.safeDrawing.asPaddingValues().calculateStartPadding(LocalLayoutDirection.current)
     val adaptiveNavRailTargetWidth =
         if (adaptiveNavRailExpanded) {
-            Dimensions.adaptiveNavRailExpandedWidth
+            Dimensions.adaptiveNavRailExpandedWidth + railStartInset
         } else {
-            Dimensions.adaptiveNavRailCollapsedWidth
+            Dimensions.adaptiveNavRailCollapsedWidth + railStartInset
         }
     val adaptiveNavRailWidth =
         animateDpAsState(

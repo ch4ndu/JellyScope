@@ -319,7 +319,7 @@ does not establish real playback behavior.
   chrome, mpv uses its native `34` scaled-pixel `sub-margin-y`; controls or a
   bottom picker add `146` for a total of `180`, while PiP stays at `34`. This
   live setter does not reprepare or change selection/style. Desktop LibVLC keeps
-  native placement because VLC 3.0.23 exposes only a construction-time integer
+  native placement because VLC 3.0.24 exposes only a construction-time integer
   margin before video dimensions exist; do not restore one fixed pixel override
   without per-media geometry. Android placement is owned by
   [UI](ui.md#tv-layout), and iOS ignores this surface input. mpv retains the

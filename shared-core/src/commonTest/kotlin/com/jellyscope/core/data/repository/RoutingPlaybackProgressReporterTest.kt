@@ -76,7 +76,7 @@ class RoutingPlaybackProgressReporterTest {
         }
 
     @Test
-    fun remoteFailureIsSwallowedAfterSuccessfulLocalWrite() =
+    fun remoteFailureIsBestEffortOfflineAndPropagatesOnline() =
         runTest {
             val events = mutableListOf<String>()
             val repository = RecordingDownloadRepository(events)
@@ -87,6 +87,15 @@ class RoutingPlaybackProgressReporterTest {
 
             assertTrue(repository.watchedValues.single() == null)
             assertEquals(listOf("local:null", "remote:progress"), events)
+
+            val online = offlinePlan().copy(streamMode = StreamMode.DirectPlay, offlineArtifactRef = null)
+            assertFailsWith<IllegalStateException> {
+                reporter.reportProgress(session, online, "session", 1_000L, false, PlaybackProgressEvent.TimeUpdate)
+            }
+            assertFailsWith<IllegalStateException> {
+                reporter.reportStopped(session, online, "session", 2_000L)
+            }
+            assertEquals(listOf("local:null", "remote:progress", "remote:progress", "remote:stop"), events)
         }
 
     @Test

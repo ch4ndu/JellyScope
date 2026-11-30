@@ -62,13 +62,16 @@ internal fun TvHomeScreen(
         heroEnabled &&
             listOf(state.continueWatching, state.favorites, state.nextUp, state.recentlyAdded)
                 .any { it is RowState.Content && it.items.isNotEmpty() }
-    var focusedItem by remember { mutableStateOf<MediaCardUi?>(null) }
+    var focusedCard by remember { mutableStateOf<Pair<MediaCardUi, Boolean>?>(null) }
+    val focusedItem = focusedCard?.first
     var focusedRow by remember { mutableStateOf<HomeRow?>(null) }
-    var heroItem by remember { mutableStateOf<MediaCardUi?>(null) }
+    var heroCard by remember { mutableStateOf<Pair<MediaCardUi, Boolean>?>(null) }
+    val heroItem = heroCard?.first
     val ambientState =
         rememberTvHeroAmbientState(
             item = heroItem.takeIf { showHero },
             surface = TvHeroAmbientSurface.Home,
+            wide = heroCard?.second == true,
             accountKey = "${session.serverId}|${session.userId}",
         )
     SideEffect {
@@ -113,19 +116,20 @@ internal fun TvHomeScreen(
     }
 
     // Settle hero artwork after focus stops to avoid per-keypress decode work.
-    LaunchedEffect(focusedItem) {
-        val target = focusedItem ?: return@LaunchedEffect
+    LaunchedEffect(focusedCard) {
+        val target = focusedCard ?: return@LaunchedEffect
         if (heroItem != null) {
             delay(HERO_SETTLE_MS)
         }
-        heroItem = target
+        heroCard = target
     }
 
     fun updateFocusedItem(
         item: MediaCardUi,
         row: HomeRow,
+        wide: Boolean,
     ) {
-        focusedItem = item
+        focusedCard = item to wide
         focusedRow = row
     }
 
@@ -144,7 +148,7 @@ internal fun TvHomeScreen(
     var focusRescueTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         snapshotFlow {
-            val currentId = focusedItem?.id ?: return@snapshotFlow null to null
+            val currentId = focusedCard?.first?.id ?: return@snapshotFlow null to null
             val row = focusedRow ?: return@snapshotFlow currentId to null
             when (val rowState = state.rowState(row)) {
                 // Loading may repopulate the row.
@@ -173,7 +177,7 @@ internal fun TvHomeScreen(
         ambientPresentation = ambientState.presentation,
         onRetry = { value -> viewModel.accept(HomeIntent.Retry(value)) },
         onFocusedItem = ::updateFocusedItem,
-        onPosterLoaded = ambientState.onPosterLoaded,
+        onPosterLoaded = if (showHero) ambientState.onPosterLoaded else null,
         onItemSelected = onItemSelected,
         onItemPlayDirect = onItemPlayDirect,
         onViewAllSelected = onViewAllSelected,

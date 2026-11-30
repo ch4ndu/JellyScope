@@ -2,7 +2,6 @@
 
 package com.jellyscope.tv.ui
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -205,7 +204,7 @@ private fun TvCollectionContent(
                 onItemPlayDirect = onItemPlayDirect,
                 onItemFocused = { item -> focusedItem = item },
                 constrainedByHero = heroVisible,
-                onPosterLoaded = ambientState.onPosterLoaded,
+                onPosterLoaded = if (heroVisible) ambientState.onPosterLoaded else null,
                 modifier = Modifier.focusProperties { canFocus = !state.isLoading },
             )
         }
@@ -249,7 +248,7 @@ private fun TvCollectionBody(
     onItemSelected: (MediaCardUi) -> Unit,
     onItemPlayDirect: (MediaCardUi) -> Unit,
     onItemFocused: (MediaCardUi) -> Unit,
-    onPosterLoaded: (itemId: String, bitmap: Bitmap) -> Unit,
+    onPosterLoaded: ((artworkKey: String, sample: TvAmbientArtworkSample) -> Unit)?,
     constrainedByHero: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -451,7 +450,7 @@ private fun TvCollectionBody(
                                 }
                                 onItemFocused(item)
                             },
-                            onPosterLoaded = { bitmap -> onPosterLoaded(item.id, bitmap) },
+                            onPosterLoaded = onPosterLoaded,
                             onClick = { onItemSelected(item) },
                             onPlayDirect = { onItemPlayDirect(item) },
                         )

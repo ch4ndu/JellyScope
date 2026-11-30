@@ -58,8 +58,10 @@ LibVLC; that packaging rule is not allowed to mask a duplicate inside the
 project module. The manifest records the selected C++ runtime, every required
 mpv/FFmpeg and LibVLC library, and the project bridge.
 
-The project wrapper also owns stopped Surface retirement and its INT64 event
-fence; see [wrapper provenance](../../android-libmpv/UPSTREAM.md). This rebuilds
+The project wrapper also owns stopped Surface retirement, attach-failure
+cleanup, its single-observer INT64 event fence, process-lifetime FFmpeg Android
+context registration, and confirmed native stop status; see
+[wrapper provenance](../../android-libmpv/UPSTREAM.md). This rebuilds
 `libplayer.so` only and does not replace the pinned mpv/FFmpeg payload.
 
 ### E-AC-3 encoded-output prerequisites

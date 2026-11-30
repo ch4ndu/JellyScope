@@ -18,6 +18,7 @@ import com.jellyscope.core.util.DiagnosticTag
 import com.jellyscope.core.util.diagnosticLogger
 import com.jellyscope.core.util.formatSafeFailureDiagnostic
 import com.jellyscope.core.util.runCatchingCancellable
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -112,10 +113,30 @@ class DefaultSessionRepository(
     }
 
     init {
-        scope.launch {
+        val startupCompletion = CompletableDeferred<Unit>()
+        sessionTransitionCoordinator.registerStartup(startupCompletion)
+        val restoration =
+            scope.launch {
+                try {
+                    sessionTransitionCoordinator.restoreAtStartup()
+                } catch (failure: Throwable) {
+                    startupCompletion.completeExceptionally(failure)
+                    throw failure
+                } finally {
+                    startupCompletion.complete(Unit)
+                }
+            }
+        // A cancelled scope can complete the job without entering its body.
+        restoration.invokeOnCompletion { cause ->
+            if (cause != null) startupCompletion.completeExceptionally(cause)
+        }
+    }
+
+    private suspend fun SessionTransitionCoordinator.restoreAtStartup() {
+        withStartupBoundaryMutation {
             val removalRecoveryCompleted =
                 runCatchingCancellable {
-                    sessionTransitionCoordinator.resumeIncompleteRemovalOperations {
+                    resumeIncompleteRemovalOperationsLocked {
                         storedAccountsSource.value = emptyList()
                         _sessionState.value = SessionState.LoggedOut(serverUrl = null)
                         publishDerivedAccounts()
@@ -130,7 +151,7 @@ class DefaultSessionRepository(
                     }
                 }.isSuccess
             if (!removalRecoveryCompleted) {
-                return@launch
+                return@withStartupBoundaryMutation
             }
 
             val restoredSnapshot =
@@ -149,7 +170,7 @@ class DefaultSessionRepository(
                 }.getOrNull()
             if (restoredSnapshot?.logoutPending == true) {
                 runCatchingCancellable {
-                    sessionTransitionCoordinator.commitLogout(
+                    commitLogoutLocked(
                         prepareLogout = { sessionStore.markLogoutPending() },
                         publishLoggedOut = {
                             _sessionState.value = SessionState.LoggedOut(serverUrl = null)
@@ -160,6 +181,8 @@ class DefaultSessionRepository(
                         },
                     )
                 }.onFailure { throwable ->
+                    installLoggedOut()
+                    publishCommittedSnapshot(emptyCommittedSessionSnapshot, boundaryEpoch = null)
                     sessionLogger.w {
                         formatSafeFailureDiagnostic(
                             stage = "session-logout-retry",
@@ -170,7 +193,7 @@ class DefaultSessionRepository(
                 }
             } else {
                 val snapshot = restoredSnapshot ?: emptyCommittedSessionSnapshot
-                sessionTransitionCoordinator.restore(snapshot) { committedSnapshot, boundaryEpoch ->
+                restoreLocked(snapshot) { committedSnapshot, boundaryEpoch ->
                     publishCommittedSnapshot(committedSnapshot, boundaryEpoch)
                 }
             }
@@ -209,10 +232,7 @@ class DefaultSessionRepository(
     override suspend fun switchTo(accountId: String): Result<Session> =
         runCatchingCancellable {
             sessionTransitionCoordinator.commitSwitch(
-                currentAccountIdentity =
-                    (sessionState.value as? SessionState.LoggedIn)
-                        ?.session
-                        ?.accountIdentity(),
+                currentAccountIdentity = ::currentAccountIdentity,
                 load = { sessionStore.switchActiveAccount(accountId) },
                 publish = { snapshot, boundaryEpoch ->
                     publishCommittedSnapshot(snapshot, boundaryEpoch)
@@ -227,6 +247,7 @@ class DefaultSessionRepository(
         authorization: SessionRemovalAuthorization,
     ): Result<AccountRemoval> =
         runCatchingCancellable {
+            sessionTransitionCoordinator.awaitStartup()
             val accountIdentity =
                 storedAccountsSource.value
                     .firstOrNull { stored -> stored.accountId() == accountId }
@@ -274,6 +295,8 @@ class DefaultSessionRepository(
             publish = { snapshot -> publishCommittedSnapshot(snapshot, expectedBoundaryEpoch) },
         )
 
+    private fun currentAccountIdentity(): AccountIdentity? = (sessionState.value as? SessionState.LoggedIn)?.session?.accountIdentity()
+
     private suspend fun setLoggedInInternal(
         session: Session,
         authenticationAttempt: AuthenticationAttemptToken?,
@@ -281,10 +304,7 @@ class DefaultSessionRepository(
         sessionTransitionCoordinator.commitLoggedIn(
             session = session,
             authenticationAttempt = authenticationAttempt,
-            previousAccountIdentity =
-                (sessionState.value as? SessionState.LoggedIn)
-                    ?.session
-                    ?.accountIdentity(),
+            currentAccountIdentity = ::currentAccountIdentity,
             persist = { sessionStore.writeSession(session.toStored()) },
             publish = { snapshot, boundaryEpoch ->
                 publishCommittedSnapshot(snapshot, boundaryEpoch)

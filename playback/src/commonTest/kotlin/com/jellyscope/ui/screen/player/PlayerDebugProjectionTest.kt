@@ -4,7 +4,6 @@ package com.jellyscope.ui.screen.player
 
 import com.jellyscope.core.domain.playback.PlaybackQualityPolicyOrigin
 import com.jellyscope.core.domain.playback.PlaybackRuntimeDiagnostics
-import com.jellyscope.core.domain.playback.PlaybackState
 import com.jellyscope.core.domain.playback.PlaybackStatus
 import com.jellyscope.core.domain.playback.PlaybackTransitionRuntimeDiagnostics
 import com.jellyscope.core.domain.playback.PlaybackTransitionRuntimeKind
@@ -38,7 +37,8 @@ class PlayerDebugProjectionTest {
             playerDebugSections(
                 mpvLabels = mpvLabels,
                 debugInfo = null,
-                playbackState = playbackState(),
+                playbackStatus = PlaybackStatus.Playing,
+                playbackPositionMs = 65_000L,
                 runtimeDiagnostics = PlaybackRuntimeDiagnostics.EMPTY,
             )
 
@@ -73,7 +73,8 @@ class PlayerDebugProjectionTest {
                         requestCapBitrateBps = 8_000_000L,
                         playSessionId = "PRIVATE-PLAY-SESSION",
                     ),
-                playbackState = playbackState(),
+                playbackStatus = PlaybackStatus.Playing,
+                playbackPositionMs = 65_000L,
                 runtimeDiagnostics =
                     PlaybackRuntimeDiagnostics.EMPTY.copy(
                         videoDecoderName = "videotoolbox",
@@ -198,7 +199,8 @@ class PlayerDebugProjectionTest {
             playerDebugSections(
                 mpvLabels = mpvLabels,
                 debugInfo = PlayerDebugInfo(playMethod = "Direct Play", container = "   "),
-                playbackState = playbackState(),
+                playbackStatus = PlaybackStatus.Playing,
+                playbackPositionMs = 65_000L,
                 runtimeDiagnostics = PlaybackRuntimeDiagnostics.EMPTY,
             )
         assertFalse(
@@ -215,7 +217,8 @@ class PlayerDebugProjectionTest {
             playerDebugSections(
                 mpvLabels = mpvLabels,
                 debugInfo = PlayerDebugInfo(playMethod = "Direct Play", playSessionId = secret),
-                playbackState = playbackState(),
+                playbackStatus = PlaybackStatus.Playing,
+                playbackPositionMs = 65_000L,
                 runtimeDiagnostics = PlaybackRuntimeDiagnostics.EMPTY,
             ).flatMap(PlayerDebugSection::rows)
 
@@ -234,7 +237,8 @@ class PlayerDebugProjectionTest {
             playerDebugSections(
                 mpvLabels = mpvLabels,
                 debugInfo = PlayerDebugInfo(playMethod = "Direct Play"),
-                playbackState = playbackState(),
+                playbackStatus = PlaybackStatus.Playing,
+                playbackPositionMs = 65_000L,
                 runtimeDiagnostics =
                     PlaybackRuntimeDiagnostics.EMPTY.copy(
                         droppedVideoFrames = 0,
@@ -244,21 +248,14 @@ class PlayerDebugProjectionTest {
             playerDebugSections(
                 mpvLabels = mpvLabels,
                 debugInfo = PlayerDebugInfo(playMethod = "Direct Play"),
-                playbackState = playbackState(),
+                playbackStatus = PlaybackStatus.Playing,
+                playbackPositionMs = 65_000L,
                 runtimeDiagnostics = PlaybackRuntimeDiagnostics.EMPTY,
             )
 
         assertEquals("0", zeroSections.row("Dropped frames").value)
         assertEquals(PLAYER_DEBUG_UNAVAILABLE, unavailableSections.row("Dropped frames").value)
     }
-
-    private fun playbackState() =
-        PlaybackState(
-            status = PlaybackStatus.Playing,
-            positionMs = 65_000L,
-            durationMs = 130_000L,
-            bufferedPositionMs = 80_000L,
-        )
 }
 
 private fun List<PlayerDebugSection>.row(label: String): PlayerDebugRowModel =

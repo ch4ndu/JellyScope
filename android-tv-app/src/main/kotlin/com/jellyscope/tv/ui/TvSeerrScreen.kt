@@ -269,6 +269,7 @@ private fun TvSeerrContent(
     val currentSurface by rememberUpdatedState(surface)
     var requestBodyEntry by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var lowerContentFocused by remember { mutableStateOf(false) }
+    val refreshVisible = state.connected && state.ownerValid && !state.restricted
     val pickerEligible =
         state.ownerValid &&
             !state.restricted &&
@@ -481,18 +482,13 @@ private fun TvSeerrContent(
                                             when {
                                                 event.type != KeyEventType.KeyDown -> false
                                                 event.key == Key.DirectionDown -> requestBodyEntry?.invoke() == true
+                                                event.key == Key.DirectionRight && state.section == SeerrSection.Connection -> true
                                                 event.key == Key.DirectionRight && index == sections.lastIndex ->
-                                                    (
-                                                        if (pickerEligible) {
-                                                            catalogRequester
-                                                        } else if (state.connected &&
-                                                            !state.restricted
-                                                        ) {
-                                                            refreshRequester
-                                                        } else {
-                                                            manageRequester
-                                                        }
-                                                    ).requestFocusSafely()
+                                                    when {
+                                                        pickerEligible -> catalogRequester
+                                                        refreshVisible -> refreshRequester
+                                                        else -> manageRequester
+                                                    }.requestFocusSafely()
                                                 else -> false
                                             }
                                         }.onFocusChanged {
@@ -521,7 +517,7 @@ private fun TvSeerrContent(
                             }, Modifier.focusRequester(filterRequester).focusProperties { up = selectedTab }, enabled = pickerEligible)
                         }
                         if (state.section != SeerrSection.Connection) {
-                            if (state.connected && state.ownerValid && !state.restricted) {
+                            if (refreshVisible) {
                                 TvButton(
                                     stringResource(Res.string.seerr_refresh),
                                     { if (!state.feed.loading) onIntent(SeerrIntent.Refresh) },

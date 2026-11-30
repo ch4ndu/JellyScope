@@ -362,7 +362,6 @@ struct PlayerScreen: View {
     /// Mirrors `passiveOverlays` once `handleBack` has passed every higher surface.
     private var passiveNoticeVisible: Bool {
         model.subtitleNotice != nil &&
-            model.vlcSurface == nil &&
             model.playbackGuidance == nil
     }
 

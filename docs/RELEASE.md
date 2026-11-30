@@ -181,11 +181,13 @@ troubleshooting one stage in isolation.
    records without building another native runtime.
 
    Source pins live in `scripts/macos-source-bundle/manifest-macos-arm64.txt` and
-   the referenced native manifests. VLC source downloads use
-   `.local/native/macos-sources/`, or `JELLYSCOPE_MACOS_SOURCE_CACHE_ROOT` for a
-   dedicated cache; mpv source archives come from the native build cache. Valid
-   retained inputs work offline. The JellyScope archive always comes from
-   `HEAD`, so a direct dirty-tree package does not prove matching project source.
+   the referenced native manifests. VLC source downloads default to
+   `~/Private/JellyScopeData/caches/macos-sources` (or
+   `$JELLYSCOPE_DATA_ROOT/caches/macos-sources`), or
+   `JELLYSCOPE_MACOS_SOURCE_CACHE_ROOT` for a dedicated cache; mpv source
+   archives come from the native build cache. Valid retained inputs work
+   offline. The JellyScope archive always comes from `HEAD`, so a direct
+   dirty-tree package does not prove matching project source.
 
    To validate a clean source-bound DMG manually, run
    `./gradlew verifyCleanSourceReleaseBinding` immediately before the packaging
@@ -244,12 +246,13 @@ JellyScope-<version>-macos-arm64.dmg
 JellyScope-<version>-source-<revision>.tar.gz
 JellyScope-<version>-vlc-3.0.24-source.tar.xz
 JellyScope-<version>-desktop-mpv-sources.tar.gz
+JellyScope-<version>-desktop-mpv-metal-sources.tar.gz
 JellyScope-<version>-vlc-3.0.24-contrib-sources.tar.gz
 JellyScope-<version>-source-manifest.txt
 ```
 
-When Metal is requested, the collected artifacts also include
-`JellyScope-<version>-desktop-mpv-metal-sources.tar.gz`.
+`JellyScope-<version>-desktop-mpv-metal-sources.tar.gz` is mandatory and always
+collected with the macOS release artifacts.
 
 iOS and tvOS archives remain Xcode-owned. The script does not tag or upload.
 Publish only after the smoke, binary-compliance, and release gates: APKs are

@@ -327,6 +327,7 @@ class SeriesViewModel(
     private fun toggleFocusedEpisodeWatched() {
         val content = (_state.value as? SeriesUiState.Content)?.content ?: return
         val previous = currentFocusedEpisode() ?: return
+        if (previous.watchedToggleInFlight) return
         val played = !previous.isWatched
         val restoreNextUpOnFailure = content.nextUpEpisode?.itemId == previous.itemId
 
@@ -350,6 +351,7 @@ class SeriesViewModel(
     private fun toggleSeriesFavorite() {
         val content = (_state.value as? SeriesUiState.Content)?.content ?: return
         val previous = content.series
+        if (previous.favoriteToggleInFlight) return
         val favorite = !previous.isFavorite
         updateSeriesHeader(previous.itemId) { series ->
             series.copy(isFavorite = favorite, favoriteToggleInFlight = true)
@@ -376,6 +378,7 @@ class SeriesViewModel(
 
     private fun toggleFocusedEpisodeFavorite() {
         val previous = currentFocusedEpisode() ?: return
+        if (previous.favoriteToggleInFlight) return
         val favorite = !previous.isFavorite
 
         updateEpisode(previous.itemId) { episode ->

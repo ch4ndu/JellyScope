@@ -134,7 +134,7 @@ fun transcodeResolutionCap(
             ?.split(',')
             ?.filter { it.isNotBlank() }
             ?.takeIf { it.isNotEmpty() }
-            ?: return null
+            ?: return pinnedFramerate?.let(::frameratePinnedUrl)
     // The capability map is keyed by canonical codec names; the URL carries raw
     // tokens (h265/av01/…). Canonicalize so an alias token cannot silently skip
     // the resolution cap (the portrait/oversize black-screen guard).
@@ -144,7 +144,7 @@ fun transcodeResolutionCap(
                 deviceCeiling = videoResolutionsByCodec[canonicalVideoCodec(codec) ?: codec],
                 qualityRungCeiling = qualityRungCeiling,
                 userResolutionCeiling = userResolutionCeiling,
-            ) ?: return null
+            ) ?: return pinnedFramerate?.let(::frameratePinnedUrl)
         }
     val maxWidth = resolutions.mapNotNull { it.maxWidth }.minOrNull()
     val maxHeight = resolutions.mapNotNull { it.maxHeight }.minOrNull()
@@ -210,7 +210,7 @@ fun transcodeResolutionCap(
             cappedHeight = (if (nextHeight < cappedHeight) nextHeight else cappedHeight - 2).coerceAtLeast(MIN_CAPPED_DIMENSION)
         }
     }
-    if (cappedWidth <= 0 || cappedHeight <= 0) return null
+    if (cappedWidth <= 0 || cappedHeight <= 0) return pinnedFramerate?.let(::frameratePinnedUrl)
     if (cappedWidth >= capInputWidth && cappedHeight >= capInputHeight) {
         return pinnedFramerate?.let(::frameratePinnedUrl)
     }

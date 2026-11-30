@@ -53,7 +53,10 @@ class DownloadArtworkTransport(
                             DOWNLOAD_PRESENTATION_IMAGE_MAX_BYTES - totalBytes + 1,
                         )
                     val read = channel.readAvailable(chunk, 0, maximumRead)
-                    if (read < 0) break
+                    if (read < 0) {
+                        channel.closedCause?.let { throw it }
+                        break
+                    }
                     if (read == 0) continue
                     val nextSize = totalBytes + read
                     if (nextSize > DOWNLOAD_PRESENTATION_IMAGE_MAX_BYTES) return@execute null
@@ -61,6 +64,11 @@ class DownloadArtworkTransport(
                     totalBytes = nextSize
                 }
                 if (totalBytes == 0) return@execute null
+                val encoding = response.headers[HttpHeaders.ContentEncoding]
+                if (encoding == null || encoding.equals("identity", ignoreCase = true)) {
+                    val declaredLength = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+                    if (declaredLength != null && declaredLength >= 0L && declaredLength != totalBytes.toLong()) return@execute null
+                }
                 ByteArray(totalBytes).also { bytes ->
                     var offset = 0
                     chunks.forEach { part ->

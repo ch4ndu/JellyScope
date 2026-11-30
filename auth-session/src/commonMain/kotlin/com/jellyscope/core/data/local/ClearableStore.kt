@@ -3,6 +3,8 @@
 package com.jellyscope.core.data.local
 
 import com.jellyscope.core.domain.model.AccountIdentity
+import kotlinx.atomicfu.locks.ReentrantLock
+import kotlinx.atomicfu.locks.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -58,13 +60,14 @@ interface BoundaryMutation : GateHeldBoundaryCommit {
 }
 
 class ServerScopedStoreRegistry {
+    private val storesLock = ReentrantLock()
     private val stores = mutableListOf<ClearableStore>()
     private val mutationGate = Mutex()
     private var boundaryGeneration = 0L
     private var activeBoundary: ActiveBoundary? = null
 
     fun register(store: ClearableStore) {
-        stores += store
+        storesLock.withLock { stores += store }
     }
 
     /**
@@ -158,7 +161,8 @@ class ServerScopedStoreRegistry {
 
     private suspend fun clearRefetchableCachesLocked() {
         val failures = mutableListOf<Throwable>()
-        stores
+        val snapshot = storesLock.withLock { stores.toList() }
+        snapshot
             .filterIsInstance<RefetchableServerCache>()
             .forEach { store ->
                 try {
@@ -209,7 +213,8 @@ class ServerScopedStoreRegistry {
         override suspend fun clearAll() {
             invalidateBoundaryLocked()
             val failures = mutableListOf<Throwable>()
-            stores.forEach { store ->
+            val snapshot = storesLock.withLock { stores.toList() }
+            snapshot.forEach { store ->
                 try {
                     store.clearServerScoped()
                 } catch (throwable: Throwable) {
@@ -225,7 +230,8 @@ class ServerScopedStoreRegistry {
                 activeBoundary = null
             }
             val failures = mutableListOf<Throwable>()
-            stores
+            val snapshot = storesLock.withLock { stores.toList() }
+            snapshot
                 .filterIsInstance<ServerScopedClearableStore>()
                 .forEach { store ->
                     try {
@@ -243,7 +249,8 @@ class ServerScopedStoreRegistry {
                 activeBoundary = null
             }
             val failures = mutableListOf<Throwable>()
-            stores
+            val snapshot = storesLock.withLock { stores.toList() }
+            snapshot
                 .filterIsInstance<AccountScopedClearableStore>()
                 .forEach { store ->
                     try {

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -39,6 +40,7 @@ import com.jellyscope.ui.generated.resources.seerr_hide_available
 import com.jellyscope.ui.generated.resources.seerr_hide_available_hint
 import com.jellyscope.ui.generated.resources.seerr_manage
 import com.jellyscope.ui.generated.resources.seerr_refresh
+import com.jellyscope.ui.generated.resources.settings_title
 import com.jellyscope.ui.theme.Dimensions
 import org.jetbrains.compose.resources.stringResource
 
@@ -51,6 +53,7 @@ internal fun SeerrBrowseControls(
     browseEligible: Boolean,
     onIntent: (SeerrIntent) -> Unit,
     refreshEnabled: Boolean,
+    onSettingsClick: () -> Unit,
 ) {
     val pickerEligible = browseEligible && section == SeerrSection.Discover
     var catalogOpen by remember(pickerEligible) { mutableStateOf(false) }
@@ -100,7 +103,10 @@ internal fun SeerrBrowseControls(
                 }
             }
             IconButton(onClick = { onIntent(SeerrIntent.SelectSection(SeerrSection.Connection)) }) {
-                Icon(Icons.Default.Settings, contentDescription = stringResource(Res.string.seerr_manage))
+                Icon(Icons.Default.Link, contentDescription = stringResource(Res.string.seerr_manage))
+            }
+            IconButton(onClick = onSettingsClick) {
+                Icon(Icons.Default.Settings, contentDescription = stringResource(Res.string.settings_title))
             }
         }
     }

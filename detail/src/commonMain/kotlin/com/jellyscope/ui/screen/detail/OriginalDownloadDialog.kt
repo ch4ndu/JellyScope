@@ -46,6 +46,7 @@ import com.jellyscope.ui.generated.resources.download_action_play
 import com.jellyscope.ui.generated.resources.download_action_start
 import com.jellyscope.ui.generated.resources.downloads_allocation_dialog_cancel
 import com.jellyscope.ui.generated.resources.downloads_already_exists
+import com.jellyscope.ui.generated.resources.downloads_detail_audio
 import com.jellyscope.ui.generated.resources.downloads_dialog_close
 import com.jellyscope.ui.generated.resources.downloads_download_title
 import com.jellyscope.ui.generated.resources.downloads_error_device_storage_low
@@ -85,6 +86,7 @@ import com.jellyscope.ui.generated.resources.downloads_removal_in_progress
 import com.jellyscope.ui.generated.resources.downloads_review_size
 import com.jellyscope.ui.generated.resources.downloads_schedule_rejected
 import com.jellyscope.ui.platform.LocalDownloadNotificationPermissionRequester
+import com.jellyscope.ui.screen.downloads.formatIntegerBytes
 import com.jellyscope.ui.theme.Dimensions
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
@@ -149,14 +151,16 @@ internal fun OriginalDownloadDialog(
     detail: DetailUi,
     initialLocalAssetId: String?,
     state: DetailDownloadState,
+    submitting: Boolean,
+    onInvalidatePreview: () -> Unit,
     fixedAvailable: Boolean,
     onDismiss: () -> Unit,
     onPreview: (Int?, SubtitleSelectionIntent) -> Unit,
-    onConfirm: () -> Unit,
+    onConfirm: () -> Boolean,
     onPreviewFixed: (DownloadQuality.Fixed, Int?, SubtitleSelectionIntent) -> Unit,
     onConfirmFixedBurnIn: () -> Unit,
     onCancelFixedBurnIn: () -> Unit,
-    onConfirmFixed: () -> Unit,
+    onConfirmFixed: () -> Boolean,
     modifier: Modifier = Modifier,
 ) {
     val requestNotificationPermission = LocalDownloadNotificationPermissionRequester.current
@@ -183,6 +187,7 @@ internal fun OriginalDownloadDialog(
     val fixedChoices = fixedDownloadQualityChoices(selectedVersion)
     val selectedFixedQuality =
         fixedQuality ?: fixedChoices.firstOrNull()?.rung?.let { rung -> DownloadQuality.Fixed(rung.maxBitrateBps) }
+    val draftEditable = !dismissing && !submitting && state != DetailDownloadState.Previewing
     val isFixedState =
         state is DetailDownloadState.FixedBurnInConfirmation ||
             state is DetailDownloadState.FixedReady ||
@@ -243,18 +248,20 @@ internal fun OriginalDownloadDialog(
                         if (fixedAvailable) {
                             Text(stringResource(Res.string.downloads_quality_section))
                             RadioChoice(
+                                onInvalidatePreview = onInvalidatePreview,
                                 label = stringResource(Res.string.downloads_quality_choice_original),
                                 selected = !fixedMode,
-                                enabled = !dismissing,
+                                enabled = !dismissing && !submitting,
                                 onClick = {
                                     fixedMode = false
                                     fixedQuality = null
                                 },
                             )
                             RadioChoice(
+                                onInvalidatePreview = onInvalidatePreview,
                                 label = stringResource(Res.string.downloads_quality_choice_fixed),
                                 selected = fixedMode,
-                                enabled = !dismissing,
+                                enabled = !dismissing && !submitting,
                                 onClick = {
                                     fixedMode = true
                                     if (fixedQuality == null) fixedQuality = selectedFixedQuality
@@ -272,9 +279,10 @@ internal fun OriginalDownloadDialog(
                             } else {
                                 fixedChoices.forEach { choice ->
                                     RadioChoice(
+                                        onInvalidatePreview = onInvalidatePreview,
                                         label = choice.rung.downloadLabel(choice.sourceBitrateKnown),
                                         selected = selectedFixedQuality?.maxBitrateBps == choice.rung.maxBitrateBps,
-                                        enabled = !dismissing,
+                                        enabled = draftEditable,
                                         onClick = { fixedQuality = DownloadQuality.Fixed(choice.rung.maxBitrateBps) },
                                     )
                                 }
@@ -283,27 +291,34 @@ internal fun OriginalDownloadDialog(
                                 Text(stringResource(Res.string.downloads_original_audio_title))
                                 selectedVersion.trackSelection.audioOptions.forEach { option ->
                                     RadioChoice(
-                                        label = option.displayName ?: option.language ?: "Audio",
+                                        onInvalidatePreview = onInvalidatePreview,
+                                        label =
+                                            option.displayName ?: option.language
+                                                ?: stringResource(Res.string.downloads_detail_audio),
                                         selected = audioIndex == option.streamIndex,
-                                        enabled = !dismissing,
+                                        enabled = draftEditable,
                                         onClick = { audioIndex = option.streamIndex },
                                     )
                                 }
                             }
                             Text(stringResource(Res.string.downloads_fixed_subtitle_title))
                             RadioChoice(
+                                onInvalidatePreview = onInvalidatePreview,
                                 label = stringResource(Res.string.downloads_original_subtitle_off),
                                 selected = fixedSubtitleSelection == SubtitleSelectionIntent.Off,
-                                enabled = !dismissing,
+                                enabled = draftEditable,
                                 onClick = { fixedSubtitleSelection = SubtitleSelectionIntent.Off },
                             )
                             selectedVersion?.fixedSubtitleOptions()?.forEach { choice ->
                                 val streamIndex = choice.streamIndex
                                 val stream = choice.stream
                                 RadioChoice(
-                                    label = stream.displayTitle ?: stream.title ?: stream.language ?: "Subtitle",
+                                    onInvalidatePreview = onInvalidatePreview,
+                                    label =
+                                        stream.displayTitle ?: stream.title ?: stream.language
+                                            ?: stringResource(Res.string.downloads_original_subtitle_title),
                                     selected = fixedSubtitleSelection == SubtitleSelectionIntent.Track(streamIndex),
-                                    enabled = !dismissing,
+                                    enabled = draftEditable,
                                     onClick = {
                                         fixedSubtitleSelection = SubtitleSelectionIntent.Track(streamIndex)
                                     },
@@ -325,16 +340,20 @@ internal fun OriginalDownloadDialog(
                         } else {
                             Text(stringResource(Res.string.downloads_original_subtitle_title))
                             RadioChoice(
+                                onInvalidatePreview = onInvalidatePreview,
                                 label = stringResource(Res.string.downloads_original_subtitle_off),
                                 selected = subtitleSelection == SubtitleSelectionIntent.Off,
-                                enabled = !dismissing,
+                                enabled = draftEditable,
                                 onClick = { subtitleSelection = SubtitleSelectionIntent.Off },
                             )
                             selectedVersion?.trackSelection?.subtitleOptions?.forEach { option ->
                                 RadioChoice(
-                                    label = option.displayName ?: option.language ?: "Subtitle",
+                                    onInvalidatePreview = onInvalidatePreview,
+                                    label =
+                                        option.displayName ?: option.language
+                                            ?: stringResource(Res.string.downloads_original_subtitle_title),
                                     selected = subtitleSelection == SubtitleSelectionIntent.Track(option.streamIndex),
-                                    enabled = !dismissing,
+                                    enabled = draftEditable,
                                     onClick = {
                                         subtitleSelection = SubtitleSelectionIntent.Track(option.streamIndex)
                                     },
@@ -342,9 +361,10 @@ internal fun OriginalDownloadDialog(
                             }
                             selectedVersion?.trackSelection?.localSubtitleOptions?.forEach { asset ->
                                 RadioChoice(
+                                    onInvalidatePreview = onInvalidatePreview,
                                     label = asset.label,
                                     selected = subtitleSelection == SubtitleSelectionIntent.LocalAsset(asset.id),
-                                    enabled = !dismissing,
+                                    enabled = draftEditable,
                                     onClick = {
                                         subtitleSelection = SubtitleSelectionIntent.LocalAsset(asset.id)
                                     },
@@ -354,9 +374,12 @@ internal fun OriginalDownloadDialog(
                                 Text(stringResource(Res.string.downloads_original_audio_title))
                                 selectedVersion.trackSelection.audioOptions.forEach { option ->
                                     RadioChoice(
-                                        label = option.displayName ?: option.language ?: "Audio",
+                                        onInvalidatePreview = onInvalidatePreview,
+                                        label =
+                                            option.displayName ?: option.language
+                                                ?: stringResource(Res.string.downloads_detail_audio),
                                         selected = audioIndex == option.streamIndex,
-                                        enabled = !dismissing,
+                                        enabled = draftEditable,
                                         onClick = { audioIndex = option.streamIndex },
                                     )
                                 }
@@ -409,7 +432,7 @@ internal fun OriginalDownloadDialog(
             when (state) {
                 DetailDownloadState.Idle ->
                     TextButton(
-                        enabled = !dismissing && (!fixedMode || selectedFixedQuality != null),
+                        enabled = !dismissing && !submitting && (!fixedMode || selectedFixedQuality != null),
                         onClick = {
                             if (fixedMode) {
                                 selectedFixedQuality?.let { quality ->
@@ -425,31 +448,29 @@ internal fun OriginalDownloadDialog(
                 DetailDownloadState.Previewing -> Unit
                 is DetailDownloadState.BitmapSubtitleConfirmation ->
                     TextButton(
-                        enabled = !dismissing,
+                        enabled = !dismissing && !submitting,
                         onClick = { onPreview(audioIndex, SubtitleSelectionIntent.Off) },
                     ) {
                         Text(stringResource(Res.string.downloads_original_continue_without_subtitles))
                     }
                 is DetailDownloadState.Ready ->
                     TextButton(
-                        enabled = !dismissing,
+                        enabled = !dismissing && !submitting,
                         onClick = {
-                            requestNotificationPermission()
-                            onConfirm()
+                            if (onConfirm()) requestNotificationPermission()
                         },
                     ) {
                         Text(stringResource(Res.string.download_action_start))
                     }
                 is DetailDownloadState.FixedBurnInConfirmation ->
-                    TextButton(enabled = !dismissing, onClick = onConfirmFixedBurnIn) {
+                    TextButton(enabled = !dismissing && !submitting, onClick = onConfirmFixedBurnIn) {
                         Text(stringResource(Res.string.downloads_fixed_burn_in_confirm))
                     }
                 is DetailDownloadState.FixedReady ->
                     TextButton(
-                        enabled = !dismissing,
+                        enabled = !dismissing && !submitting,
                         onClick = {
-                            requestNotificationPermission()
-                            onConfirmFixed()
+                            if (onConfirmFixed()) requestNotificationPermission()
                         },
                     ) {
                         Text(stringResource(Res.string.download_action_start))
@@ -491,12 +512,12 @@ internal fun OriginalDownloadDialog(
 
 @Composable
 private fun OriginalDownloadReadyText(request: DownloadRequest) {
-    Text(stringResource(Res.string.downloads_original_estimate, formatDownloadBytes(request.admissionEstimateBytes)))
+    Text(stringResource(Res.string.downloads_original_estimate, formatIntegerBytes(request.admissionEstimateBytes)))
 }
 
 @Composable
 private fun FixedDownloadReadyText(request: DownloadRequest) {
-    Text(stringResource(Res.string.downloads_fixed_estimate, formatDownloadBytes(request.admissionEstimateBytes)))
+    Text(stringResource(Res.string.downloads_fixed_estimate, formatIntegerBytes(request.admissionEstimateBytes)))
 }
 
 @Composable
@@ -537,6 +558,7 @@ private fun QualityRung.downloadLabel(sourceBitrateKnown: Boolean): String =
 private fun RadioChoice(
     label: String,
     selected: Boolean,
+    onInvalidatePreview: () -> Unit,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
@@ -544,7 +566,12 @@ private fun RadioChoice(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .selectable(selected, enabled = enabled, onClick = onClick, role = Role.RadioButton),
+                .selectable(selected, enabled = enabled, role = Role.RadioButton) {
+                    if (!selected) {
+                        onInvalidatePreview()
+                        onClick()
+                    }
+                },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, onClick = null, enabled = enabled)
@@ -565,16 +592,4 @@ private fun initialOriginalSubtitleSelection(
                 ?: SubtitleSelectionIntent.Off
         else -> selection
     }
-}
-
-private fun formatDownloadBytes(bytes: Long): String =
-    when {
-        bytes >= 1_000_000_000L -> "${(bytes / 1_000_000_000.0).toTenths()} GB"
-        bytes >= 1_000_000L -> "${(bytes / 1_000_000.0).toTenths()} MB"
-        else -> "$bytes B"
-    }
-
-private fun Double.toTenths(): String {
-    val tenths = kotlin.math.round(this * 10.0).toLong()
-    return "${tenths / 10}.${tenths % 10}"
 }

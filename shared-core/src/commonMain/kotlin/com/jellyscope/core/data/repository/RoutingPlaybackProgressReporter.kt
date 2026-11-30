@@ -31,8 +31,13 @@ internal class RoutingPlaybackProgressReporter(
         playSessionId: String,
         positionMs: Long,
     ) {
-        routeLocal(session, plan, positionMs, watched = null)
-        reportRemoteBestEffort {
+        val isOffline = plan.streamMode == StreamMode.Offline && plan.offlineArtifactRef != null
+        if (isOffline) {
+            routeLocal(session, plan, positionMs, watched = null)
+            reportRemoteBestEffort {
+                guardedRemoteReporter.reportStart(session, plan, playSessionId, positionMs)
+            }
+        } else {
             guardedRemoteReporter.reportStart(session, plan, playSessionId, positionMs)
         }
     }
@@ -45,8 +50,13 @@ internal class RoutingPlaybackProgressReporter(
         isPaused: Boolean,
         eventName: PlaybackProgressEvent,
     ) {
-        routeLocal(session, plan, positionMs, watched = null)
-        reportRemoteBestEffort {
+        val isOffline = plan.streamMode == StreamMode.Offline && plan.offlineArtifactRef != null
+        if (isOffline) {
+            routeLocal(session, plan, positionMs, watched = null)
+            reportRemoteBestEffort {
+                guardedRemoteReporter.reportProgress(session, plan, playSessionId, positionMs, isPaused, eventName)
+            }
+        } else {
             guardedRemoteReporter.reportProgress(session, plan, playSessionId, positionMs, isPaused, eventName)
         }
     }
@@ -67,8 +77,13 @@ internal class RoutingPlaybackProgressReporter(
         positionMs: Long,
         completed: Boolean,
     ) {
-        routeLocal(session, plan, positionMs, watched = completed.takeIf { value -> value })
-        reportRemoteBestEffort {
+        val isOffline = plan.streamMode == StreamMode.Offline && plan.offlineArtifactRef != null
+        if (isOffline) {
+            routeLocal(session, plan, positionMs, watched = completed.takeIf { value -> value })
+            reportRemoteBestEffort {
+                guardedRemoteReporter.reportStopped(session, plan, playSessionId, positionMs, completed)
+            }
+        } else {
             guardedRemoteReporter.reportStopped(session, plan, playSessionId, positionMs, completed)
         }
     }

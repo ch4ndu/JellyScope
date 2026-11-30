@@ -50,6 +50,7 @@ import com.jellyscope.ui.screen.player.PlayerLaunchPolicy
 import com.jellyscope.ui.screen.player.PlayerScreen
 import com.jellyscope.ui.screen.seerr.SeerrIntent
 import com.jellyscope.ui.screen.seerr.SeerrScreen
+import com.jellyscope.ui.screen.seerr.SeerrSection
 import com.jellyscope.ui.screen.seerr.SeerrViewModel
 import com.jellyscope.ui.screen.settings.SettingsScreen
 import org.koin.compose.viewmodel.koinViewModel
@@ -137,7 +138,15 @@ internal fun LoggedInNavGraph(
         composable(Routes.Requests) {
             val viewModel = requestsViewModel()
             val requestsState by viewModel.state.collectAsStateWithLifecycle()
-            BackHandler(enabled = requestsState.detail != null || requestsState.connection.authenticating) {
+            BackHandler(
+                enabled =
+                    requestsState.ownerValid &&
+                        (
+                            requestsState.detail != null ||
+                                requestsState.connection.authenticating ||
+                                requestsState.section == SeerrSection.Connection
+                        ),
+            ) {
                 viewModel.accept(SeerrIntent.Back)
             }
             LoggedInScreenFrame(

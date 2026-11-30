@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -79,6 +80,7 @@ fun TvPlayerScreen(
                 scope = controllerScope,
             )
         }
+    val currentDisplayModeController by rememberUpdatedState(displayModeController)
     val presentationFrameRate = (state as? PlayerUiState.Content)?.videoPresentation?.frameRate
     val playbackFailed = state is PlayerUiState.Error
     var backDispatched by remember(viewModel) { mutableStateOf(false) }
@@ -88,7 +90,7 @@ fun TvPlayerScreen(
             return
         }
         backDispatched = true
-        displayModeController.reset()
+        currentDisplayModeController.reset()
         viewModel.accept(PlayerIntent.Stop)
         onBack()
     }
@@ -98,7 +100,7 @@ fun TvPlayerScreen(
             return
         }
         backDispatched = true
-        displayModeController.reset()
+        currentDisplayModeController.reset()
         viewModel.accept(PlayerIntent.Stop)
         onOpenPlaybackSettings()
     }
@@ -136,7 +138,7 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(matchDisplayRefreshRate, presentationFrameRate, playbackFailed) {
+    LaunchedEffect(matchDisplayRefreshRate, presentationFrameRate, playbackFailed, displayModeController) {
         if (matchDisplayRefreshRate && !playbackFailed) {
             displayModeController.apply(presentationFrameRate)
         } else {

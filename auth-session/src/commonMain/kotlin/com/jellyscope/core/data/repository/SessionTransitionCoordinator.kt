@@ -22,9 +22,11 @@ import com.jellyscope.core.domain.model.SessionState
 import com.jellyscope.core.domain.model.accountIdentity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 
 /**
@@ -43,8 +45,27 @@ class SessionTransitionCoordinator(
     private var nextBoundaryEpoch = 0L
     private var latestAuthenticationAttempt = 0L
 
+    private val startupCompletion = MutableStateFlow<Deferred<Unit>?>(null)
+
+    internal fun registerStartup(completion: Deferred<Unit>) {
+        startupCompletion.value = completion
+    }
+
+    internal suspend fun awaitStartup() {
+        startupCompletion.value?.await()
+    }
+
+    internal suspend fun withStartupBoundaryMutation(block: suspend BoundaryMutation.() -> Unit) {
+        serverScopedStoreRegistry.withBoundaryMutation(block)
+    }
+
+    private suspend fun <T> withBoundaryMutation(block: suspend BoundaryMutation.() -> T): T {
+        awaitStartup()
+        return serverScopedStoreRegistry.withBoundaryMutation(block)
+    }
+
     suspend fun beginAuthenticationAttempt(): AuthenticationAttemptToken =
-        serverScopedStoreRegistry.withBoundaryMutation {
+        withBoundaryMutation {
             latestAuthenticationAttempt += 1
             AuthenticationAttemptToken(latestAuthenticationAttempt)
         }
@@ -55,51 +76,58 @@ class SessionTransitionCoordinator(
      * a logged-out boundary so cold restoration cannot expose stale credentials.
      */
     internal suspend fun resumeIncompleteRemovalOperations(publishLoggedOutOnFailure: suspend () -> Unit) {
-        serverScopedStoreRegistry.withBoundaryMutation {
-            invalidateAuthenticationAttempts()
-            try {
-                withContext(NonCancellable) {
-                    sessionBoundaryParticipant
-                        .resumeIncompleteRemovalOperations(
-                            executor = GateHeldSessionRemovalExecutor(this@withBoundaryMutation),
-                            gateHeldBoundaryCommit = this@withBoundaryMutation,
-                        ).getOrThrow()
-                }
-            } catch (throwable: Throwable) {
-                installLoggedOut()
-                withContext(NonCancellable) { publishLoggedOutOnFailure() }
-                throw throwable
+        withBoundaryMutation { resumeIncompleteRemovalOperationsLocked(publishLoggedOutOnFailure) }
+    }
+
+    internal suspend fun BoundaryMutation.resumeIncompleteRemovalOperationsLocked(publishLoggedOutOnFailure: suspend () -> Unit) {
+        invalidateAuthenticationAttempts()
+        try {
+            withContext(NonCancellable) {
+                sessionBoundaryParticipant
+                    .resumeIncompleteRemovalOperations(
+                        executor = GateHeldSessionRemovalExecutor(this@resumeIncompleteRemovalOperationsLocked),
+                        gateHeldBoundaryCommit = this@resumeIncompleteRemovalOperationsLocked,
+                    ).getOrThrow()
             }
+        } catch (throwable: Throwable) {
+            installLoggedOut()
+            withContext(NonCancellable) { publishLoggedOutOnFailure() }
+            throw throwable
         }
     }
 
     internal suspend fun <T> restore(
         snapshot: CommittedSessionSnapshot,
         publish: suspend (snapshot: CommittedSessionSnapshot, boundaryEpoch: Long?) -> T,
-    ): T =
-        serverScopedStoreRegistry.withBoundaryMutation {
-            latestAuthenticationAttempt += 1
-            val activeSession = snapshot.activeSession?.toDomain()
-            if (activeSession == null) {
-                installLoggedOut()
-                publish(snapshot, null)
-            } else {
-                val boundaryEpoch = nextBoundaryEpoch()
-                installRestoredAccount(activeSession.accountIdentity(), boundaryEpoch)
-                publish(snapshot, boundaryEpoch)
-            }
+    ): T = withBoundaryMutation { restoreLocked(snapshot, publish) }
+
+    internal suspend fun <T> BoundaryMutation.restoreLocked(
+        snapshot: CommittedSessionSnapshot,
+        publish: suspend (snapshot: CommittedSessionSnapshot, boundaryEpoch: Long?) -> T,
+    ): T {
+        latestAuthenticationAttempt += 1
+        val activeSession = snapshot.activeSession?.toDomain()
+        return if (activeSession == null) {
+            installLoggedOut()
+            publish(snapshot, null)
+        } else {
+            val boundaryEpoch = nextBoundaryEpoch()
+            installRestoredAccount(activeSession.accountIdentity(), boundaryEpoch)
+            publish(snapshot, boundaryEpoch)
         }
+    }
 
     internal suspend fun <T> commitLoggedIn(
         session: Session,
         authenticationAttempt: AuthenticationAttemptToken?,
-        previousAccountIdentity: AccountIdentity? = null,
+        currentAccountIdentity: () -> AccountIdentity?,
         persist: suspend () -> CommittedSessionSnapshot,
         publish: suspend (snapshot: CommittedSessionSnapshot, boundaryEpoch: Long) -> T,
     ): T =
-        serverScopedStoreRegistry.withBoundaryMutation {
+        withBoundaryMutation {
             val callerContext = currentCoroutineContext()
             validateAuthenticationAttempt(authenticationAttempt)
+            val previousAccountIdentity = currentAccountIdentity()
             previousAccountIdentity?.let { accountIdentity ->
                 sessionBoundaryParticipant
                     .beforeAccountSwitch(accountIdentity, this)
@@ -128,13 +156,14 @@ class SessionTransitionCoordinator(
         }
 
     internal suspend fun <T> commitSwitch(
-        currentAccountIdentity: AccountIdentity?,
+        currentAccountIdentity: () -> AccountIdentity?,
         load: suspend () -> CommittedSessionSnapshot?,
         publish: suspend (snapshot: CommittedSessionSnapshot, boundaryEpoch: Long) -> T,
     ): T =
-        serverScopedStoreRegistry.withBoundaryMutation {
+        withBoundaryMutation {
             val callerContext = currentCoroutineContext()
-            currentAccountIdentity?.let { accountIdentity ->
+            val previousAccountIdentity = currentAccountIdentity()
+            previousAccountIdentity?.let { accountIdentity ->
                 sessionBoundaryParticipant
                     .beforeAccountSwitch(accountIdentity, this)
                     .getOrThrow()
@@ -149,7 +178,7 @@ class SessionTransitionCoordinator(
                     val session =
                         committedSnapshot.activeSession?.toDomain()
                             ?: throw com.jellyscope.core.domain.action.AuthError.AccountNotFound
-                    currentAccountIdentity?.let { accountIdentity ->
+                    previousAccountIdentity?.let { accountIdentity ->
                         advanceLocalSubtitleAccountBarrier(accountIdentity)
                     }
                     val boundaryEpoch = nextBoundaryEpoch()
@@ -176,7 +205,7 @@ class SessionTransitionCoordinator(
         persist: suspend (Session) -> CommittedSessionSnapshot,
         publish: suspend (CommittedSessionSnapshot) -> Unit,
     ): ParentalRatingUpdateResult =
-        serverScopedStoreRegistry.withBoundaryMutation {
+        withBoundaryMutation {
             val current = currentSessionState()
             if (current !is SessionState.LoggedIn ||
                 current.boundaryEpoch != expectedBoundaryEpoch ||
@@ -215,7 +244,7 @@ class SessionTransitionCoordinator(
         removeAccount: suspend () -> StoredAccountRemoval?,
         publish: suspend (transition: AccountRemovalTransition) -> T,
     ): T =
-        serverScopedStoreRegistry.withBoundaryMutation {
+        withBoundaryMutation {
             val outerContext = currentCoroutineContext()
             val failures = mutableListOf<Throwable>()
             val result =
@@ -340,69 +369,75 @@ class SessionTransitionCoordinator(
         publishLoggedOut: suspend () -> Unit,
         publishAccountsCleared: suspend () -> T,
         prepareLogout: suspend () -> Unit = {},
-    ): T =
-        serverScopedStoreRegistry.withBoundaryMutation {
-            val outerContext = currentCoroutineContext()
-            val failures = mutableListOf<Throwable>()
-            val result =
-                withContext(NonCancellable) {
-                    val accountIdentities = stableLogoutAccountIdentities()
-                    val preparedRemoval =
-                        sessionBoundaryParticipant
-                            .prepareRemoval(
-                                scope = SessionRemovalScope.FullLogout(accountIdentities),
-                                authorization = authorization,
-                                gateHeldBoundaryCommit = this@withBoundaryMutation,
-                            ).getOrThrow()
-                    // Fail-closed prerequisite: durably record the logout-pending
-                    // marker before any observable or credential-destructive step.
-                    withContext(ioDispatcher) { prepareLogout() }
-                    invalidateAuthenticationAttempts()
-                    invalidateBoundary()
-                    publishLoggedOut()
+    ): T = withBoundaryMutation { commitLogoutLocked(authorization, publishLoggedOut, publishAccountsCleared, prepareLogout) }
 
-                    try {
-                        withContext(ioDispatcher) { persistentAccountStoreCleaner?.clearAll() }
-                    } catch (throwable: Throwable) {
-                        appendCleanupFailures(failures, throwable)
-                    }
+    internal suspend fun <T> BoundaryMutation.commitLogoutLocked(
+        authorization: SessionRemovalAuthorization = SessionRemovalAuthorization.None,
+        publishLoggedOut: suspend () -> Unit,
+        publishAccountsCleared: suspend () -> T,
+        prepareLogout: suspend () -> Unit = {},
+    ): T {
+        val outerContext = currentCoroutineContext()
+        val failures = mutableListOf<Throwable>()
+        val result =
+            withContext(NonCancellable) {
+                val accountIdentities = stableLogoutAccountIdentities()
+                val preparedRemoval =
+                    sessionBoundaryParticipant
+                        .prepareRemoval(
+                            scope = SessionRemovalScope.FullLogout(accountIdentities),
+                            authorization = authorization,
+                            gateHeldBoundaryCommit = this@commitLogoutLocked,
+                        ).getOrThrow()
+                // Fail-closed prerequisite: durably record the logout-pending
+                // marker before any observable or credential-destructive step.
+                withContext(ioDispatcher) { prepareLogout() }
+                invalidateAuthenticationAttempts()
+                invalidateBoundary()
+                publishLoggedOut()
 
-                    try {
-                        withContext(ioDispatcher) { clearAll() }
-                    } catch (throwable: Throwable) {
-                        appendCleanupFailures(failures, throwable)
-                    }
-
-                    if (preparedRemoval != null) {
-                        try {
-                            sessionBoundaryParticipant
-                                .completeRemoval(
-                                    removal = preparedRemoval,
-                                    executor = GateHeldSessionRemovalExecutor(this@withBoundaryMutation),
-                                    gateHeldBoundaryCommit = this@withBoundaryMutation,
-                                ).getOrThrow()
-                        } catch (throwable: Throwable) {
-                            appendCleanupFailures(failures, throwable)
-                        }
-                    }
-
-                    publishAccountsCleared()
+                try {
+                    withContext(ioDispatcher) { persistentAccountStoreCleaner?.clearAll() }
+                } catch (throwable: Throwable) {
+                    appendCleanupFailures(failures, throwable)
                 }
 
-            val storeCancellation = failures.firstOrNull { throwable -> throwable is CancellationException }
-            if (storeCancellation != null) {
-                throw LogoutCleanupCancellationException(failures)
+                try {
+                    withContext(ioDispatcher) { clearAll() }
+                } catch (throwable: Throwable) {
+                    appendCleanupFailures(failures, throwable)
+                }
+
+                if (preparedRemoval != null) {
+                    try {
+                        sessionBoundaryParticipant
+                            .completeRemoval(
+                                removal = preparedRemoval,
+                                executor = GateHeldSessionRemovalExecutor(this@commitLogoutLocked),
+                                gateHeldBoundaryCommit = this@commitLogoutLocked,
+                            ).getOrThrow()
+                    } catch (throwable: Throwable) {
+                        appendCleanupFailures(failures, throwable)
+                    }
+                }
+
+                publishAccountsCleared()
             }
-            try {
-                outerContext.ensureActive()
-            } catch (cancellation: CancellationException) {
-                throw LogoutCleanupCancellationException(failures + cancellation)
-            }
-            if (failures.isNotEmpty()) {
-                throw StoreCleanupException(failures)
-            }
-            result
+
+        val storeCancellation = failures.firstOrNull { throwable -> throwable is CancellationException }
+        if (storeCancellation != null) {
+            throw LogoutCleanupCancellationException(failures)
         }
+        try {
+            outerContext.ensureActive()
+        } catch (cancellation: CancellationException) {
+            throw LogoutCleanupCancellationException(failures + cancellation)
+        }
+        if (failures.isNotEmpty()) {
+            throw StoreCleanupException(failures)
+        }
+        return result
+    }
 
     private inner class GateHeldSessionRemovalExecutor(
         private val boundaryMutation: BoundaryMutation,

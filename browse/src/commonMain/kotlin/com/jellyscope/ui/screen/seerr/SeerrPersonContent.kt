@@ -15,6 +15,7 @@ import com.jellyscope.ui.component.MeasuredAsyncImage
 import com.jellyscope.ui.screen.person.PersonContent
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 
 /** Adapts TMDB identities and public artwork to the existing person presentation. */
 @Composable
@@ -31,12 +32,13 @@ fun SeerrPersonContent(
     val credits = state.credits
     LaunchedEffect(scroll, movies, series) {
         snapshotFlow {
+            if (scroll.isScrollInProgress || movies.isScrollInProgress || series.isScrollInProgress) return@snapshotFlow null
             SeerrIntent.RememberPerson(
                 SeerrScrollPosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset),
                 SeerrScrollPosition(movies.firstVisibleItemIndex, movies.firstVisibleItemScrollOffset),
                 SeerrScrollPosition(series.firstVisibleItemIndex, series.firstVisibleItemScrollOffset),
             )
-        }.distinctUntilChanged().collect { onIntent(it) }
+        }.filterNotNull().distinctUntilChanged().collect { onIntent(it) }
     }
     PersonContent(
         session = session,

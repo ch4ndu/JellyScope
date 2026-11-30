@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,6 +111,8 @@ import com.jellyscope.ui.generated.resources.player_software_recovery_unavailabl
 import com.jellyscope.ui.generated.resources.player_subtitle_unavailable
 import com.jellyscope.ui.theme.Dimensions
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 
@@ -616,7 +619,19 @@ fun PlayerDebugOverlay(
     expanded: Boolean = false,
     compact: Boolean = false,
 ) {
-    val playbackState by playbackStateFlow.collectAsStateWithLifecycle()
+    val playbackDebugFlow =
+        remember(playbackStateFlow) {
+            playbackStateFlow
+                .map { state -> state.status to (state.positionMs.coerceAtLeast(0L) / 1_000L) * 1_000L }
+                .distinctUntilChanged()
+        }
+    val initialPlaybackDebug =
+        remember(playbackStateFlow) {
+            playbackStateFlow.value.let { state ->
+                state.status to (state.positionMs.coerceAtLeast(0L) / 1_000L) * 1_000L
+            }
+        }
+    val playbackDebug by playbackDebugFlow.collectAsStateWithLifecycle(initialValue = initialPlaybackDebug)
     val runtimeDiagnostics by runtimeDiagnosticsFlow.collectAsStateWithLifecycle()
     val scrollState = rememberScrollState()
     Surface(
@@ -653,7 +668,8 @@ fun PlayerDebugOverlay(
             )
             playerDebugSections(
                 debugInfo = debugInfo,
-                playbackState = playbackState,
+                playbackStatus = playbackDebug.first,
+                playbackPositionMs = playbackDebug.second,
                 runtimeDiagnostics = runtimeDiagnostics,
                 mpvLabels = playerDebugMpvLabels(),
             ).flatMap(PlayerDebugSection::rows)

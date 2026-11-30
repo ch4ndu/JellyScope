@@ -29,14 +29,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.semantics.contentDescription
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jellyscope.core.domain.model.LocalSubtitleAsset
 import com.jellyscope.core.domain.playback.AudioTrackOption
 import com.jellyscope.core.domain.playback.Chapter
@@ -421,9 +422,8 @@ private fun ChapterPicker(
     }
 
     val currentChapterIndex by
-        playbackStateFlow
-            .chapterIndexFlow(chapters)
-            .collectAsState(initial = chapters.currentChapterIndex(playbackStateFlow.value.positionMs))
+        remember(playbackStateFlow, chapters) { playbackStateFlow.chapterIndexFlow(chapters) }
+            .collectAsStateWithLifecycle(initialValue = chapters.currentChapterIndex(playbackStateFlow.value.positionMs))
     LazyColumn(
         modifier = Modifier.heightIn(max = Dimensions.playerPickerListMaxHeight),
         verticalArrangement = Arrangement.spacedBy(Dimensions.contentSpacing),
