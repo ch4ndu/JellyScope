@@ -41,9 +41,11 @@ import com.jellyscope.core.domain.usecase.ObserveDownloadsUseCase
 import com.jellyscope.core.download.DownloadLifecycleHost
 import com.jellyscope.core.util.DiagnosticTag
 import com.jellyscope.core.util.LogScrubber
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -62,34 +64,7 @@ class DownloadsViewModelTest {
             Dispatchers.setMain(dispatcher)
             try {
                 val repository = TestDownloadRepository()
-                val account =
-                    Session(
-                        serverUrl = "https://jellyfin.example",
-                        serverId = "server-1",
-                        serverName = "Jellyfin",
-                        userId = "user-1",
-                        userName = "Murali",
-                        accessToken = "token",
-                        deviceId = "device",
-                    )
-                val lifecycleHost = TestDownloadLifecycleHost()
-                val commandCoordinator = TestDownloadCommandCoordinator()
-                val viewModel =
-                    DownloadsViewModel(
-                        session = account,
-                        observeDownloadsUseCase = ObserveDownloadsUseCase(repository),
-                        getDownloadUsageUseCase = GetDownloadUsageUseCase(repository),
-                        getDownloadSettingsUseCase = GetDownloadSettingsUseCase(repository),
-                        configureDownloadQuotaAction = ConfigureDownloadQuotaAction(repository),
-                        pauseDownloadAction = PauseDownloadAction(commandCoordinator),
-                        resumeDownloadAction = ResumeDownloadAction(repository, lifecycleHost),
-                        resumePausedDownloadsAction = ResumePausedDownloadsAction(repository, lifecycleHost),
-                        retryDownloadAction = RetryDownloadAction(repository, lifecycleHost),
-                        wakeDownloadsQueueAction = WakeDownloadsQueueAction(lifecycleHost),
-                        cancelDownloadAction = CancelDownloadAction(commandCoordinator),
-                        deleteDownloadAction = DeleteDownloadAction(repository),
-                        workDispatcher = dispatcher,
-                    )
+                val viewModel = testDownloadsViewModel(repository, dispatcher)
 
                 advanceUntilIdle()
 
@@ -97,7 +72,57 @@ class DownloadsViewModelTest {
                 assertEquals(AccountIdentity("server-1", "user-1"), repository.usageAccount)
                 assertEquals(repository.usage, viewModel.state.value.usage)
                 assertEquals(repository.settings, viewModel.state.value.settings)
-                assertEquals(false, viewModel.state.value.isLoading)
+                assertEquals(DownloadRecordsStatus.Ready, viewModel.state.value.recordsStatus)
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun refreshRestartsFailedObservationAndOnlySuccessfulRecordsConfirmAbsence() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            Dispatchers.setMain(dispatcher)
+            try {
+                val repository = TestDownloadRepository()
+                val record = testDownloadRecord(DownloadState.Queued)
+                var attempts = 0
+                repository.observeRecords = {
+                    attempts += 1
+                    when (attempts) {
+                        1 -> error("Could not acquire records")
+                        2 ->
+                            flow {
+                                emit(listOf(record))
+                                error("Records interrupted")
+                            }
+                        else -> repository.records
+                    }
+                }
+                val viewModel = testDownloadsViewModel(repository, dispatcher)
+                advanceUntilIdle()
+                assertEquals(DownloadRecordsStatus.Failed, viewModel.state.value.recordsStatus)
+                assertFalse(viewModel.state.value.confirmsAbsenceOf(record.downloadId))
+
+                viewModel.accept(DownloadsIntent.Refresh)
+                viewModel.accept(DownloadsIntent.Refresh)
+                advanceUntilIdle()
+                assertEquals(2, attempts)
+                val interrupted = viewModel.state.value
+                assertEquals(DownloadRecordsStatus.Failed, interrupted.recordsStatus)
+                assertEquals(record, interrupted.detailUi(record.downloadId)?.record)
+
+                viewModel.accept(DownloadsIntent.Refresh)
+                assertFalse(viewModel.state.value.confirmsAbsenceOf(record.downloadId))
+                advanceUntilIdle()
+                assertTrue(viewModel.state.value.confirmsAbsenceOf(record.downloadId))
+
+                viewModel.accept(DownloadsIntent.Refresh)
+                repository.records.value = listOf(record)
+                advanceUntilIdle()
+                assertEquals(3, attempts)
+                val recovered = viewModel.state.value
+                assertEquals(record, recovered.detailUi(record.downloadId)?.record)
             } finally {
                 Dispatchers.resetMain()
             }
@@ -212,6 +237,29 @@ class DownloadsViewModelTest {
         }
 }
 
+private fun testDownloadsViewModel(
+    repository: TestDownloadRepository,
+    dispatcher: CoroutineDispatcher,
+): DownloadsViewModel {
+    val lifecycleHost = TestDownloadLifecycleHost()
+    val commandCoordinator = TestDownloadCommandCoordinator()
+    return DownloadsViewModel(
+        session = testSession(),
+        observeDownloadsUseCase = ObserveDownloadsUseCase(repository),
+        getDownloadUsageUseCase = GetDownloadUsageUseCase(repository),
+        getDownloadSettingsUseCase = GetDownloadSettingsUseCase(repository),
+        configureDownloadQuotaAction = ConfigureDownloadQuotaAction(repository),
+        pauseDownloadAction = PauseDownloadAction(commandCoordinator),
+        resumeDownloadAction = ResumeDownloadAction(repository, lifecycleHost),
+        resumePausedDownloadsAction = ResumePausedDownloadsAction(repository, lifecycleHost),
+        retryDownloadAction = RetryDownloadAction(repository, lifecycleHost),
+        wakeDownloadsQueueAction = WakeDownloadsQueueAction(lifecycleHost),
+        cancelDownloadAction = CancelDownloadAction(commandCoordinator),
+        deleteDownloadAction = DeleteDownloadAction(repository),
+        workDispatcher = dispatcher,
+    )
+}
+
 private fun testSession() =
     Session(
         serverUrl = "https://jellyfin.example",
@@ -312,6 +360,7 @@ private class TestDownloadRepository : DownloadRepository {
         )
     val settings = DownloadSettings(quotaBytes = null, nextFifoSequence = 1L, membershipRevision = 0L)
     val records = MutableStateFlow(emptyList<DownloadRecord>())
+    var observeRecords: () -> Flow<List<DownloadRecord>> = { records }
     var observedAccount: AccountIdentity? = null
     var usageAccount: AccountIdentity? = null
     var retryCalls: Int = 0
@@ -320,7 +369,7 @@ private class TestDownloadRepository : DownloadRepository {
 
     override fun observeDownloads(accountIdentity: AccountIdentity): Flow<List<DownloadRecord>> {
         observedAccount = accountIdentity
-        return records
+        return observeRecords()
     }
 
     override suspend fun getDownload(

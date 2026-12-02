@@ -28,7 +28,6 @@ import com.jellyscope.core.domain.model.SeerrResult
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.model.SessionState
 import com.jellyscope.core.domain.model.accountIdentity
-import com.jellyscope.core.domain.model.isFullyAvailable
 import com.jellyscope.core.domain.usecase.GetSeerrCatalogUseCase
 import com.jellyscope.core.domain.usecase.GetSeerrConnectionUseCase
 import com.jellyscope.core.domain.usecase.GetSeerrDetailUseCase
@@ -158,12 +157,13 @@ class SeerrViewModel(
                 }
                 reduce(SeerrChange.HideAvailable(!state.value.hideAvailable))
                 val feed = state.value.discover
-                val rows = visibleRows(feed.rawRows)
+                val rows = state.value.visibleRows(feed.rawRows)
                 reduce(
                     SeerrChange.Feed(
                         SeerrSection.Discover,
                         feed.copy(
                             rows = rows,
+                            appendWithoutGrowth = false,
                             scroll = SeerrScrollPosition(),
                             selectedId = null,
                             resetRevision =
@@ -214,8 +214,29 @@ class SeerrViewModel(
                 reduce(SeerrChange.Section(SeerrSection.Search))
                 reduce(SeerrChange.Catalog(SeerrCatalog.Search))
             }
-            SeerrIntent.Refresh -> state.value.detail?.let { loadDetail(it.key) } ?: loadFeed()
-            SeerrIntent.LoadMore -> if (state.value.feed.hasMore && !state.value.feed.loading) loadFeed(more = true)
+            SeerrIntent.Refresh -> {
+                val detail = state.value.detail
+                if (detail != null) {
+                    loadDetail(detail.key)
+                } else if (!state.value.feed.loading) {
+                    loadFeed()
+                }
+            }
+            SeerrIntent.RetryFeed ->
+                state.value.feed.failedOperation
+                    ?.let(::loadFeed)
+            SeerrIntent.LoadMore, SeerrIntent.LoadMoreAutomatically -> {
+                val feed = state.value.feed
+                if (feed.canLoadMore(automatic = intent == SeerrIntent.LoadMoreAutomatically)) {
+                    val operation =
+                        if (state.value.section == SeerrSection.Requests) {
+                            SeerrFeedOperation.AppendRequests(feed.nextSkip)
+                        } else {
+                            SeerrFeedOperation.AppendCatalog(feed.page + 1)
+                        }
+                    loadFeed(operation)
+                }
+            }
             is SeerrIntent.OpenDetail -> openDetail(intent.row)
             SeerrIntent.Back -> back()
             is SeerrIntent.SelectQuality -> {
@@ -451,9 +472,11 @@ class SeerrViewModel(
         listGeneration++
         listJob?.cancel()
         listJob = null
-        reduce(SeerrChange.Feed(SeerrSection.Discover, state.value.discover.copy(loading = false)))
-        reduce(SeerrChange.Feed(SeerrSection.Requests, state.value.requests.copy(loading = false)))
-        reduce(SeerrChange.Feed(SeerrSection.Search, state.value.search.copy(loading = false)))
+        val section = state.value.section
+        val feed = state.value.feed
+        if (feed.loading) {
+            reduce(SeerrChange.Feed(section, feed.copy(loading = false, requestRevision = feed.requestRevision + 1)))
+        }
     }
 
     private fun cancelReads() {
@@ -648,7 +671,7 @@ class SeerrViewModel(
             }
     }
 
-    private fun loadFeed(more: Boolean = false) {
+    private fun loadFeed(operation: SeerrFeedOperation = SeerrFeedOperation.Refresh) {
         val captured = token ?: return
         if (!catalogAllowed() || state.value.section == SeerrSection.Connection || state.value.detail != null) return
         cancelList()
@@ -658,8 +681,13 @@ class SeerrViewModel(
         val catalog = if (section == SeerrSection.Search) SeerrCatalog.Search else state.value.catalog
         val query = if (section == SeerrSection.Search) state.value.submittedQuery else ""
         if (section == SeerrSection.Search && query.isBlank()) return
-        val page = if (more) previous.page + 1 else 1
-        reduce(SeerrChange.Feed(section, previous.copy(loading = true, error = null)))
+        val revision = previous.requestRevision + 1
+        reduce(
+            SeerrChange.Feed(
+                section,
+                previous.copy(loading = true, error = null, failedOperation = null, requestRevision = revision),
+            ),
+        )
         listJob =
             viewModelScope.launch {
                 val current = {
@@ -669,49 +697,30 @@ class SeerrViewModel(
                         (section != SeerrSection.Search || state.value.submittedQuery == query) &&
                         (section != SeerrSection.Discover || state.value.catalog == catalog)
                 }
-                val failed: (
-                    SeerrError,
-                ) -> Unit = { error -> reduce(SeerrChange.Feed(section, state.value.feed.copy(loading = false, error = error))) }
+                val failed: (SeerrError) -> Unit = { error ->
+                    val feed = state.value.feed.copy(loading = false, error = error, failedOperation = operation)
+                    reduce(SeerrChange.Feed(section, feed))
+                }
+
+                fun complete(
+                    items: List<SeerrRow>,
+                    page: Int,
+                    totalPages: Int,
+                    nextSkip: Int = 0,
+                ) {
+                    val feed = state.value.completeFeedPage(operation, items, page, totalPages, nextSkip)
+                    if (operation == SeerrFeedOperation.Refresh) reduce(SeerrChange.Focus(feed.rows.firstOrNull()?.id))
+                    reduce(SeerrChange.Feed(section, feed))
+                }
                 if (section == SeerrSection.Requests) {
-                    publish(getRequests(captured, if (more) previous.nextSkip else 0), true, current, failed) { value ->
-                        val retained = if (more) state.value.feed else SeerrFeedUi(resetRevision = previous.resetRevision + 1)
-                        val rows = (retained.rawRows + value.items.map { SeerrRow(it.media, it.request) }).distinctBy { it.id }
-                        if (!more) reduce(SeerrChange.Focus(rows.firstOrNull()?.id))
-                        reduce(
-                            SeerrChange.Feed(
-                                section,
-                                retained.copy(
-                                    rawRows = rows,
-                                    rows = visibleRows(rows),
-                                    loading = false,
-                                    error = null,
-                                    loaded = true,
-                                    page = value.page,
-                                    totalPages = value.totalPages,
-                                    nextSkip = value.nextSkip,
-                                ),
-                            ),
-                        )
+                    val offset = (operation as? SeerrFeedOperation.AppendRequests)?.offset ?: 0
+                    publish(getRequests(captured, offset), true, current, failed) { value ->
+                        complete(value.items.map { SeerrRow(it.media, it.request) }, value.page, value.totalPages, value.nextSkip)
                     }
                 } else {
+                    val page = (operation as? SeerrFeedOperation.AppendCatalog)?.page ?: 1
                     publish(getCatalog(captured, catalog, page, query), true, current, failed) { value ->
-                        val retained = if (more) state.value.feed else SeerrFeedUi(resetRevision = previous.resetRevision + 1)
-                        val rows = (retained.rawRows + value.items.map { SeerrRow(it) }).distinctBy { it.id }
-                        if (!more) reduce(SeerrChange.Focus(rows.firstOrNull()?.id))
-                        reduce(
-                            SeerrChange.Feed(
-                                section,
-                                retained.copy(
-                                    rawRows = rows,
-                                    rows = visibleRows(rows),
-                                    loading = false,
-                                    error = null,
-                                    loaded = true,
-                                    page = value.page,
-                                    totalPages = value.totalPages,
-                                ),
-                            ),
-                        )
+                        complete(value.items.map { SeerrRow(it) }, value.page, value.totalPages)
                     }
                 }
             }
@@ -959,13 +968,6 @@ class SeerrViewModel(
                 }
             }
     }
-
-    private fun visibleRows(rows: List<SeerrRow>): List<SeerrRow> =
-        if (state.value.section == SeerrSection.Discover && state.value.catalog != SeerrCatalog.Search && state.value.hideAvailable) {
-            rows.filterNot { it.media.isFullyAvailable() }
-        } else {
-            rows
-        }
 
     private fun cancelRelated() {
         relatedRevision++

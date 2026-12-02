@@ -2,6 +2,9 @@
 
 package com.jellyscope.tv.watchnext
 
+import android.annotation.SuppressLint
+import android.content.ContentValues
+import androidx.tvprovider.media.tv.WatchNextProgram
 import co.touchlab.kermit.LogWriter
 import co.touchlab.kermit.Logger
 import co.touchlab.kermit.Severity
@@ -33,6 +36,34 @@ import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 class WatchNextProviderSyncTest {
+    @Test
+    @SuppressLint("RestrictedApi")
+    fun hiddenDesiredItemStaysSuppressedAfterItsRowDisappearsAndStoreReopens() =
+        runTest {
+            val context = RuntimeEnvironment.getApplication()
+            val account = AccountIdentity("dismissal-server", "user/one")
+            val sibling = account.copy(userId = "user_one")
+            val desired = listOf(DesiredWatchNextProgram("episode-1", ContentValues()))
+            val hidden =
+                WatchNextProgram
+                    .Builder()
+                    .setPackageName(context.packageName)
+                    .setInternalProviderId(WatchNextContract.accountPayload(account, desired.single().itemId))
+                    .setBrowsable(false)
+                    .build()
+            val store = WatchNextDismissalStore(context)
+            try {
+                assertEquals(desired, store.programsToPublish(account, desired, emptyList()))
+                assertTrue(store.programsToPublish(account, desired, listOf(hidden)).isEmpty())
+
+                val reopened = WatchNextDismissalStore(context)
+                assertTrue(reopened.programsToPublish(account, desired, emptyList()).isEmpty())
+                assertEquals(desired, reopened.programsToPublish(sibling, desired, emptyList()))
+            } finally {
+                store.clearAccount(account)
+            }
+        }
+
     @Test
     fun workerFailureEmitsOnlyTypedSafeDiagnostic() {
         val messages = mutableListOf<String>()

@@ -6,6 +6,7 @@ import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Index
 import androidx.room3.PrimaryKey
+import com.jellyscope.core.coroutines.platformIoDispatcher
 import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.core.domain.model.BeginDownloadRemovalResult
 import com.jellyscope.core.domain.model.DOWNLOAD_SNAPSHOT_FORMAT_VERSION
@@ -45,6 +46,7 @@ import com.jellyscope.core.domain.model.OfflineTrackSnapshot
 import com.jellyscope.core.domain.model.ownsActiveDownloadSlot
 import com.jellyscope.core.domain.playback.BackendSourceDescriptor
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -317,6 +319,7 @@ internal class RoomDownloadRecordStore(
         dao
             .observeRecordsForAccount(accountIdentity.serverId, accountIdentity.userId)
             .map { entities -> entities.mapNotNull(DownloadRecordEntity::toModelOrNull) }
+            .flowOn(platformIoDispatcher())
 
     override suspend fun all(): List<DownloadRecord> = dao.allRecords().mapNotNull(DownloadRecordEntity::toModelOrNull)
 

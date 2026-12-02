@@ -23,6 +23,7 @@ import com.jellyscope.core.domain.model.SeerrRequestOption
 import com.jellyscope.core.domain.model.SeerrRequestStatus
 import com.jellyscope.core.domain.model.SeerrRequestSummary
 import com.jellyscope.core.domain.model.SeerrSeason
+import com.jellyscope.core.domain.model.isFullyAvailable
 import com.jellyscope.ui.component.MediaCardKind
 import com.jellyscope.ui.component.MediaCardUi
 import com.jellyscope.ui.screen.person.PersonUiState
@@ -61,6 +62,18 @@ data class SeerrRow(
 
 val SeerrMediaKey.stableId: String get() = "${if (type == SeerrMediaType.Movie) "movie" else "tv"}:$tmdbId"
 
+sealed interface SeerrFeedOperation {
+    data object Refresh : SeerrFeedOperation
+
+    data class AppendRequests(
+        val offset: Int,
+    ) : SeerrFeedOperation
+
+    data class AppendCatalog(
+        val page: Int,
+    ) : SeerrFeedOperation
+}
+
 @Immutable
 data class SeerrFeedUi(
     val rows: List<SeerrRow> = emptyList(),
@@ -74,8 +87,14 @@ data class SeerrFeedUi(
     val scroll: SeerrScrollPosition = SeerrScrollPosition(),
     val selectedId: String? = null,
     val resetRevision: Long = 0,
+    val failedOperation: SeerrFeedOperation? = null,
+    val requestRevision: Long = 0,
+    val appendWithoutGrowth: Boolean = false,
 ) {
     val hasMore: Boolean get() = loaded && page < totalPages
+    val showLoadMore: Boolean get() = hasMore && error == null && (rows.isEmpty() || appendWithoutGrowth)
+
+    fun canLoadMore(automatic: Boolean): Boolean = hasMore && !loading && error == null && (!automatic || !appendWithoutGrowth)
 }
 
 @Immutable
@@ -299,7 +318,11 @@ sealed interface SeerrIntent {
 
     data object Refresh : SeerrIntent
 
+    data object RetryFeed : SeerrIntent
+
     data object LoadMore : SeerrIntent
+
+    data object LoadMoreAutomatically : SeerrIntent
 
     data class OpenDetail(
         val row: SeerrRow,
@@ -424,6 +447,41 @@ internal sealed interface SeerrChange {
     data class Focus(
         val id: String?,
     ) : SeerrChange
+}
+
+internal fun SeerrUiState.visibleRows(rows: List<SeerrRow>): List<SeerrRow> =
+    if (section == SeerrSection.Discover && catalog != SeerrCatalog.Search && hideAvailable) {
+        rows.filterNot { it.media.isFullyAvailable() }
+    } else {
+        rows
+    }
+
+internal fun SeerrUiState.completeFeedPage(
+    operation: SeerrFeedOperation,
+    items: List<SeerrRow>,
+    page: Int,
+    totalPages: Int,
+    nextSkip: Int,
+): SeerrFeedUi {
+    val refresh = operation == SeerrFeedOperation.Refresh
+    val retained =
+        if (refresh) {
+            SeerrFeedUi(resetRevision = feed.resetRevision + 1, requestRevision = feed.requestRevision)
+        } else {
+            feed
+        }
+    val merged = (retained.rawRows + items).distinctBy { it.id }
+    val visible = visibleRows(merged)
+    return retained.copy(
+        rawRows = merged,
+        rows = visible,
+        loading = false,
+        loaded = true,
+        page = page,
+        totalPages = totalPages,
+        nextSkip = nextSkip,
+        appendWithoutGrowth = !refresh && visible.size == visibleRows(retained.rawRows).size,
+    )
 }
 
 internal fun reduceSeerr(

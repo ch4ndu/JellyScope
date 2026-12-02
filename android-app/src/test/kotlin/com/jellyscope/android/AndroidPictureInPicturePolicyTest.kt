@@ -117,6 +117,7 @@ class AndroidPictureInPicturePolicyTest {
                 isPlaying = true,
                 autoEnterRequested = true,
                 autoEnterSupported = true,
+                isSeekable = paused.isSeekable,
             )
 
         assertEquals(AndroidPictureInPictureUpdate.Full, gate.nextUpdate(paused, sourceHint))
@@ -130,13 +131,26 @@ class AndroidPictureInPicturePolicyTest {
     }
 
     @Test
+    fun seekabilityChangeAloneRequiresAFullUpdate() {
+        val gate = AndroidPictureInPictureAttemptGate()
+        val hint = AndroidPictureInPictureSourceHint(0, 0, 16, 9)
+        val seekable = pausedSignature(isSeekable = true)
+        val unseekable = pausedSignature(isSeekable = false)
+
+        assertEquals(AndroidPictureInPictureUpdate.Full, gate.nextUpdate(seekable, hint))
+        assertEquals(AndroidPictureInPictureUpdate.Full, gate.nextUpdate(unseekable, hint))
+        assertEquals(AndroidPictureInPictureUpdate.None, gate.nextUpdate(unseekable, hint))
+        assertEquals(AndroidPictureInPictureUpdate.Full, gate.nextUpdate(seekable, hint))
+    }
+
+    @Test
     fun autoEnterAffectsTheSignatureOnlyOnSupportedApis() {
         val aspect = AndroidPictureInPictureAspect(16, 9)
-        val olderDisabled = androidPictureInPictureSignature(aspect, true, false, false)
-        val olderEnabled = androidPictureInPictureSignature(aspect, true, true, false)
-        val modernDisabled = androidPictureInPictureSignature(aspect, true, false, true)
-        val modernEnabled = androidPictureInPictureSignature(aspect, true, true, true)
-        val olderPaused = androidPictureInPictureSignature(aspect, false, true, false)
+        val olderDisabled = androidPictureInPictureSignature(aspect, true, false, false, isSeekable = true)
+        val olderEnabled = androidPictureInPictureSignature(aspect, true, true, false, isSeekable = true)
+        val modernDisabled = androidPictureInPictureSignature(aspect, true, false, true, isSeekable = true)
+        val modernEnabled = androidPictureInPictureSignature(aspect, true, true, true, isSeekable = true)
+        val olderPaused = androidPictureInPictureSignature(aspect, false, true, false, isSeekable = true)
 
         assertEquals(olderDisabled, olderEnabled)
         assertNotEquals(modernDisabled, modernEnabled)
@@ -168,11 +182,12 @@ class AndroidPictureInPicturePolicyTest {
         )
     }
 
-    private fun pausedSignature(): AndroidPictureInPictureSignature =
+    private fun pausedSignature(isSeekable: Boolean = true): AndroidPictureInPictureSignature =
         androidPictureInPictureSignature(
             aspect = AndroidPictureInPictureAspect(16, 9),
             isPlaying = false,
             autoEnterRequested = true,
             autoEnterSupported = true,
+            isSeekable = isSeekable,
         )
 }

@@ -196,6 +196,14 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
+private data class SeerrRetryFocusReturn(
+    val requestRevision: Long,
+    val inputGeneration: Long,
+    val rowId: String?,
+    val index: Int,
+    val cancelled: Boolean = false,
+)
+
 @Composable
 fun TvSeerrScreen(
     viewModel: SeerrViewModel,
@@ -240,6 +248,8 @@ private fun TvSeerrContent(
     val hero = rememberTvBrowseHero(session, currentHeroItem, TvHeroAmbientSurface.Requests, heroEntry, publicArtwork = true)
     val heroVisible = feedAvailable && hero.enabled && state.feed.rows.isNotEmpty()
     val rail = LocalTvHostedRailController.current
+    val coordinator = LocalTvFocusCoordinator.current
+    val routeEntry = coordinator?.activeRouteEntryId
     val header = rememberTvFocusScopeNode(listOf("requests", "sections"))
     val selectedTab =
         header.rememberChildRequester(
@@ -278,6 +288,18 @@ private fun TvSeerrContent(
             state.section == SeerrSection.Discover &&
             detail == null
     var picker by remember(pickerEligible) { mutableStateOf<String?>(null) }
+    // Keep the retry with its feed identity across grid replacement and the empty Requests loading park.
+    var retryReturn by remember(
+        routeEntry,
+        session.serverId,
+        session.userId,
+        state.section,
+        state.catalog,
+        state.submittedQuery,
+        state.hideAvailable,
+        feedAvailable,
+        picker,
+    ) { mutableStateOf<SeerrRetryFocusReturn?>(null) }
     val refreshRequester = header.rememberChildRequester("refresh")
     val manageRequester = header.rememberChildRequester(SeerrSection.Connection.name)
     val catalogRequester = header.rememberChildRequester("catalog")
@@ -397,7 +419,14 @@ private fun TvSeerrContent(
             )
         }
         Column(
-            Modifier.fillMaxSize().focusGroup(),
+            Modifier
+                .fillMaxSize()
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown) {
+                        retryReturn?.takeUnless { it.cancelled }?.let { retryReturn = it.copy(cancelled = true) }
+                    }
+                    false
+                }.focusGroup(),
             verticalArrangement =
                 Arrangement.spacedBy(
                     if (state.section ==
@@ -557,7 +586,6 @@ private fun TvSeerrContent(
                 val seasonScroll = rememberLazyListState(detail?.seasonScroll?.index ?: 0, detail?.seasonScroll?.offset ?: 0)
                 val castScroll = rememberLazyListState(detail?.castScroll?.index ?: 0, detail?.castScroll?.offset ?: 0)
                 val relatedScroll = rememberLazyListState(detail?.related?.scroll?.index ?: 0, detail?.related?.scroll?.offset ?: 0)
-                val coordinator = LocalTvFocusCoordinator.current
                 val restore = coordinator?.readyRestore?.takeIf { it.path.scopes == body.scopes }
                 val savedFocus = remember { state.detail?.focusedId ?: state.feed.selectedId ?: state.lastFocusedId }
                 var identifier by remember(state.connection.credentialRevision, state.ownerValid) { mutableStateOf("") }
@@ -571,7 +599,7 @@ private fun TvSeerrContent(
                 val slots = tvSeerrFocusSlots(state, identifier.isNotBlank() && password.isNotEmpty())
                 val latestSlots by rememberUpdatedState(slots)
                 val workScope = rememberCoroutineScope()
-                var entered by remember { mutableStateOf(false) }
+                var entered by remember { mutableStateOf(retryReturn != null) }
                 var bodyOwned by remember { mutableStateOf(false) }
                 var focusJob by remember { mutableStateOf<Job?>(null) }
                 var focusJobGeneration by remember { mutableStateOf(-1L) }
@@ -705,6 +733,7 @@ private fun TvSeerrContent(
                             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                                 focusJob?.cancel()
                                 pendingEntry = false
+                                retryReturn = null
                                 localInputGeneration++
                             }
                         }
@@ -756,6 +785,7 @@ private fun TvSeerrContent(
                     localInputGeneration,
                 ) {
                     if (entered ||
+                        retryReturn != null ||
                         pendingEntry ||
                         picker != null ||
                         headerHasFocus ||
@@ -771,6 +801,7 @@ private fun TvSeerrContent(
                 LaunchedEffect(slots, state.detail?.loading, state.feed.loading, rail.inputGeneration, localInputGeneration) {
                     val focusedId = focusedBodyId
                     if (bodyOwned &&
+                        retryReturn == null &&
                         !pendingEntry &&
                         picker == null &&
                         (currentState.detail?.modalVisible != true) &&
@@ -958,6 +989,27 @@ private fun TvSeerrContent(
                             refreshRequester,
                             hero,
                             { focusedHeroItem = it },
+                            retryReturn = retryReturn,
+                            onFocusedRetry = { index ->
+                                retryReturn =
+                                    SeerrRetryFocusReturn(
+                                        state.feed.requestRevision + 1,
+                                        rail.inputGeneration,
+                                        state.feed.rows
+                                            .getOrNull(index)
+                                            ?.id,
+                                        index,
+                                    )
+                            },
+                            canReturn = { request ->
+                                retryReturn == request &&
+                                    !request.cancelled &&
+                                    !rail.railHasFocus &&
+                                    coordinator?.activeRouteEntryId == routeEntry &&
+                                    request.inputGeneration == rail.inputGeneration &&
+                                    request.requestRevision == currentState.feed.requestRevision
+                            },
+                            onRetryHandled = { if (retryReturn == it) retryReturn = null },
                         )
                 }
             }
@@ -1101,35 +1153,23 @@ private fun TvSeerrFeed(
     refreshRequester: FocusRequester,
     hero: TvBrowseHeroState,
     onMediaFocused: (MediaCardUi) -> Unit,
+    retryReturn: SeerrRetryFocusReturn?,
+    onFocusedRetry: (Int) -> Unit,
+    canReturn: (SeerrRetryFocusReturn) -> Boolean,
+    onRetryHandled: (SeerrRetryFocusReturn) -> Unit,
 ) {
     val feed = state.feed
     val heroVisible = hero.enabled && feed.rows.isNotEmpty()
-    var requestedSize by remember { mutableStateOf<Int?>(null) }
-    var requestedPage by remember { mutableStateOf(0) }
-    var noGrowth by remember { mutableStateOf(false) }
-    LaunchedEffect(feed.loading, feed.page, feed.error, feed.rows.size) {
-        val size = requestedSize
-        if (!feed.loading && size != null && (feed.page != requestedPage || feed.error != null)) {
-            noGrowth = feed.error == null && feed.rows.size <= size
-            requestedSize = null
-        }
-    }
-
-    fun loadMore(deliberate: Boolean = false) {
-        if (feed.loading || requestedSize != null || !feed.hasMore || (!deliberate && (feed.error != null || noGrowth))) return
-        requestedSize = feed.rows.size
-        requestedPage = feed.page
-        onIntent(SeerrIntent.LoadMore)
-    }
+    val automaticPagingAllowed = feed.canLoadMore(automatic = true) && retryReturn == null
     val columns = rememberStableGridColumnCount(scroll)
     val nav =
         rememberTvGridFocusNav(
             scroll,
             feed.rows.size,
             columns,
-            hasMore = feed.hasMore && feed.error == null && !noGrowth && requestedSize == null,
+            hasMore = automaticPagingAllowed,
             revealComposedTargets = true,
-            onLoadMore = { loadMore() },
+            onLoadMore = { onIntent(SeerrIntent.LoadMoreAutomatically) },
         )
     val retryRequester = scope.rememberChildRequester("feed-retry")
     val searchRequester = scope.rememberChildRequester("search")
@@ -1142,20 +1182,38 @@ private fun TvSeerrFeed(
     var focusedIndex by remember { mutableStateOf(0) }
     var gridHasFocus by remember { mutableStateOf(false) }
     LaunchedEffect(heroVisible) {
-        if (gridHasFocus && feed.rows.isNotEmpty()) nav.requestFocus(focusedIndex)
+        if (retryReturn == null && gridHasFocus && feed.rows.isNotEmpty()) nav.requestFocus(focusedIndex)
     }
     var footerFocused by remember { mutableStateOf(false) }
     var footerLoadGeneration by remember { mutableStateOf<Long?>(null) }
     var footerReturnIndex by remember { mutableStateOf(0) }
-    val recoveryVisible = feed.error != null || (feed.hasMore && (noGrowth || feed.rows.isEmpty()))
-    val footerVisible = recoveryVisible || footerLoadGeneration != null
-    LaunchedEffect(feed.loading, feed.page, feed.error, recoveryVisible, requestedSize, entryBlocked, rail.inputGeneration) {
+    val recoveryVisible = feed.error != null || feed.showLoadMore
+    val footerVisible = recoveryVisible || footerLoadGeneration != null || retryReturn != null
+    LaunchedEffect(retryReturn, feed.requestRevision, feed.loading, rail.inputGeneration) {
+        val request = retryReturn ?: return@LaunchedEffect
+        if (feed.loading || feed.requestRevision < request.requestRevision) return@LaunchedEffect
+        if (feed.requestRevision == request.requestRevision && canReturn(request)) {
+            val rows = feed.rows
+            val previousIndex = rows.indexOfFirst { it.id == request.rowId }
+            val index = if (previousIndex >= 0) previousIndex else request.index.coerceAtMost(rows.lastIndex)
+            if (index >= 0) scroll.scrollToItem(index)
+            requestTvFocusWithRetry {
+                when {
+                    !canReturn(request) -> false
+                    index >= 0 -> nav.requestFocusNow(index)
+                    else -> refreshRequester.requestFocusSafely()
+                }
+            }
+        }
+        onRetryHandled(request)
+    }
+    LaunchedEffect(feed.loading, feed.page, feed.error, recoveryVisible, entryBlocked, rail.inputGeneration) {
         val generation = footerLoadGeneration ?: return@LaunchedEffect
         if (entryBlocked || generation != rail.inputGeneration) {
             footerLoadGeneration = null
             return@LaunchedEffect
         }
-        if (feed.loading || requestedSize != null) return@LaunchedEffect
+        if (feed.loading) return@LaunchedEffect
         footerLoadGeneration = null
         if (!footerFocused || recoveryVisible || feed.error != null) return@LaunchedEffect
         if (feed.rows.isNotEmpty()) {
@@ -1189,9 +1247,9 @@ private fun TvSeerrFeed(
         hasMore = feed.hasMore,
         isLoading = feed.loading && feed.rows.isEmpty(),
         isLoadingMore = feed.loading,
-        automaticPagingAllowed = feed.error == null && !noGrowth && requestedSize == null,
+        automaticPagingAllowed = automaticPagingAllowed,
         lastVisibleIndex = { scroll.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: 0 },
-        onLoadMore = { loadMore() },
+        onLoadMore = { onIntent(SeerrIntent.LoadMoreAutomatically) },
     )
     Column(modifier) {
         if (state.section == SeerrSection.Search) {
@@ -1420,14 +1478,13 @@ private fun TvSeerrFeed(
                                     },
                                 ),
                                 {
-                                    if (!feed.loading) {
+                                    if (feed.failedOperation != null) {
+                                        if (footerFocused) onFocusedRetry(focusedIndex)
+                                        onIntent(SeerrIntent.RetryFeed)
+                                    } else if (feed.canLoadMore(automatic = false)) {
                                         footerLoadGeneration = rail.inputGeneration
                                         footerReturnIndex = focusedIndex
-                                        if (feed.error != null && feed.rows.isEmpty() && feed.page == 0) {
-                                            onIntent(SeerrIntent.Refresh)
-                                        } else {
-                                            loadMore(deliberate = true)
-                                        }
+                                        onIntent(SeerrIntent.LoadMore)
                                     }
                                 },
                                 Modifier
@@ -1435,8 +1492,8 @@ private fun TvSeerrFeed(
                                     .focusProperties { if (feed.rows.isEmpty()) up = aboveGrid }
                                     .onKeyEvent { it.type == KeyEventType.KeyDown && it.key == Key.DirectionLeft && onLeft() }
                                     .onFocusChanged {
+                                        footerFocused = it.isFocused
                                         if (it.isFocused) {
-                                            footerFocused = true
                                             onLowerContentFocused(false)
                                         }
                                     },

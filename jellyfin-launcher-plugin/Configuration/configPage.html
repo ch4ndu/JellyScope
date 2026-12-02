@@ -34,7 +34,6 @@
         <script>
             (function () {
                 'use strict';
-                var pluginId = '29172c40-7d54-4d15-9673-a772a14d5f3c';
                 var page = document.querySelector('#JellyScopeLauncherPage');
                 var form = page.querySelector('#LauncherForm');
                 var fields = page.querySelector('#LauncherFields');
@@ -46,7 +45,8 @@
                 var draft = null;
                 var libraries = [];
                 var busy = false;
-                var invalidStored = false;
+                var baseStatus = null;
+                var retainDraft = false;
 
                 function message(text) {
                     status.textContent = text;
@@ -57,31 +57,6 @@
                     fields.disabled = value || draft === null;
                     reload.disabled = value;
                     add.disabled = value || draft === null || draft.rows.length >= 12;
-                }
-
-                // The generic host API is PascalCase; /Launcher uses camelCase.
-                function fromHost(config) {
-                    return {
-                        schemaVersion: config.SchemaVersion,
-                        revision: config.Revision,
-                        playbackPreference: config.PlaybackPreference,
-                        rows: Array.isArray(config.Rows) ? config.Rows.map(function (row) {
-                            return { id: row.Id, title: row.Title, visible: row.Visible, aspect: row.Aspect,
-                                query: row.Query, tab: row.Tab, libraryId: row.LibraryId, limit: row.Limit };
-                        }) : null
-                    };
-                }
-
-                function toHost(config) {
-                    return {
-                        SchemaVersion: 3,
-                        Revision: config.revision,
-                        PlaybackPreference: config.playbackPreference,
-                        Rows: config.rows.map(function (row) {
-                            return { Id: row.id, Title: row.title, Visible: row.visible, Aspect: row.aspect,
-                                Query: row.query, Tab: effectiveTab(row), LibraryId: row.libraryId, Limit: row.limit };
-                        })
-                    };
                 }
 
                 function effectiveTab(row) {
@@ -229,22 +204,25 @@
                     setBusy(true);
                     message('Loading layout and libraries…');
                     try {
-                        var results = await Promise.all([ApiClient.getPluginConfiguration(pluginId), readLibraries()]);
-                        var snapshot = results[1];
-                        invalidStored = snapshot.configurationStatus === 'invalid';
-                        var candidate = invalidStored ? snapshot.configuration : fromHost(results[0]);
-                        validate(candidate);
-                        candidate.schemaVersion = 3;
-                        candidate.rows.forEach(function (row) { row.tab = effectiveTab(row); });
-                        draft = candidate;
+                        var snapshot = await readLibraries();
+                        validate(snapshot.configuration);
+                        if (['invalid', 'current'].indexOf(snapshot.configurationStatus) < 0 || !Array.isArray(snapshot.libraries)) {
+                            throw new Error('Invalid editor snapshot.');
+                        }
+                        draft = snapshot.configuration;
+                        baseStatus = snapshot.configurationStatus;
                         libraries = snapshot.libraries;
-                        recovery.textContent = invalidStored ? 'The stored configuration is invalid. This is a default recovery draft. Save explicitly to replace it.' : '';
+                        retainDraft = false;
+                        recovery.textContent = baseStatus === 'invalid' ? 'The stored configuration is invalid. This is a default recovery draft. Save explicitly to replace it.' : '';
                         render();
                         message('Layout loaded. Changes apply after Save and launcher refresh.');
                     } catch (_) {
-                        draft = null;
-                        recovery.textContent = '';
-                        rowsElement.replaceChildren();
+                        if (!retainDraft) {
+                            draft = null;
+                            baseStatus = null;
+                            recovery.textContent = '';
+                            rowsElement.replaceChildren();
+                        }
                         message('The layout could not be loaded. Check your administrator session and reload.');
                     } finally {
                         setBusy(false);
@@ -281,6 +259,7 @@
                 form.addEventListener('submit', async function (event) {
                     event.preventDefault();
                     if (busy || draft === null) return;
+                    retainDraft = true;
                     try {
                         validate(draft);
                     } catch (error) {
@@ -290,18 +269,39 @@
                     setBusy(true);
                     message('Saving layout…');
                     try {
-                        await ApiClient.updatePluginConfiguration(pluginId, toHost(draft));
-                        invalidStored = false;
+                        var saved = await ApiClient.ajax({
+                            type: 'POST',
+                            url: ApiClient.getUrl('Launcher/Configuration'),
+                            contentType: 'application/json',
+                            dataType: 'json',
+                            data: JSON.stringify({
+                                baseStatus: baseStatus,
+                                baseRevision: draft.revision,
+                                schemaVersion: draft.schemaVersion,
+                                playbackPreference: draft.playbackPreference,
+                                rows: draft.rows
+                            })
+                        });
+                        validate(saved);
+                        draft = saved;
+                        baseStatus = 'current';
+                        retainDraft = false;
                         recovery.textContent = '';
+                        render();
                         message('Layout saved. Refresh signed-in launchers to apply it.');
-                    } catch (_) {
-                        message('The layout was not saved. Check the fields, administrator session and server, then try again. Your draft is kept.');
+                    } catch (error) {
+                        if (error && error.status === 409) {
+                            recovery.textContent = 'The saved layout changed. Reload saved layout to discard your draft and load the latest version.';
+                            message('Save conflict. Your draft is kept.');
+                        } else {
+                            message('Save could not be confirmed. Your draft is kept. Check the fields, administrator session and server, then try again.');
+                        }
                     } finally {
                         setBusy(false);
                     }
                 });
                 reload.addEventListener('click', load);
-                page.addEventListener('pageshow', load);
+                page.addEventListener('pageshow', function () { if (!retainDraft) load(); });
             }());
         </script>
     </div>

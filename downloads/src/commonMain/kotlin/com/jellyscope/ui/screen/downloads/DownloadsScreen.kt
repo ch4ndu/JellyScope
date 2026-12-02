@@ -57,6 +57,7 @@ import com.jellyscope.ui.component.OnResumeEffect
 import com.jellyscope.ui.component.appNavigationBarContentPadding
 import com.jellyscope.ui.component.appTopBarContentPadding
 import com.jellyscope.ui.generated.resources.Res
+import com.jellyscope.ui.generated.resources.download_action_retry
 import com.jellyscope.ui.generated.resources.downloads_allocation
 import com.jellyscope.ui.generated.resources.downloads_allocation_dialog_cancel
 import com.jellyscope.ui.generated.resources.downloads_allocation_dialog_confirm
@@ -197,10 +198,15 @@ internal fun DownloadsContent(
                 key = "usage",
                 span = { GridItemSpan(maxLineSpan) },
             ) {
-                DownloadsUsageCard(
-                    usage = state.usage,
-                    onOpenAllocation = onOpenAllocation,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(Dimensions.contentSpacing)) {
+                    DownloadsUsageCard(
+                        usage = state.usage,
+                        onOpenAllocation = onOpenAllocation,
+                    )
+                    if (state.recordsStatus == DownloadRecordsStatus.Failed) {
+                        DownloadRecordsError(onRetry = { viewModel.accept(DownloadsIntent.Refresh) })
+                    }
+                }
             }
             if (state.records.any { record -> record.state == DownloadState.Paused }) {
                 item(
@@ -213,14 +219,14 @@ internal fun DownloadsContent(
                     )
                 }
             }
-            if (state.isLoading && state.records.isEmpty()) {
+            if (state.recordsStatus == DownloadRecordsStatus.Loading && state.records.isEmpty()) {
                 item(
                     key = "loading",
                     span = { GridItemSpan(maxLineSpan) },
                 ) {
                     CircularProgressIndicator(modifier = Modifier.padding(Dimensions.formSpacing))
                 }
-            } else if (state.records.isEmpty()) {
+            } else if (state.recordsStatus == DownloadRecordsStatus.Ready && state.records.isEmpty()) {
                 item(
                     key = "empty",
                     span = { GridItemSpan(maxLineSpan) },
@@ -285,6 +291,21 @@ internal fun DownloadsContent(
             onBack = onBack,
             modifier = Modifier.align(Alignment.TopCenter),
         )
+    }
+}
+
+@Composable
+internal fun DownloadRecordsError(
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Dimensions.contentSpacing),
+    ) {
+        Text(text = stringResource(Res.string.downloads_error), color = MaterialTheme.colorScheme.error)
+        OutlinedButton(onClick = onRetry) { Text(stringResource(Res.string.download_action_retry)) }
     }
 }
 

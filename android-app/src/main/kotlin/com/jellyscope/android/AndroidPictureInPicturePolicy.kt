@@ -26,6 +26,7 @@ internal data class AndroidPictureInPictureAspect(
 internal data class AndroidPictureInPictureSignature(
     val aspect: AndroidPictureInPictureAspect,
     val isPlaying: Boolean,
+    val isSeekable: Boolean,
     val autoEnterEnabled: Boolean,
 )
 
@@ -124,10 +125,12 @@ internal fun androidPictureInPictureSignature(
     isPlaying: Boolean,
     autoEnterRequested: Boolean,
     autoEnterSupported: Boolean,
+    isSeekable: Boolean,
 ): AndroidPictureInPictureSignature =
     AndroidPictureInPictureSignature(
         aspect = aspect,
         isPlaying = isPlaying,
+        isSeekable = isSeekable,
         autoEnterEnabled = autoEnterSupported && autoEnterRequested && isPlaying,
     )
 

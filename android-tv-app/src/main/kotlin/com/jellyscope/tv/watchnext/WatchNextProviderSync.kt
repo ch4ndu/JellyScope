@@ -3,6 +3,7 @@
 package com.jellyscope.tv.watchnext
 
 import android.annotation.SuppressLint
+import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import androidx.tvprovider.media.tv.TvContractCompat
@@ -38,6 +39,7 @@ internal class WatchNextProviderSync(
 ) {
     private val appContext = context.applicationContext
     private val contentResolver = appContext.contentResolver
+    private val dismissals = WatchNextDismissalStore(appContext)
     private val posterCache =
         WatchNextPosterCache(
             context = appContext,
@@ -55,17 +57,17 @@ internal class WatchNextProviderSync(
             try {
                 val desiredItems = loadDesiredItems()
                 val desiredPrograms =
-                    desiredItems.map { desiredItem ->
+                    desiredItems.mapIndexed { index, desiredItem ->
                         desiredItem.toProgram(
                             context = appContext,
                             session = session,
                             posterCache = posterCache,
-                            stagingDirectory = stagingDirectory,
+                            // Two item IDs can map to the same temporary JPEG filename.
+                            stagingDirectory = stagingDirectory.resolve(index.toString()),
                         )
                     }
 
                 serverScopedStoreRegistry.withGuardedLease(lease) {
-                    desiredPrograms.forEach { program -> program.stagedPoster?.let(posterCache::commitPoster) }
                     reconcileProviderPrograms(session, desiredPrograms)
                     persistSyncState(session = session, desiredItems = desiredItems)
                 }
@@ -101,32 +103,23 @@ internal class WatchNextProviderSync(
         desiredPrograms: List<DesiredWatchNextProgram>,
     ) {
         val accountIdentity = session.accountIdentity()
-        val desiredIds = desiredPrograms.map { program -> WatchNextContract.accountPayload(accountIdentity, program.itemId) }.toSet()
-        val existingPrograms = readCurrentPrograms()
+        val existingPrograms = appContext.readOwnedWatchNextRows()
+        val publishable = dismissals.programsToPublish(accountIdentity, desiredPrograms, existingPrograms)
+        val byProviderId = publishable.associateBy { program -> WatchNextContract.accountPayload(accountIdentity, program.itemId) }
         val keptPrograms = mutableMapOf<String, WatchNextProgram>()
-        val programsToDelete = mutableListOf<WatchNextProgram>()
 
         existingPrograms.forEach { program ->
-            val ownership = WatchNextContract.parseAccountPayload(program.internalProviderId)
-            val ownedByThisApp = program.packageName == appContext.packageName
-            when {
-                !ownedByThisApp -> Unit
-                ownership == null -> programsToDelete += program
-                ownership.serverId != accountIdentity.serverId || ownership.userId != accountIdentity.userId ->
-                    programsToDelete += program
-                !program.isBrowsable -> programsToDelete += program
-                WatchNextContract.accountPayload(accountIdentity, ownership.itemId) !in desiredIds ->
-                    programsToDelete += program
-                keptPrograms.containsKey(program.internalProviderId) -> programsToDelete += program
-                else -> keptPrograms[program.internalProviderId] = program
+            val id = program.internalProviderId
+            if (id != null && id in byProviderId && id !in keptPrograms) {
+                keptPrograms[id] = program
+            } else {
+                contentResolver.deleteWatchNextRow(program)
             }
         }
 
-        deletePrograms(programsToDelete.distinctBy { program -> program.id })
-
         val programsToInsert = mutableListOf<ContentValues>()
-        desiredPrograms.forEach { desired ->
-            val ownershipId = WatchNextContract.accountPayload(accountIdentity, desired.itemId)
+        byProviderId.forEach { (ownershipId, desired) ->
+            desired.stagedPoster?.let(posterCache::commitPoster)
             val existing = keptPrograms[ownershipId]
             if (existing == null) {
                 programsToInsert += desired.contentValues
@@ -144,35 +137,6 @@ internal class WatchNextProviderSync(
             contentResolver.bulkInsert(
                 TvContractCompat.WatchNextPrograms.CONTENT_URI,
                 programsToInsert.toTypedArray(),
-            )
-        }
-    }
-
-    private fun readCurrentPrograms(): List<WatchNextProgram> {
-        val cursor =
-            contentResolver.query(
-                TvContractCompat.WatchNextPrograms.CONTENT_URI,
-                WatchNextProgram.PROJECTION,
-                null,
-                null,
-                null,
-            ) ?: return emptyList()
-
-        return cursor.use {
-            buildList {
-                while (cursor.moveToNext()) {
-                    add(WatchNextProgram.fromCursor(cursor))
-                }
-            }
-        }
-    }
-
-    private fun deletePrograms(programs: List<WatchNextProgram>) {
-        programs.forEach { program ->
-            contentResolver.delete(
-                TvContractCompat.buildWatchNextProgramUri(program.id),
-                null,
-                null,
             )
         }
     }
@@ -198,4 +162,35 @@ internal class WatchNextProviderSync(
             )
         }
     }
+}
+
+@SuppressLint("RestrictedApi")
+internal fun Context.readOwnedWatchNextRows(): List<WatchNextProgram> {
+    val cursor =
+        contentResolver.query(
+            TvContractCompat.WatchNextPrograms.CONTENT_URI,
+            WatchNextProgram.PROJECTION,
+            null,
+            null,
+            null,
+        ) ?: error("Watch Next rows unavailable")
+
+    return cursor.use {
+        buildList {
+            while (cursor.moveToNext()) {
+                val row = WatchNextProgram.fromCursor(cursor)
+                check(!row.packageName.isNullOrEmpty()) { "Watch Next row owner unavailable" }
+                if (row.packageName == packageName) {
+                    val browsable = cursor.getColumnIndexOrThrow(TvContractCompat.WatchNextPrograms.COLUMN_BROWSABLE)
+                    check(!cursor.isNull(browsable)) { "Watch Next visibility unavailable" }
+                    add(row)
+                }
+            }
+        }
+    }
+}
+
+internal fun ContentResolver.deleteWatchNextRow(row: WatchNextProgram) {
+    val deleted = delete(TvContractCompat.buildWatchNextProgramUri(row.id), null, null)
+    check(deleted == 1) { "Watch Next row deletion incomplete" }
 }

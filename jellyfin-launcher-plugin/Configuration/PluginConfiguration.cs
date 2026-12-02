@@ -5,8 +5,7 @@ using MediaBrowser.Model.Plugins;
 
 namespace Jellyfin.Plugin.Launcher.Configuration;
 
-// The host's elevated generic configuration API uses PascalCase. The TV endpoint
-// uses separate, explicitly camelCase response records below.
+// The host's generic configuration API uses PascalCase. Custom routes use camelCase.
 public sealed class PluginConfiguration : BasePluginConfiguration
 {
     public PluginConfiguration()
@@ -66,11 +65,44 @@ public sealed record LayoutResponse(
     [property: JsonPropertyName("rows")] RowResponse[] Rows);
 
 public sealed record RowResponse(
-    [property: JsonPropertyName("id")] string Id,
-    [property: JsonPropertyName("title")] string Title,
-    [property: JsonPropertyName("visible"), JsonIgnore(Condition = JsonIgnoreCondition.Never)] bool Visible,
-    [property: JsonPropertyName("aspect")] string Aspect,
-    [property: JsonPropertyName("query")] string Query,
-    [property: JsonPropertyName("tab")] string Tab,
-    [property: JsonPropertyName("libraryId"), JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? LibraryId,
-    [property: JsonPropertyName("limit")] int Limit);
+    [property: JsonRequired, JsonPropertyName("id")] string Id,
+    [property: JsonRequired, JsonPropertyName("title")] string Title,
+    [property: JsonRequired, JsonPropertyName("visible"), JsonIgnore(Condition = JsonIgnoreCondition.Never)] bool Visible,
+    [property: JsonRequired, JsonPropertyName("aspect")] string Aspect,
+    [property: JsonRequired, JsonPropertyName("query")] string Query,
+    [property: JsonPropertyName("tab")] string? Tab,
+    [property: JsonRequired, JsonPropertyName("libraryId"), JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? LibraryId,
+    [property: JsonRequired, JsonPropertyName("limit"), JsonNumberHandling(JsonNumberHandling.Strict)] int Limit);
+
+public sealed record LayoutUpdateRequest(
+    [property: JsonRequired, JsonPropertyName("baseStatus")] string BaseStatus,
+    [property: JsonRequired, JsonPropertyName("baseRevision")] string BaseRevision,
+    [property: JsonRequired, JsonPropertyName("schemaVersion"), JsonNumberHandling(JsonNumberHandling.Strict)] int SchemaVersion,
+    [property: JsonRequired, JsonPropertyName("playbackPreference")] string PlaybackPreference,
+    [property: JsonRequired, JsonPropertyName("rows")] RowResponse[] Rows)
+{
+    internal PluginConfiguration ToConfiguration()
+    {
+        if (Rows is null || Rows.Any(row => row is null))
+        {
+            throw new ArgumentException("Missing launcher rows or row data.");
+        }
+
+        return new PluginConfiguration
+        {
+            SchemaVersion = SchemaVersion,
+            PlaybackPreference = PlaybackPreference,
+            Rows = Rows.Select(row => new LauncherRowConfiguration
+            {
+                Id = row.Id,
+                Title = row.Title,
+                Visible = row.Visible,
+                Aspect = row.Aspect,
+                Query = row.Query,
+                Tab = row.Tab,
+                LibraryId = row.LibraryId,
+                Limit = row.Limit
+            }).ToArray()
+        };
+    }
+}

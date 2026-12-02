@@ -152,15 +152,17 @@ fun DownloadDetailScreen(
         viewModel.accept(DownloadsIntent.WakeQueueOnScreenResume)
     }
 
-    LaunchedEffect(downloadId, state.isLoading, detail) {
-        if (!state.isLoading && detail == null) onBack()
+    val confirmedAbsent = state.confirmsAbsenceOf(downloadId)
+    LaunchedEffect(downloadId, confirmedAbsent) {
+        if (confirmedAbsent) onBack()
     }
 
-    if (detail == null) {
-        DownloadDetailMissing(
+    if (state.recordsStatus != DownloadRecordsStatus.Ready || detail == null) {
+        DownloadDetailUnavailable(
+            failed = state.recordsStatus == DownloadRecordsStatus.Failed,
+            onRetry = { viewModel.accept(DownloadsIntent.Refresh) },
             onBack = onBack,
             modifier = modifier,
-            bottomContentPadding = bottomContentPadding,
         )
         return
     }
@@ -196,13 +198,18 @@ fun DownloadDetailScreen(
 }
 
 @Composable
-private fun DownloadDetailMissing(
+private fun DownloadDetailUnavailable(
+    failed: Boolean,
+    onRetry: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier,
-    bottomContentPadding: Dp,
 ) {
     Box(modifier = modifier.fillMaxSize()) {
-        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+        if (failed) {
+            DownloadRecordsError(onRetry = onRetry, modifier = Modifier.align(Alignment.Center))
+        } else {
+            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+        }
         AppTopBar(
             title = stringResource(Res.string.downloads_title),
             visible = true,

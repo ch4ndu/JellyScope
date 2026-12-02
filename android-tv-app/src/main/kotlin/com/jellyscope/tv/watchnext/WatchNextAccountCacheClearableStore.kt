@@ -2,9 +2,7 @@
 
 package com.jellyscope.tv.watchnext
 
-import android.annotation.SuppressLint
 import android.content.Context
-import androidx.tvprovider.media.tv.TvContractCompat
 import androidx.tvprovider.media.tv.WatchNextProgram
 import com.jellyscope.core.data.local.AccountScopedClearableStore
 import com.jellyscope.core.data.local.RefetchableServerCache
@@ -13,58 +11,51 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Clears only JellyScope-owned Watch Next rows and account-qualified poster files. */
-@SuppressLint("RestrictedApi")
 class WatchNextAccountCacheClearableStore(
     context: Context,
 ) : AccountScopedClearableStore,
     RefetchableServerCache {
     private val appContext = context.applicationContext
+    private val dismissals = WatchNextDismissalStore(appContext)
 
     override suspend fun clearAccount(accountIdentity: AccountIdentity) {
         withContext(Dispatchers.IO) {
             WatchNextContract.posterDirectory(appContext, accountIdentity).deleteRecursively()
-            deleteOwnedPrograms { payload ->
-                payload.serverId == accountIdentity.serverId && payload.userId == accountIdentity.userId
-            }
+            appContext.clearOwnedWatchNextRows(dismissals, accountIdentity.serverId, accountIdentity.userId)
         }
     }
 
     override suspend fun clearServerScoped(serverId: String) {
         withContext(Dispatchers.IO) {
             WatchNextContract.serverPosterDirectory(appContext, serverId).deleteRecursively()
-            deleteOwnedPrograms { payload -> payload.serverId == serverId }
+            appContext.clearOwnedWatchNextRows(dismissals, serverId)
         }
     }
 
     override suspend fun clearServerScoped() {
         withContext(Dispatchers.IO) {
             WatchNextContract.posterRootDirectory(appContext).deleteRecursively()
-            deleteOwnedPrograms { true }
+            appContext.clearOwnedWatchNextRows(dismissals)
         }
+    }
+}
+
+internal fun Context.clearOwnedWatchNextRows(
+    dismissals: WatchNextDismissalStore,
+    serverId: String? = null,
+    userId: String? = null,
+) {
+    if (!WatchNextSupport.isSupported(this)) return
+
+    fun matches(row: WatchNextProgram): Boolean {
+        if (serverId == null) return true
+        val owner = WatchNextContract.parseAccountPayload(row.internalProviderId) ?: return false
+        return owner.serverId == serverId && (userId == null || owner.userId == userId)
     }
 
-    private fun deleteOwnedPrograms(matches: (WatchNextPayload) -> Boolean) {
-        val cursor =
-            appContext.contentResolver.query(
-                TvContractCompat.WatchNextPrograms.CONTENT_URI,
-                WatchNextProgram.PROJECTION,
-                null,
-                null,
-                null,
-            ) ?: return
-        cursor.use {
-            while (cursor.moveToNext()) {
-                val program = WatchNextProgram.fromCursor(cursor)
-                val payload = WatchNextContract.parseAccountPayload(program.internalProviderId)
-                val ownedByThisApp = program.packageName == appContext.packageName
-                if (ownedByThisApp && (payload == null || matches(payload))) {
-                    appContext.contentResolver.delete(
-                        TvContractCompat.buildWatchNextProgramUri(program.id),
-                        null,
-                        null,
-                    )
-                }
-            }
-        }
-    }
+    val rows = readOwnedWatchNextRows().filter(::matches)
+    if (rows.isEmpty()) return
+    dismissals.recordHiddenRows(rows)
+    rows.forEach(contentResolver::deleteWatchNextRow)
+    check(readOwnedWatchNextRows().none(::matches)) { "Watch Next row cleanup incomplete" }
 }

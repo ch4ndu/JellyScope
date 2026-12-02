@@ -206,14 +206,7 @@ private class MobilePlayerPlatformOwner(
             return
         }
         val sourceRect = active.sourceRect ?: activity.visibleWindowRect()
-        val isPlaying = active.playbackState.status.isPictureInPicturePlaying()
-        val signature =
-            androidPictureInPictureSignature(
-                aspect = androidPictureInPictureAspect(active.videoWidth, active.videoHeight),
-                isPlaying = isPlaying,
-                autoEnterRequested = pictureInPictureStore.enabled.value,
-                autoEnterSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
-            )
+        val signature = pictureInPictureSignature(active)
         val update =
             pictureInPictureAttemptGate.nextUpdate(
                 signature = signature,
@@ -223,7 +216,6 @@ private class MobilePlayerPlatformOwner(
             when (update) {
                 AndroidPictureInPictureUpdate.Full ->
                     buildPictureInPictureParams(
-                        active = active,
                         signature = signature,
                         sourceRect = sourceRect,
                     )
@@ -279,23 +271,22 @@ private class MobilePlayerPlatformOwner(
             return null
         }
 
-        val isPlaying = active.playbackState.status.isPictureInPicturePlaying()
-        val signature =
-            androidPictureInPictureSignature(
-                aspect = androidPictureInPictureAspect(active.videoWidth, active.videoHeight),
-                isPlaying = isPlaying,
-                autoEnterRequested = pictureInPictureStore.enabled.value,
-                autoEnterSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
-            )
         return buildPictureInPictureParams(
-            active = active,
-            signature = signature,
+            signature = pictureInPictureSignature(active),
             sourceRect = active.sourceRect ?: activity.visibleWindowRect(),
         )
     }
 
+    private fun pictureInPictureSignature(active: AndroidActivePlayer): AndroidPictureInPictureSignature =
+        androidPictureInPictureSignature(
+            aspect = androidPictureInPictureAspect(active.videoWidth, active.videoHeight),
+            isPlaying = active.playbackState.status.isPictureInPicturePlaying(),
+            autoEnterRequested = pictureInPictureStore.enabled.value,
+            autoEnterSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+            isSeekable = active.isSeekable,
+        )
+
     private fun buildPictureInPictureParams(
-        active: AndroidActivePlayer,
         signature: AndroidPictureInPictureSignature,
         sourceRect: Rect,
     ): PictureInPictureParams {
@@ -305,7 +296,7 @@ private class MobilePlayerPlatformOwner(
                 .Builder()
                 .setAspectRatio(Rational(signature.aspect.numerator, signature.aspect.denominator))
                 .setSourceRectHint(sourceRect)
-                .setActions(buildPictureInPictureActions(active))
+                .setActions(buildPictureInPictureActions(signature))
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(signature.autoEnterEnabled)
@@ -313,12 +304,12 @@ private class MobilePlayerPlatformOwner(
         return builder.build()
     }
 
-    private fun buildPictureInPictureActions(active: AndroidActivePlayer): List<RemoteAction> {
+    private fun buildPictureInPictureActions(signature: AndroidPictureInPictureSignature): List<RemoteAction> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             return emptyList()
         }
 
-        val isPlaying = active.playbackState.status.isPictureInPicturePlaying()
+        val isPlaying = signature.isPlaying
         val playPauseTitle =
             activity.getString(
                 if (isPlaying) {
@@ -327,13 +318,7 @@ private class MobilePlayerPlatformOwner(
                     R.string.pip_play
                 },
             )
-        return listOf(
-            RemoteAction(
-                Icon.createWithResource(activity, android.R.drawable.ic_media_rew),
-                activity.getString(R.string.pip_rewind),
-                activity.getString(R.string.pip_rewind),
-                pictureInPicturePendingIntent(ACTION_PIP_REWIND, REQUEST_PIP_REWIND),
-            ),
+        val playPause =
             RemoteAction(
                 Icon.createWithResource(
                     activity,
@@ -346,7 +331,18 @@ private class MobilePlayerPlatformOwner(
                 playPauseTitle,
                 playPauseTitle,
                 pictureInPicturePendingIntent(ACTION_PIP_PLAY_PAUSE, REQUEST_PIP_PLAY_PAUSE),
+            )
+        if (!signature.isSeekable) {
+            return listOf(playPause)
+        }
+        return listOf(
+            RemoteAction(
+                Icon.createWithResource(activity, android.R.drawable.ic_media_rew),
+                activity.getString(R.string.pip_rewind),
+                activity.getString(R.string.pip_rewind),
+                pictureInPicturePendingIntent(ACTION_PIP_REWIND, REQUEST_PIP_REWIND),
             ),
+            playPause,
             RemoteAction(
                 Icon.createWithResource(activity, android.R.drawable.ic_media_ff),
                 activity.getString(R.string.pip_forward),
@@ -395,7 +391,8 @@ private class MobilePlayerPlatformOwner(
     }
 
     private fun seekBy(deltaMs: Long) {
-        val active = activePlayer ?: return
+        val active = AndroidActivePlayerRegistry.activePlayer.value ?: return
+        if (!active.isSeekable) return
         val playbackState = active.playbackState
         val target =
             (playbackState.positionMs + deltaMs)

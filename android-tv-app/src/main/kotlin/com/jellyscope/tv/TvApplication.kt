@@ -23,6 +23,7 @@ import com.jellyscope.core.util.consumePreviousRunFailure
 import com.jellyscope.core.util.installPreviousRunFailureHandler
 import com.jellyscope.core.util.reportLatestAndroidProcessExit
 import com.jellyscope.tv.watchnext.WatchNextAccountCacheClearableStore
+import com.jellyscope.tv.watchnext.WatchNextDismissalStore
 import com.jellyscope.tv.watchnext.WatchNextScheduler
 import com.jellyscope.ui.AppInfo
 import com.jellyscope.ui.di.sharedUiModule
@@ -88,10 +89,9 @@ class TvApplication : Application() {
         )
 
         runCatching {
-            GlobalContext
-                .get()
-                .get<ServerScopedStoreRegistry>()
-                .register(WatchNextAccountCacheClearableStore(this@TvApplication))
+            val registry = koin.get<ServerScopedStoreRegistry>()
+            registry.register(WatchNextAccountCacheClearableStore(this@TvApplication))
+            registry.register(WatchNextDismissalStore(this@TvApplication))
         }
         runCatching {
             WatchNextScheduler.schedulePeriodic(this@TvApplication)

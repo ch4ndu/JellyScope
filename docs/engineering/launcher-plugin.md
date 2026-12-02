@@ -13,11 +13,13 @@ compatibility limits are owned by the [installation guide](../launcher/README.md
 
 ## Dashboard editing
 
-The editor uses the existing elevated plugin configuration API. Its custom
-`GET /Launcher/Libraries` request also requires elevation and a real user session;
-it returns that administrator's visible libraries and the full shared editor
-layout. API-key authentication is rejected by both custom routes. Authentication
-uses the dashboard's existing API client; no tokens belong in configuration.
+The dashboard uses an elevated user session for both editor requests.
+`GET /Launcher/Libraries` returns the administrator's visible libraries, the full
+layout and its stored status. `POST /Launcher/Configuration` saves the edited
+layout only if its `baseStatus` and `baseRevision` still match the stored snapshot.
+A successful save returns the canonical layout and revision for the next edit.
+On HTTP 409 the open editor keeps the draft through page shows and library
+refreshes. **Reload saved layout** discards it and loads the current version.
 
 Semantically invalid stored settings produce safe defaults and an admin warning.
 Saving that recovery draft explicitly replaces the invalid settings. Malformed
@@ -31,10 +33,10 @@ the host's generic configuration GET returns its base configuration object.
 ## Wire schema
 
 `GET /Launcher/Configuration` requires an authenticated, non-API-key user session.
-It accepts no user-ID override. Both custom endpoints send `Cache-Control:
-no-store`; the launcher separately owns its account-scoped last-good cache.
-The custom wire format is camelCase. Generic host configuration uses explicitly
-PascalCase properties, and the editor maps between those forms.
+It accepts no user-ID override. The plugin routes send `Cache-Control: no-store`
+and require real user sessions. The launcher owns its account-scoped last-good
+cache. The custom routes use camelCase. The generic host configuration API
+continues to use PascalCase.
 
 | Field | Contract |
 | --- | --- |

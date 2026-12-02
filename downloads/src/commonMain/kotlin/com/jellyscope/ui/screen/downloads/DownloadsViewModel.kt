@@ -46,6 +46,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -260,7 +262,7 @@ sealed interface DownloadsUiError {
 /** Durable, account-scoped download state behind UseCases and Actions. */
 class DownloadsViewModel(
     private val session: Session,
-    observeDownloadsUseCase: ObserveDownloadsUseCase,
+    private val observeDownloadsUseCase: ObserveDownloadsUseCase,
     private val getDownloadUsageUseCase: GetDownloadUsageUseCase,
     private val getDownloadSettingsUseCase: GetDownloadSettingsUseCase,
     private val configureDownloadQuotaAction: ConfigureDownloadQuotaAction,
@@ -307,8 +309,14 @@ class DownloadsViewModel(
                 delay(USAGE_REFRESH_COOLDOWN_MS)
             }
         }
+        observeRecords()
+        requestUsageRefresh()
+    }
+
+    private fun observeRecords() {
+        reduce(DownloadsChange.RecordsLoading)
         viewModelScope.launch {
-            observeDownloadsUseCase(accountIdentity)
+            flow { emitAll(observeDownloadsUseCase(accountIdentity)) }
                 .catch { exception ->
                     if (exception is CancellationException) throw exception
                     downloadsViewModelLogger.w {
@@ -338,10 +346,10 @@ class DownloadsViewModel(
                     }
                 }
         }
-        requestUsageRefresh()
     }
 
     private fun refresh() {
+        if (_state.value.recordsStatus == DownloadRecordsStatus.Failed) observeRecords()
         requestUsageRefresh()
         requestLeaseRefresh()
     }

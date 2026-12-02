@@ -75,6 +75,7 @@ import com.jellyscope.ui.component.DetailHeadlineStyle
 import com.jellyscope.ui.component.OnResumeEffect
 import com.jellyscope.ui.screen.detail.requestFocusSafely
 import com.jellyscope.ui.screen.downloads.DownloadDetailUi
+import com.jellyscope.ui.screen.downloads.DownloadRecordsStatus
 import com.jellyscope.ui.screen.downloads.DownloadsIntent
 import com.jellyscope.ui.screen.downloads.DownloadsUiError
 import com.jellyscope.ui.screen.downloads.DownloadsViewModel
@@ -111,12 +112,33 @@ internal fun TvDownloadDetailScreen(
         viewModel.accept(DownloadsIntent.Refresh)
         viewModel.accept(DownloadsIntent.WakeQueueOnScreenResume)
     }
-    LaunchedEffect(downloadId, state.isLoading, detail) {
-        if (!state.isLoading && detail == null) onBack()
+    val confirmedAbsent = state.confirmsAbsenceOf(downloadId)
+    LaunchedEffect(downloadId, confirmedAbsent) {
+        if (confirmedAbsent) onBack()
     }
-    if (detail == null) {
+    if (state.recordsStatus != DownloadRecordsStatus.Ready || detail == null) {
+        val hostedRail = LocalTvHostedRailController.current
+        val retryRequester = remember { FocusRequester() }
+        val failed = state.recordsStatus == DownloadRecordsStatus.Failed
+        LaunchedEffect(hostedRail.visible, hostedRail.contentRegistrationKey, failed) {
+            hostedRail.setContentRightFocusAction(hostedRail.contentRegistrationKey, null)
+            hostedRail.setContentRightFocusRequester(hostedRail.contentRegistrationKey, retryRequester.takeIf { failed })
+        }
+        BackHandler(onBack = onBack)
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            TvSpinner(modifier = Modifier.size(TvDimens.settingsRowIconSize))
+            if (failed) {
+                LaunchedEffect(hostedRail.contentAutofocusSuppressed) {
+                    if (!hostedRail.contentAutofocusSuppressed) {
+                        requestTvFocusWithRetry { retryRequester.requestFocusSafely() }
+                    }
+                }
+                TvDownloadRecordsError(
+                    onRetry = { viewModel.accept(DownloadsIntent.Refresh) },
+                    retryModifier = Modifier.focusRequester(retryRequester),
+                )
+            } else {
+                TvSpinner(modifier = Modifier.size(TvDimens.settingsRowIconSize))
+            }
         }
         return
     }

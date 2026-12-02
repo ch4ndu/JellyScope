@@ -15,7 +15,7 @@ bash scripts/test-prepare-release-license-metadata.sh
 echo "==> Checking the project-owned Android mpv wrapper source"
 bash scripts/check-android-mpv-wrapper-source.sh
 
-echo "==> Running ktlint, shared tests, TV route tests, and Android release assemblies"
+echo "==> Running ktlint, shared tests, phone and TV unit tests, and Android release assemblies"
 ./gradlew ktlintCheck verifyDeveloperPropertiesIsolation :core-model:testAndroidHostTest :diagnostics:testAndroidHostTest \
     :platform:testAndroidHostTest :network:testAndroidHostTest :player:testAndroidHostTest \
     :playback-policy:testAndroidHostTest :jellyfin-api:testAndroidHostTest \
@@ -27,7 +27,8 @@ echo "==> Running ktlint, shared tests, TV route tests, and Android release asse
     :downloads:testAndroidHostTest \
     :shared-ui:verifyReleaseDevServerConfig \
     :shared-tvos:verifyDevServerLiteralEscaping \
-    :android-tv-app:testDebugUnitTest :android-app:assembleRelease :android-tv-app:assembleRelease :android-launcher-app:assembleRelease
+    :android-app:testDebugUnitTest :android-tv-app:testDebugUnitTest \
+    :android-app:assembleRelease :android-tv-app:assembleRelease :android-launcher-app:assembleRelease
 
 echo "==> Checking Compose resources are packaged in both release APKs"
 # Note: grep must drain the pipe (no -q) or unzip dies of SIGPIPE and

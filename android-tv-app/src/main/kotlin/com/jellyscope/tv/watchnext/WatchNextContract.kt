@@ -9,6 +9,7 @@ import android.net.Uri
 import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.tv.MainActivity
 import java.io.File
+import java.security.MessageDigest
 import java.util.UUID
 
 const val EXTRA_ITEM_ID = "ItemId"
@@ -66,8 +67,8 @@ internal object WatchNextContract {
             .scheme(ContentResolver.SCHEME_CONTENT)
             .authority(posterAuthority(context))
             .appendPath(POSTER_PATH)
-            .appendPath(safePathSegment(accountIdentity.serverId))
-            .appendPath(safePathSegment(accountIdentity.userId))
+            .appendPath(componentKey(accountIdentity.serverId))
+            .appendPath(componentKey(accountIdentity.userId))
             .appendPath(posterCacheKey(itemId, imageSource))
             .build()
 
@@ -78,76 +79,59 @@ internal object WatchNextContract {
         imageSource: PosterImageSource? = null,
     ): File = File(posterDirectory(context, accountIdentity), "${posterCacheKey(itemId, imageSource)}$POSTER_FILE_EXTENSION")
 
-    fun posterFileForCacheKey(
+    fun posterFileForUri(
         context: Context,
-        accountIdentity: AccountIdentity,
-        cacheKey: String,
-    ): File = File(posterDirectory(context, accountIdentity), "${safePathSegment(cacheKey)}$POSTER_FILE_EXTENSION")
+        uri: Uri,
+    ): File? {
+        val segments = uri.pathSegments
+        if (segments.size != 4 || segments.first() != POSTER_PATH) return null
+        val (_, serverKey, userKey, posterKey) = segments
+        // These are published keys. Never sanitize or hash a decoded URI segment again.
+        if (!COMPONENT_KEY.matches(serverKey) || !COMPONENT_KEY.matches(userKey) || !POSTER_KEY.matches(posterKey)) {
+            return null
+        }
+        return activePosterRoot(context).resolve(serverKey).resolve(userKey).resolve("$posterKey$POSTER_FILE_EXTENSION")
+    }
 
     fun posterDirectory(
         context: Context,
         accountIdentity: AccountIdentity,
-    ): File =
-        File(
-            File(
-                File(context.applicationContext.cacheDir, POSTER_CACHE_DIR),
-                safePathSegment(accountIdentity.serverId),
-            ),
-            safePathSegment(accountIdentity.userId),
-        )
+    ): File = serverPosterDirectory(context, accountIdentity.serverId).resolve(componentKey(accountIdentity.userId))
 
     fun serverPosterDirectory(
         context: Context,
         serverId: String,
-    ): File = File(File(context.applicationContext.cacheDir, POSTER_CACHE_DIR), safePathSegment(serverId))
+    ): File = activePosterRoot(context).resolve(componentKey(serverId))
 
     fun posterRootDirectory(context: Context): File = File(context.applicationContext.cacheDir, POSTER_CACHE_DIR)
+
+    // The legacy sanitizer could never produce a server directory containing a dot.
+    private fun activePosterRoot(context: Context): File = posterRootDirectory(context).resolve(".v2")
 
     fun stagingDirectory(
         context: Context,
         accountIdentity: AccountIdentity,
     ): File =
-        File(
-            File(
-                File(context.applicationContext.cacheDir, POSTER_STAGING_DIR),
-                safePathSegment(accountIdentity.serverId),
-            ),
-            "${safePathSegment(accountIdentity.userId)}-${UUID.randomUUID()}",
-        )
+        File(context.applicationContext.cacheDir, "$POSTER_STAGING_DIR/.v2")
+            .resolve(componentKey(accountIdentity.serverId))
+            .resolve("${componentKey(accountIdentity.userId)}-${UUID.randomUUID()}")
 
     private fun posterAuthority(context: Context): String = "${context.packageName}$POSTER_PROVIDER_AUTHORITY_SUFFIX"
 
-    private fun safeFileStem(itemId: String): String =
-        itemId
-            .map { character ->
-                if (character.isLetterOrDigit() || character == '-' || character == '_') {
-                    character
-                } else {
-                    '_'
-                }
-            }.joinToString(separator = "")
-            .ifBlank { "poster" }
+    // Underscores in old URIs could represent any discarded character. Re-key even a literal underscore.
+    private fun componentKey(value: String): String = if (PLAIN_KEY.matches(value)) value else "~${digest(value)}"
 
-    private fun safePathSegment(value: String): String =
-        value
-            .map { character ->
-                if (character.isLetterOrDigit() || character == '-' || character == '_') character else '_'
-            }.joinToString(separator = "")
-            .ifBlank { "value" }
+    private fun digest(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray()).toHexString()
 
     private fun posterCacheKey(
         itemId: String,
         imageSource: PosterImageSource?,
     ): String {
-        if (imageSource == null) return safeFileStem(itemId)
+        val itemKey = componentKey(itemId)
+        if (imageSource == null) return itemKey
         // v2 excludes older entries that may contain fallback bytes under a remote key.
         val sourceKey = "v2:${imageSource.type.apiValue}:${imageSource.tag}"
-        val digest =
-            java.security.MessageDigest
-                .getInstance("SHA-256")
-                .digest("$itemId|$sourceKey".encodeToByteArray())
-                .joinToString(separator = "") { byte -> "%02x".format(byte) }
-        return "${safeFileStem(itemId)}-$digest"
+        return "$itemKey-${digest("$itemId|$sourceKey")}"
     }
 }
 
@@ -160,3 +144,8 @@ internal data class WatchNextPayload(
 private const val PAYLOAD_SEPARATOR = "|"
 private const val PAYLOAD_PREFIX = "jellyscope-watch-next"
 private const val POSTER_STAGING_DIR = "watch-next-staging"
+
+// A simple item ID must be shorter than a source-qualified key (item, hyphen, 64 hex digits).
+private val PLAIN_KEY = Regex("[a-z0-9-]{1,64}")
+private val COMPONENT_KEY = Regex("(?:${PLAIN_KEY.pattern}|~[0-9a-f]{64})")
+private val POSTER_KEY = Regex("${COMPONENT_KEY.pattern}(?:-[0-9a-f]{64})?")

@@ -58,6 +58,7 @@ import com.jellyscope.tv.ui.focus.tvFocusScope
 import com.jellyscope.ui.adaptive.tileScaled
 import com.jellyscope.ui.component.OnResumeEffect
 import com.jellyscope.ui.screen.detail.requestFocusSafely
+import com.jellyscope.ui.screen.downloads.DownloadRecordsStatus
 import com.jellyscope.ui.screen.downloads.DownloadsIntent
 import com.jellyscope.ui.screen.downloads.DownloadsSection
 import com.jellyscope.ui.screen.downloads.DownloadsSectionKind
@@ -215,7 +216,7 @@ private fun TvDownloadsContent(
         remember(semanticKeys, recordFocusKeys) {
             recordFocusKeys.associateWith(semanticKeys::indexOf)
         }
-    val loading = state.isLoading && state.records.isEmpty() && state.usage == null
+    val loading = state.recordsStatus == DownloadRecordsStatus.Loading && state.records.isEmpty() && state.usage == null
     val allocationNeedsAttention = state.settings?.quotaBytes == null || state.usage?.overAllocation == true
     val defaultFocusKeys =
         remember(recordFocusKeys, allocationNeedsAttention, hasPausedDownloads) {
@@ -393,6 +394,15 @@ private fun TvDownloadsContent(
                     onRequestRailFocus = hostedRail::requestRailFocus,
                     onClick = onManageAllocation,
                 )
+                if (state.recordsStatus == DownloadRecordsStatus.Failed) {
+                    TvDownloadRecordsError(
+                        onRetry = {
+                            pendingLoadingEntry = true
+                            viewModel.accept(DownloadsIntent.Refresh)
+                        },
+                        retryModifier = Modifier.onPreviewKeyEvent { event -> event.requestsRail(hostedRail::requestRailFocus) },
+                    )
+                }
             }
         }
         if (hasPausedDownloads) {
@@ -417,7 +427,7 @@ private fun TvDownloadsContent(
                 )
             }
         }
-        if (sections.isEmpty()) {
+        if (sections.isEmpty() && state.recordsStatus == DownloadRecordsStatus.Ready) {
             item(
                 key = "downloads:empty",
                 span = { GridItemSpan(maxLineSpan) },
@@ -623,6 +633,20 @@ private fun TvDownloadUsageRow(
             maxLines = 1,
         )
         TvText(text = value, style = TvBodyStyle, maxLines = 1)
+    }
+}
+
+@Composable
+internal fun TvDownloadRecordsError(
+    onRetry: () -> Unit,
+    retryModifier: Modifier,
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(TvDimens.itemGap),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TvText(text = stringResource(R.string.tv_downloads_error), color = LocalJellyfinPalette.current.error)
+        TvButton(text = stringResource(R.string.tv_retry), onClick = onRetry, modifier = retryModifier)
     }
 }
 

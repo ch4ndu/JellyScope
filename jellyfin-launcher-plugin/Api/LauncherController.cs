@@ -72,6 +72,34 @@ public sealed class LauncherController(IAuthorizationContext authorization, IUse
         var (configuration, invalid) = plugin.ReadLayout();
         return Ok(new LibrariesResponse(libraries, invalid ? "invalid" : "current", LayoutValidation.Response(configuration)));
     }
+
+    [HttpPost("Configuration")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public async Task<ActionResult<LayoutResponse>> SaveConfiguration([FromBody] LayoutUpdateRequest request)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var auth = await authorization.GetAuthorizationInfo(HttpContext).ConfigureAwait(false);
+        if (!auth.IsAuthenticated || auth.IsApiKey || auth.User is null || auth.UserId == Guid.Empty)
+        {
+            return Unauthorized();
+        }
+
+        var plugin = Plugin.Instance;
+        if (plugin is null)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        try
+        {
+            var saved = plugin.SaveIfCurrent(request);
+            return saved is null ? Conflict() : Ok(saved);
+        }
+        catch (ArgumentException)
+        {
+            return BadRequest();
+        }
+    }
 }
 
 public sealed record LibraryResponse(

@@ -670,7 +670,8 @@ internal fun TvLoggedInApp(
                 )
             }?.let { "$it:${focusCoordinator.activeRouteEntryId.value}" }
             .orEmpty()
-    var railInputGeneration by remember { mutableStateOf(0L) }
+    val railInputGenerationState = remember { mutableStateOf(0L) }
+    var railInputGeneration by railInputGenerationState
     var focusedRailTarget by remember { mutableStateOf<TvRailTarget?>(null) }
     var pendingRailEntry by remember { mutableStateOf<Pair<String, Long>?>(null) }
 
@@ -740,7 +741,6 @@ internal fun TvLoggedInApp(
         }
     }
 
-    val hostedRailInputGenerationState = rememberUpdatedState(railInputGeneration)
     val hostedRailEnabledState = rememberUpdatedState(true)
     val hostedRailVisibleState = rememberUpdatedState(railEnabled)
     val hostedRailHasFocusState = rememberUpdatedState(railEnabled && railHasFocus)
@@ -764,7 +764,7 @@ internal fun TvLoggedInApp(
     val hostedRailController =
         remember {
             TvHostedRailController(
-                inputGenerationState = hostedRailInputGenerationState,
+                inputGenerationState = railInputGenerationState,
                 enabledState = hostedRailEnabledState,
                 visibleState = hostedRailVisibleState,
                 railHasFocusState = hostedRailHasFocusState,

@@ -10,6 +10,8 @@ import com.jellyscope.core.domain.model.DownloadSettings
 import com.jellyscope.core.domain.model.DownloadUsage
 
 internal sealed interface DownloadsChange {
+    data object RecordsLoading : DownloadsChange
+
     data object RecordsFailed : DownloadsChange
 
     data class RecordsUpdated(
@@ -59,14 +61,15 @@ internal fun reduceDownloads(
     change: DownloadsChange,
 ): DownloadsUiState =
     when (change) {
-        DownloadsChange.RecordsFailed -> current.copy(isLoading = false, error = DownloadsUiError.LoadFailed)
+        DownloadsChange.RecordsLoading -> current.copy(recordsStatus = DownloadRecordsStatus.Loading)
+        DownloadsChange.RecordsFailed -> current.copy(recordsStatus = DownloadRecordsStatus.Failed)
         is DownloadsChange.RecordsUpdated ->
             with(change) {
                 current.copy(
                     records = records,
                     sections = sections,
                     detailsByDownloadId = detailsByDownloadId,
-                    isLoading = false,
+                    recordsStatus = DownloadRecordsStatus.Ready,
                 )
             }
         DownloadsChange.QuotaStarted -> current.copy(isRefreshingUsage = true, error = null)

@@ -4,10 +4,13 @@ package com.jellyscope.tv.watchnext
 
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
+import android.os.Binder
 import android.os.ParcelFileDescriptor
-import com.jellyscope.core.domain.model.AccountIdentity
+import android.os.Process
 import java.io.FileNotFoundException
 
 class WatchNextPosterProvider : ContentProvider() {
@@ -24,19 +27,20 @@ class WatchNextPosterProvider : ContentProvider() {
         }
 
         val providerContext = context ?: throw FileNotFoundException("Watch Next poster provider unavailable")
-        val pathSegments = uri.pathSegments
-        if (pathSegments.size != 4 || pathSegments.firstOrNull() != POSTER_PATH) {
-            throw FileNotFoundException("Watch Next poster path unavailable")
+        val callerUid = Binder.getCallingUid()
+        if (callerUid != Process.myUid()) {
+            val identity = Binder.clearCallingIdentity()
+            try {
+                if (providerContext.packageManager.defaultHomeUid() != callerUid) {
+                    throw SecurityException("Watch Next poster access denied")
+                }
+            } finally {
+                Binder.restoreCallingIdentity(identity)
+            }
         }
-        val serverId = pathSegments.getOrNull(POSTER_SERVER_ID_SEGMENT_INDEX)
-        val userId = pathSegments.getOrNull(POSTER_USER_ID_SEGMENT_INDEX)
-        val cacheKey =
-            pathSegments.getOrNull(POSTER_ITEM_ID_SEGMENT_INDEX)
-                ?: throw FileNotFoundException("Watch Next poster item missing")
-        val accountIdentity =
-            runCatching { AccountIdentity(serverId = serverId.orEmpty(), userId = userId.orEmpty()) }
-                .getOrElse { throw FileNotFoundException("Watch Next poster account missing") }
-        val file = WatchNextContract.posterFileForCacheKey(providerContext, accountIdentity, cacheKey)
+        val file =
+            WatchNextContract.posterFileForUri(providerContext, uri)
+                ?: throw FileNotFoundException("Watch Next poster path unavailable")
 
         if (!file.exists() || file.length() <= 0L) {
             throw FileNotFoundException("Watch Next poster unavailable")
@@ -72,8 +76,24 @@ class WatchNextPosterProvider : ContentProvider() {
     ): Int = 0
 }
 
+private fun PackageManager.defaultHomeUid(): Int? {
+    val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+    val flags = PackageManager.MATCH_DEFAULT_ONLY
+    val resolved = resolveActivity(home, flags)?.activityInfo ?: return null
+    if (resolved.packageName.isNullOrBlank() || resolved.name.isNullOrBlank()) return null
+    // Without a selection Android can resolve to a chooser outside the HOME candidates.
+    val matchesHome =
+        queryIntentActivities(home, flags).any { candidate ->
+            val activity = candidate.activityInfo
+            activity != null && activity.packageName == resolved.packageName && activity.name == resolved.name
+        }
+    if (!matchesHome) return null
+    return try {
+        getPackageUid(resolved.packageName, 0)
+    } catch (_: PackageManager.NameNotFoundException) {
+        null
+    }
+}
+
 private const val POSTER_MIME_TYPE = "image/jpeg"
 private const val READ_MODE = "r"
-private const val POSTER_SERVER_ID_SEGMENT_INDEX = 1
-private const val POSTER_USER_ID_SEGMENT_INDEX = 2
-private const val POSTER_ITEM_ID_SEGMENT_INDEX = 3

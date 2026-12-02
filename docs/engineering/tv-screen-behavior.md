@@ -359,6 +359,10 @@ Transfer and storage semantics belong to
 - Passive reconciliation preserves engagement timestamps. Only new inserts
   receive their constructed timestamp, so periodic sync does not reorder unchanged
   programs as fresh activity.
+- Hiding a program in Home suppresses it for that Jellyfin account across syncs
+  and account switches. Erasing the account's data also clears its dismissals.
+- Poster files can be opened by JellyScope and the current default Android Home
+  app. Changing the default Home app changes who can open a poster URI.
 
 ## Mandatory mpv playback recovery
 

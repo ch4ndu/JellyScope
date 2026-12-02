@@ -29,10 +29,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -218,23 +216,6 @@ private fun SeerrFeedContent(
     val scroll = rememberLazyGridState(feed.scroll.index, feed.scroll.offset)
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
-    var requestedSize by remember { mutableStateOf<Int?>(null) }
-    var requestedPage by remember { mutableStateOf(0) }
-    var noGrowth by remember { mutableStateOf(false) }
-    LaunchedEffect(feed.loading, feed.page, feed.error, feed.rows.size) {
-        val size = requestedSize
-        if (!feed.loading && size != null && (feed.page != requestedPage || feed.error != null)) {
-            noGrowth = feed.error == null && feed.rows.size <= size
-            requestedSize = null
-        }
-    }
-
-    fun loadMore(deliberate: Boolean = false) {
-        if (feed.loading || requestedSize != null || !feed.hasMore || (!deliberate && (feed.error != null || noGrowth))) return
-        requestedSize = feed.rows.size
-        requestedPage = feed.page
-        onIntent(SeerrIntent.LoadMore)
-    }
     val gridOffset =
         (if (state.section == SeerrSection.Search) 1 else 0) +
             (if (feed.loading || feed.error != null || feed.rows.isEmpty()) 1 else 0)
@@ -243,9 +224,9 @@ private fun SeerrFeedContent(
         hasMore = feed.hasMore,
         isLoading = feed.loading && feed.rows.isEmpty(),
         isLoadingMore = feed.loading,
-        automaticPagingAllowed = feed.error == null && !noGrowth && requestedSize == null,
+        automaticPagingAllowed = feed.canLoadMore(automatic = true),
         lastVisibleIndex = { (scroll.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: 0) - gridOffset },
-        onLoadMore = { loadMore() },
+        onLoadMore = { onIntent(SeerrIntent.LoadMoreAutomatically) },
     )
     LaunchedEffect(scroll) {
         snapshotFlow {
@@ -319,7 +300,7 @@ private fun SeerrFeedContent(
                     feed.error?.let {
                         Text(seerrErrorText(it), color = MaterialTheme.colorScheme.error)
                         TextButton(onClick = {
-                            if (feed.page == 0) onIntent(SeerrIntent.Refresh) else loadMore(deliberate = true)
+                            onIntent(SeerrIntent.RetryFeed)
                         }, enabled = !feed.loading) { Text(stringResource(Res.string.seerr_retry)) }
                     }
                     if (feed.loaded &&
@@ -378,12 +359,12 @@ private fun SeerrFeedContent(
                 )
             }
         }
-        if (feed.hasMore && feed.error == null && (feed.rows.isEmpty() || noGrowth)) {
+        if (feed.showLoadMore) {
             item(key = "more", span = { GridItemSpan(maxLineSpan) }) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Button(
                         enabled = !feed.loading,
-                        onClick = { loadMore(deliberate = true) },
+                        onClick = { onIntent(SeerrIntent.LoadMore) },
                     ) { Text(stringResource(Res.string.seerr_load_more)) }
                 }
             }

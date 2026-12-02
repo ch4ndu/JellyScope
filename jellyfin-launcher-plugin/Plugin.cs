@@ -43,17 +43,44 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
         lock (_layoutLock)
         {
-            var copy = LayoutValidation.Canonicalize(layout);
-            var previous = Configuration;
-            try
+            PersistLayout(LayoutValidation.Canonicalize(layout));
+        }
+    }
+
+    internal LayoutResponse? SaveIfCurrent(LayoutUpdateRequest request)
+    {
+        if (request.BaseStatus is not ("invalid" or "current") ||
+            request.BaseRevision is not { Length: 64 } || !request.BaseRevision.All(Uri.IsHexDigit))
+        {
+            throw new ArgumentException("A snapshot status and a hexadecimal revision are required.");
+        }
+
+        lock (_layoutLock)
+        {
+            var (current, invalid) = Snapshot();
+            if (invalid != (request.BaseStatus == "invalid") ||
+                !string.Equals(current.Revision, request.BaseRevision, StringComparison.OrdinalIgnoreCase))
             {
-                base.UpdateConfiguration(copy);
+                return null;
             }
-            catch
-            {
-                Configuration = previous;
-                throw;
-            }
+
+            var layout = LayoutValidation.Canonicalize(request.ToConfiguration());
+            PersistLayout(layout);
+            return LayoutValidation.Response(layout);
+        }
+    }
+
+    private void PersistLayout(PluginConfiguration layout)
+    {
+        var previous = Configuration;
+        try
+        {
+            base.UpdateConfiguration(layout);
+        }
+        catch
+        {
+            Configuration = previous;
+            throw;
         }
     }
 
@@ -63,14 +90,19 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     {
         lock (_layoutLock)
         {
-            try
-            {
-                return (LayoutValidation.Canonicalize(Configuration), false);
-            }
-            catch (ArgumentException)
-            {
-                return (LayoutValidation.Defaults(), true);
-            }
+            return Snapshot();
+        }
+    }
+
+    private (PluginConfiguration Configuration, bool Invalid) Snapshot()
+    {
+        try
+        {
+            return (LayoutValidation.Canonicalize(Configuration), false);
+        }
+        catch (ArgumentException)
+        {
+            return (LayoutValidation.Defaults(), true);
         }
     }
 }
