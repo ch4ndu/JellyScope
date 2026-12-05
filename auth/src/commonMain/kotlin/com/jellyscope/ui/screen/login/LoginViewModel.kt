@@ -8,12 +8,12 @@ import com.jellyscope.core.coroutines.platformIoDispatcher
 import com.jellyscope.core.domain.action.AuthError
 import com.jellyscope.core.domain.action.LoginAction
 import com.jellyscope.core.domain.model.ServerInfo
+import com.jellyscope.core.domain.model.SessionState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,14 +35,10 @@ class LoginViewModel(
         )
     val state: StateFlow<LoginUiState> = _state.asStateFlow()
 
-    private val events = Channel<LoginEvent>(Channel.BUFFERED)
-    val eventFlow = events.receiveAsFlow()
-
     fun accept(intent: LoginIntent) {
         when (intent) {
             is LoginIntent.UpdateUsername -> reduce(LoginChange.UsernameChanged(intent.username))
             is LoginIntent.UpdatePassword -> reduce(LoginChange.PasswordChanged(intent.password))
-            LoginIntent.Submit -> submit()
         }
     }
 
@@ -50,32 +46,60 @@ class LoginViewModel(
         _state.update { current -> reduceLogin(current, change) }
     }
 
-    private fun submit() {
-        if (_state.value.isSubmitting) {
+    fun startQuickConnect(
+        quickConnect: QuickConnectViewModel,
+        sessionState: StateFlow<SessionState>,
+    ) {
+        if (!_state.value.isSubmitting && sessionState.value is SessionState.LoggedOut) {
+            quickConnect.accept(QuickConnectIntent.Start)
+        }
+    }
+
+    fun submit(
+        quickConnect: QuickConnectViewModel,
+        sessionState: StateFlow<SessionState>,
+    ) {
+        val current = _state.value
+        if (current.isSubmitting ||
+            sessionState.value !is SessionState.LoggedOut ||
+            quickConnect.state.value == QuickConnectUiState.Success
+        ) {
             return
         }
 
+        reduce(LoginChange.SubmitStarted)
+        val polling = quickConnect.cancelPolling()
         viewModelScope.launch {
-            val current = _state.value
-            reduce(LoginChange.SubmitStarted)
             val result =
-                withContext(workDispatcher) {
-                    loginAction(
-                        current.serverInfo.serverUrl,
-                        current.username,
-                        current.password,
-                    )
+                try {
+                    // The poll may have entered the repository's commit before cancellation.
+                    polling?.join()
+                    if (sessionState.value !is SessionState.LoggedOut) return@launch
+
+                    withContext(workDispatcher) {
+                        loginAction(
+                            current.serverInfo.serverUrl,
+                            current.username,
+                            current.password,
+                        )
+                    }
+                } catch (cancellation: CancellationException) {
+                    reduce(LoginChange.SubmitCancelled)
+                    throw cancellation
                 }
             result.fold(
-                onSuccess = {
-                    reduce(LoginChange.SubmitSucceeded)
-                    events.send(LoginEvent.Success)
-                },
+                onSuccess = { reduce(LoginChange.SubmitSucceeded) },
                 onFailure = { throwable ->
                     reduce(LoginChange.SubmitFailed(throwable.toLoginError()))
+                    startQuickConnect(quickConnect, sessionState)
                 },
             )
         }
+    }
+
+    override fun onCleared() {
+        _state.update { it.copy(password = "") }
+        super.onCleared()
     }
 }
 

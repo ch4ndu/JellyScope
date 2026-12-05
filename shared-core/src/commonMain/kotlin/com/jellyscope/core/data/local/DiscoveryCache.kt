@@ -19,8 +19,9 @@ class DiscoveryCache(
         accountIdentity: AccountIdentity,
         boundaryEpoch: Long,
         key: String,
+        forceRefresh: Boolean = false,
         load: suspend () -> Result<T>,
-    ): Result<T> = cache.getOrLoad(accountIdentity, boundaryEpoch, key, load)
+    ): Result<T> = cache.getOrLoad(accountIdentity, boundaryEpoch, key, forceRefresh, load)
 
     override suspend fun clearServerScoped() = cache.clearServerScoped()
 

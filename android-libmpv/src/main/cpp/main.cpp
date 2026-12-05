@@ -28,7 +28,7 @@ extern "C" {
     jni_func(jint, nativeRequestLogMessages, jlong instance, jstring jlevel);
     jni_func(void, nativeDestroy, jlong instance);
     jni_func(jint, nativeStopPlayback, jlong instance);
-    jni_func(void, nativeCommand, jlong instance, jobjectArray jarray);
+    jni_func(jint, nativeCommand, jlong instance, jobjectArray jarray);
 };
 
 static jobject g_app_ctx = nullptr;
@@ -144,34 +144,35 @@ jni_func(jint, nativeStopPlayback, jlong instance) {
     return mpv_command(mpv_instance->mpv, args);
 }
 
-jni_func(void, nativeCommand, jlong instance, jobjectArray jarray) {
+jni_func(jint, nativeCommand, jlong instance, jobjectArray jarray) {
     auto mpv_instance = reinterpret_cast<MPVInstance*>(instance);
-    if (!mpv_instance->mpv) {
-        ALOGE("Cannot run command: mpv is not initialized");
-        return;
-    }
+    if (!mpv_instance || !mpv_instance->mpv) return MPV_ERROR_UNINITIALIZED;
+    if (!jarray) return MPV_ERROR_GENERIC;
 
     const char *arguments[128] = { nullptr };
     jstring stringRefs[128] = { nullptr };
 
-    int len = env->GetArrayLength(jarray);
+    const jsize len = env->GetArrayLength(jarray);
+    if (len == 0 || len >= ARRAYLEN(arguments)) return MPV_ERROR_GENERIC;
+    if (env->EnsureLocalCapacity(len) < 0) return MPV_ERROR_NOMEM;
 
-    if (len >= ARRAYLEN(arguments)) {
-        ALOGE("Cannot run command: too many arguments");
-        return;
-    }
-
-    for (int i = 0; i < len; ++i) {
+    jint result = MPV_ERROR_GENERIC;
+    jsize i = 0;
+    for (; i < len; ++i) {
         stringRefs[i] = (jstring)env->GetObjectArrayElement(jarray, i);
+        if (!stringRefs[i]) break;
         arguments[i] = env->GetStringUTFChars(stringRefs[i], nullptr);
-    }
-
-    mpv_command(mpv_instance->mpv, arguments);
-
-    for (int i = 0; i < len; ++i) {
-        if (stringRefs[i]) {
-            env->ReleaseStringUTFChars(stringRefs[i], arguments[i]);
-            env->DeleteLocalRef(stringRefs[i]);
+        if (!arguments[i]) {
+            result = MPV_ERROR_NOMEM;
+            break;
         }
     }
+
+    if (i == len) result = mpv_command(mpv_instance->mpv, arguments);
+
+    for (jsize index = 0; index < len && stringRefs[index]; ++index) {
+        if (arguments[index]) env->ReleaseStringUTFChars(stringRefs[index], arguments[index]);
+        env->DeleteLocalRef(stringRefs[index]);
+    }
+    return result;
 }

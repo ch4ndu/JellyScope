@@ -8,13 +8,28 @@ import UIKit
 @MainActor
 final class AvPlayerMetadata {
     private var artworkTask: Task<Void, Never>?
-    private var appliedEpoch: Int64 = -1
+    private var appliedEpoch: Int64?
+    private weak var appliedItem: AVPlayerItem?
 
-    func apply(state: TvPlaybackUiState, to item: AVPlayerItem) {
+    func apply(state: TvPlaybackUiState, to player: AVPlayer?) {
+        guard let player, let item = player.currentItem else {
+            invalidate()
+            return
+        }
+        guard appliedEpoch != state.planEpoch || appliedItem !== item else { return }
+        invalidate()
         appliedEpoch = state.planEpoch
+        appliedItem = item
         item.navigationMarkerGroups = chapterMarkers(for: state)
         item.externalMetadata = titleMetadata(for: state)
-        loadArtwork(for: state, into: item)
+        loadArtwork(for: state, player: player, item: item)
+    }
+
+    func invalidate() {
+        artworkTask?.cancel()
+        artworkTask = nil
+        appliedEpoch = nil
+        appliedItem = nil
     }
 
     private func chapterMarkers(for state: TvPlaybackUiState) -> [AVNavigationMarkersGroup] {
@@ -54,14 +69,13 @@ final class AvPlayerMetadata {
         return item
     }
 
-    private func loadArtwork(for state: TvPlaybackUiState, into item: AVPlayerItem) {
-        artworkTask?.cancel()
+    private func loadArtwork(for state: TvPlaybackUiState, player: AVPlayer, item: AVPlayerItem) {
         guard let artworkUrl = state.artworkUrl else { return }
         let epoch = state.planEpoch
-        artworkTask = Task { [weak self, weak item] in
-            guard let image = await ImageFetcher.shared.image(for: artworkUrl),
-                  let data = image.jpegData(compressionQuality: 0.85),
-                  let self, let item, !Task.isCancelled, self.appliedEpoch == epoch else { return }
+        artworkTask = Task { [weak self, weak player, weak item] in
+            guard let data = await Self.artworkData(for: artworkUrl), !Task.isCancelled,
+                  let self, let player, let item, self.appliedEpoch == epoch,
+                  self.appliedItem === item, player.currentItem === item else { return }
             let artwork = AVMutableMetadataItem()
             artwork.identifier = .commonIdentifierArtwork
             artwork.value = data as NSData
@@ -69,5 +83,11 @@ final class AvPlayerMetadata {
             artwork.extendedLanguageTag = "und"
             item.externalMetadata = item.externalMetadata + [artwork]
         }
+    }
+
+    private nonisolated static func artworkData(for url: String) async -> Data? {
+        guard !Task.isCancelled, let image = await ImageFetcher.shared.image(for: url),
+              !Task.isCancelled else { return nil }
+        return image.jpegData(compressionQuality: 0.85)
     }
 }

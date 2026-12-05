@@ -75,7 +75,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -191,6 +190,7 @@ class DefaultMediaRepository(
             val snapshot = currentSessionSnapshot()
             val session = snapshot.session
             var emittedDuringLoad = false
+            var hadShelfFailure = false
             val result =
                 detailRelatedCache.getOrLoad(
                     accountIdentity = session.accountIdentity(),
@@ -198,16 +198,18 @@ class DefaultMediaRepository(
                     key = "related:${detail.item.id}",
                 ) {
                     runCatchingCancellable {
-                        val groups = mutableListOf<RelatedGroup>()
-                        uncachedRelatedGroups(detail, session).collect { group ->
-                            groups += group
+                        loadRelatedGroups(detail, session) { group ->
                             emittedDuringLoad = true
                             emit(group)
-                        }
-                        groups.toList()
-                    }.onFailure { throwable -> logRelatedGroupsFailure(throwable) }
+                        }.also { shelfResult -> hadShelfFailure = shelfResult.isFailure }
+                    }.getOrElse { throwable ->
+                        logRelatedGroupsFailure(throwable)
+                        Result.failure(throwable)
+                    }
                 }
 
+            // The successful shelves were already emitted, even when the load was incomplete.
+            if (hadShelfFailure) return@flow
             val groups = result.getOrThrow()
             if (!emittedDuringLoad) {
                 groups.forEach { group -> emit(group) }
@@ -217,11 +219,12 @@ class DefaultMediaRepository(
             // maps) off Main. All emits run in the relocated upstream coroutine.
         }.flowOn(dispatcher)
 
-    private fun uncachedRelatedGroups(
+    private suspend fun loadRelatedGroups(
         detail: MediaItemDetail,
         session: Session,
-    ): Flow<RelatedGroup> =
-        flow {
+        emitGroup: suspend (RelatedGroup) -> Unit,
+    ): Result<List<RelatedGroup>> =
+        coroutineScope {
             val item = detail.item
             val context = session.toRequestContext()
             val itemTypes = listOf(relatedItemType(item.kind))
@@ -282,17 +285,28 @@ class DefaultMediaRepository(
                     }
                 }
 
-            coroutineScope {
-                // Launch every source in parallel, then await + emit in priority
-                // order. A completed lower-priority job still waits for earlier jobs.
-                val deferreds = jobs.map { job -> job to async { relatedFetch(job.fetch) } }
-                for ((job, deferred) in deferreds) {
-                    val fresh = deferred.await().filter { candidate -> seen.add(candidate.id) }.take(RELATED_ITEM_LIMIT)
-                    if (fresh.isNotEmpty()) {
-                        emit(RelatedGroup(kind = job.kind, label = job.label, items = fresh))
-                    }
+            // Await parallel fetches in shelf priority order.
+            val deferreds =
+                jobs.map { job ->
+                    job to
+                        async {
+                            val fetched = runCatchingCancellable { job.fetch() }
+                            relatedFetch { fetched.getOrThrow() } to fetched.exceptionOrNull()
+                        }
+                }
+            val groups = mutableListOf<RelatedGroup>()
+            var shelfFailure: Throwable? = null
+            for ((job, deferred) in deferreds) {
+                val (items, failure) = deferred.await()
+                shelfFailure = shelfFailure ?: failure
+                val fresh = items.filter { candidate -> seen.add(candidate.id) }.take(RELATED_ITEM_LIMIT)
+                if (fresh.isNotEmpty()) {
+                    val group = RelatedGroup(kind = job.kind, label = job.label, items = fresh)
+                    groups += group
+                    emitGroup(group)
                 }
             }
+            shelfFailure?.let { Result.failure(it) } ?: Result.success(groups.toList())
         }
 
     override suspend fun getSeasons(seriesId: String): Result<List<MediaItem>> =
@@ -318,7 +332,7 @@ class DefaultMediaRepository(
             jellyfinApi.getLatestItems(context).mapNotNull { it.toDomainMediaItem() }
         }
 
-    override suspend fun getUpcomingEpisodes(): Result<List<MediaItem>> =
+    override suspend fun getUpcomingEpisodes(forceRefresh: Boolean): Result<List<MediaItem>> =
         runCatchingCancellable {
             val snapshot = currentSessionSnapshot()
             val session = snapshot.session
@@ -327,6 +341,7 @@ class DefaultMediaRepository(
                     accountIdentity = session.accountIdentity(),
                     boundaryEpoch = snapshot.boundaryEpoch,
                     key = "upcoming",
+                    forceRefresh = forceRefresh,
                 ) {
                     withSession(session, RepositoryOperation.GetUpcomingEpisodes) { context ->
                         jellyfinApi
@@ -402,7 +417,10 @@ class DefaultMediaRepository(
         )
     }
 
-    override suspend fun getGenres(parentId: String?): Result<List<LibraryFacet>> =
+    override suspend fun getGenres(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ): Result<List<LibraryFacet>> =
         runCatchingCancellable {
             val snapshot = currentSessionSnapshot()
             val session = snapshot.session
@@ -411,6 +429,7 @@ class DefaultMediaRepository(
                     accountIdentity = session.accountIdentity(),
                     boundaryEpoch = snapshot.boundaryEpoch,
                     key = "genres:${parentId.orEmpty()}",
+                    forceRefresh = forceRefresh,
                 ) {
                     withSession(session, RepositoryOperation.GetGenres) { context ->
                         jellyfinApi
@@ -421,7 +440,10 @@ class DefaultMediaRepository(
                 }.getOrThrow()
         }
 
-    override suspend fun getStudios(parentId: String?): Result<List<LibraryFacet>> =
+    override suspend fun getStudios(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ): Result<List<LibraryFacet>> =
         runCatchingCancellable {
             val snapshot = currentSessionSnapshot()
             val session = snapshot.session
@@ -430,6 +452,7 @@ class DefaultMediaRepository(
                     accountIdentity = session.accountIdentity(),
                     boundaryEpoch = snapshot.boundaryEpoch,
                     key = "studios:${parentId.orEmpty()}",
+                    forceRefresh = forceRefresh,
                 ) {
                     withSession(session, RepositoryOperation.GetStudios) { context ->
                         jellyfinApi
@@ -556,7 +579,10 @@ class DefaultMediaRepository(
             }
         }
 
-    override suspend fun getCollections(parentId: String?): Result<List<MediaItem>> =
+    override suspend fun getCollections(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ): Result<List<MediaItem>> =
         runCatchingCancellable {
             val snapshot = currentSessionSnapshot()
             val session = snapshot.session
@@ -565,6 +591,7 @@ class DefaultMediaRepository(
                     accountIdentity = session.accountIdentity(),
                     boundaryEpoch = snapshot.boundaryEpoch,
                     key = "collections:${parentId.orEmpty()}",
+                    forceRefresh = forceRefresh,
                 ) {
                     getItems(
                         collectionsQuery.copy(parentId = parentId?.takeIf { id -> id.isNotBlank() }),
@@ -677,7 +704,7 @@ class DefaultMediaRepository(
             }
         }
 
-    override suspend fun getSuggestions(): Result<MediaSuggestions> =
+    override suspend fun getSuggestions(forceRefresh: Boolean): Result<MediaSuggestions> =
         runCatchingCancellable {
             val snapshot = currentSessionSnapshot()
             val session = snapshot.session
@@ -686,6 +713,7 @@ class DefaultMediaRepository(
                     accountIdentity = session.accountIdentity(),
                     boundaryEpoch = snapshot.boundaryEpoch,
                     key = "suggestions",
+                    forceRefresh = forceRefresh,
                 ) {
                     withSession(session, RepositoryOperation.GetSuggestions) { context ->
                         val seedItem =

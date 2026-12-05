@@ -52,6 +52,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jellyscope.core.domain.model.ServerInfo
+import com.jellyscope.core.domain.model.SessionState
 import com.jellyscope.ui.adaptive.LocalWindowWidthTier
 import com.jellyscope.ui.adaptive.WindowWidthTier
 import com.jellyscope.ui.component.launch.AmbientGhostButton
@@ -82,11 +83,10 @@ import com.jellyscope.ui.generated.resources.login_show_password
 import com.jellyscope.ui.generated.resources.login_sign_in
 import com.jellyscope.ui.generated.resources.login_submit_cd
 import com.jellyscope.ui.generated.resources.login_username_label
-import com.jellyscope.ui.screen.login.LoginIntent
-import com.jellyscope.ui.screen.login.QuickConnectIntent
 import com.jellyscope.ui.theme.AmbientLaunchDimens
 import com.jellyscope.ui.theme.AmbientLaunchTokens
 import com.jellyscope.ui.theme.Dimensions
+import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
@@ -95,7 +95,7 @@ import org.koin.core.parameter.parametersOf
 @Composable
 fun LoginScreen(
     serverInfo: ServerInfo,
-    onLoggedIn: () -> Unit,
+    sessionState: StateFlow<SessionState>,
     onBackToServer: () -> Unit,
     modifier: Modifier = Modifier,
     prefillUsername: String = "",
@@ -117,20 +117,8 @@ fun LoginScreen(
     // navigation-backed. Disabled mid-submit so a login in flight isn't abandoned.
     BackHandler(enabled = !state.isSubmitting) { onBackToServer() }
 
-    // Quick Connect is always enabled: request a code as soon as the screen opens.
-    LaunchedEffect(Unit) { quickConnectViewModel.accept(QuickConnectIntent.Start) }
-
-    LaunchedEffect(viewModel) {
-        viewModel.eventFlow.collect { event ->
-            when (event) {
-                LoginEvent.Success -> onLoggedIn()
-            }
-        }
-    }
-    LaunchedEffect(quickConnectState) {
-        if (quickConnectState == QuickConnectUiState.Success) {
-            onLoggedIn()
-        }
+    LaunchedEffect(viewModel, quickConnectViewModel, sessionState) {
+        viewModel.startQuickConnect(quickConnectViewModel, sessionState)
     }
 
     LoginContent(
@@ -138,8 +126,8 @@ fun LoginScreen(
         quickConnectState = quickConnectState,
         onUsernameChange = { value -> viewModel.accept(LoginIntent.UpdateUsername(value)) },
         onPasswordChange = { value -> viewModel.accept(LoginIntent.UpdatePassword(value)) },
-        onSubmit = { viewModel.accept(LoginIntent.Submit) },
-        onQuickConnectStart = { quickConnectViewModel.accept(QuickConnectIntent.Start) },
+        onSubmit = { viewModel.submit(quickConnectViewModel, sessionState) },
+        onQuickConnectStart = { viewModel.startQuickConnect(quickConnectViewModel, sessionState) },
         onBackToServer = onBackToServer,
         modifier = modifier,
     )

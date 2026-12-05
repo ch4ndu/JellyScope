@@ -138,8 +138,11 @@ class DiscoverViewModelTest {
                         upcoming = Result.success(listOf(mediaItem("upcoming-1", "Upcoming"))),
                     )
                 val viewModel = repository.discoverViewModel(dispatcher)
+                viewModel.accept(DiscoverIntent.RefreshSilently)
+                viewModel.accept(DiscoverIntent.RefreshSilently)
                 advanceUntilIdle()
                 val initial = viewModel.state.value
+                repository.assertRefreshRequests(listOf(false, true))
 
                 repository.genresResult = Result.failure(IllegalStateException("genres unavailable"))
                 repository.studiosResult = Result.failure(IllegalStateException("studios unavailable"))
@@ -150,16 +153,15 @@ class DiscoverViewModelTest {
                 viewModel.accept(DiscoverIntent.RefreshSilently)
                 viewModel.accept(DiscoverIntent.RefreshSilently)
                 runCurrent()
+                viewModel.accept(DiscoverIntent.RefreshSilently)
 
                 assertEquals(initial, viewModel.state.value)
-                assertEquals(2, repository.genreRequestCount)
-                assertEquals(2, repository.studioRequestCount)
+                repository.assertRefreshRequests(listOf(false, true, true))
 
                 advanceUntilIdle()
 
                 assertEquals(initial, viewModel.state.value)
-                assertEquals(3, repository.genreRequestCount)
-                assertEquals(3, repository.studioRequestCount)
+                repository.assertRefreshRequests(listOf(false, true, true, true))
             } finally {
                 Dispatchers.resetMain()
             }
@@ -193,26 +195,55 @@ internal class DiscoverRepository(
     var collectionsResult = collections
     var suggestionsResult = suggestions
     var upcomingResult = upcoming
-    var genreRequestCount = 0
-    var studioRequestCount = 0
+    private val genreRefreshRequests = mutableListOf<Boolean>()
+    private val studioRefreshRequests = mutableListOf<Boolean>()
+    private val collectionRefreshRequests = mutableListOf<Boolean>()
+    private val suggestionsRefreshRequests = mutableListOf<Boolean>()
+    private val upcomingRefreshRequests = mutableListOf<Boolean>()
 
-    override suspend fun getGenres(parentId: String?): Result<List<LibraryFacet>> {
+    fun assertRefreshRequests(expected: List<Boolean>) {
+        assertEquals(expected, genreRefreshRequests, "genres")
+        assertEquals(expected, studioRefreshRequests, "studios")
+        assertEquals(expected, collectionRefreshRequests, "collections")
+        assertEquals(expected, suggestionsRefreshRequests, "suggestions")
+        assertEquals(expected, upcomingRefreshRequests, "upcoming")
+    }
+
+    override suspend fun getGenres(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ): Result<List<LibraryFacet>> {
         genreParentIds += parentId
-        genreRequestCount += 1
+        genreRefreshRequests += forceRefresh
         return genresResult
     }
 
-    override suspend fun getStudios(parentId: String?): Result<List<LibraryFacet>> {
+    override suspend fun getStudios(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ): Result<List<LibraryFacet>> {
         studioParentIds += parentId
-        studioRequestCount += 1
+        studioRefreshRequests += forceRefresh
         return studiosResult
     }
 
-    override suspend fun getCollections(parentId: String?): Result<List<MediaItem>> = collectionsResult
+    override suspend fun getCollections(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ): Result<List<MediaItem>> {
+        collectionRefreshRequests += forceRefresh
+        return collectionsResult
+    }
 
-    override suspend fun getSuggestions(): Result<MediaSuggestions> = suggestionsResult
+    override suspend fun getSuggestions(forceRefresh: Boolean): Result<MediaSuggestions> {
+        suggestionsRefreshRequests += forceRefresh
+        return suggestionsResult
+    }
 
-    override suspend fun getUpcomingEpisodes(): Result<List<MediaItem>> = upcomingResult
+    override suspend fun getUpcomingEpisodes(forceRefresh: Boolean): Result<List<MediaItem>> {
+        upcomingRefreshRequests += forceRefresh
+        return upcomingResult
+    }
 
     override suspend fun getLibraries(): Result<List<Library>> = Result.success(emptyList())
 

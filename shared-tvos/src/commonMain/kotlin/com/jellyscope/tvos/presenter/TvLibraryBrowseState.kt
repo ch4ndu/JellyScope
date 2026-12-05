@@ -34,4 +34,7 @@ data class TvLibraryBrowseState(
     val endReached: Boolean = false,
     val error: TvErrorKind? = null,
     val queryRevision: Long = 0L,
-)
+) {
+    val canLoadMore: Boolean
+        get() = items.isNotEmpty() && !isLoading && !isLoadingMore && !endReached && error == null
+}

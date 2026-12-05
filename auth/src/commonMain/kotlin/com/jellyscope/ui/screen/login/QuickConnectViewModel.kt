@@ -32,7 +32,7 @@ class QuickConnectViewModel(
     fun accept(intent: QuickConnectIntent) {
         when (intent) {
             QuickConnectIntent.Start -> start()
-            QuickConnectIntent.Cancel -> cancel()
+            QuickConnectIntent.Cancel -> cancelPolling()
         }
     }
 
@@ -41,10 +41,11 @@ class QuickConnectViewModel(
     }
 
     private fun start() {
-        if (job?.isActive == true) {
+        if (job?.isActive == true || _state.value == QuickConnectUiState.Success) {
             return
         }
 
+        reduce(QuickConnectChange.Cancelled)
         job =
             viewModelScope.launch {
                 quickConnectLoginAction(serverInfo).flowOn(workDispatcher).collect { result ->
@@ -60,10 +61,17 @@ class QuickConnectViewModel(
             }
     }
 
-    private fun cancel() {
-        job?.cancel()
+    internal fun cancelPolling(): Job? {
+        val previous = job
+        previous?.cancel()
         job = null
         reduce(QuickConnectChange.Cancelled)
+        return previous
+    }
+
+    override fun onCleared() {
+        cancelPolling()
+        super.onCleared()
     }
 }
 

@@ -15,9 +15,40 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DebouncedKeyedStoreWriterTest {
+    @Test
+    fun cancellingOwnerDuringDebounceCancelsTheSaveAndClearsVisibility() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val scope = CoroutineScope(SupervisorJob() + dispatcher)
+            try {
+                var wrote = false
+                val writer =
+                    DebouncedKeyedStoreWriter<String, Int>(scope, dispatcher, debounceMs = 150L) { _, _ ->
+                        wrote = true
+                    }
+
+                val save = writer.save("k", 1)
+                testScheduler.runCurrent()
+                assertEquals(1, writer.outstanding("k"))
+                assertFalse(save.isCompleted)
+
+                scope.cancel()
+                testScheduler.runCurrent()
+
+                assertTrue(save.isCancelled)
+                assertNull(writer.outstanding("k"))
+                advanceUntilIdle()
+                assertFalse(wrote)
+            } finally {
+                scope.cancel()
+            }
+        }
+
     @Test
     fun coalescesSameKeyToOneWriteKeepingTheLastValue() =
         runTest {

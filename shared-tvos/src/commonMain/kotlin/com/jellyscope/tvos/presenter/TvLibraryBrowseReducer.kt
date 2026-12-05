@@ -12,23 +12,23 @@ internal sealed interface TvLibraryBrowseChange {
         val sortOrder: LibrarySortOrder,
     ) : TvLibraryBrowseChange
 
-    data object AppendStarted : TvLibraryBrowseChange
+    data object PageStarted : TvLibraryBrowseChange
 
     data class Refreshed(
         val generation: Long,
         val refreshPageGeneration: Long,
         val page: TvLibraryPageProjection,
         val windowSize: Int,
+        val continuePaging: Boolean,
     ) : TvLibraryBrowseChange
-
-    data object Started : TvLibraryBrowseChange
 
     data class Loaded(
         val generation: Long,
         val requestGeneration: Long,
         val page: TvLibraryPageProjection,
         val continuePaging: Boolean,
-        val startIndex: Int,
+        val consumedOffset: Int,
+        val error: TvErrorKind?,
     ) : TvLibraryBrowseChange
 
     data class Failed(
@@ -78,10 +78,12 @@ internal fun reduceTvLibraryBrowse(
                     sortOrder = sortOrder,
                 )
             }
-        TvLibraryBrowseChange.AppendStarted ->
-            run {
-                current.copy(isLoadingMore = true, error = null)
-            }
+        TvLibraryBrowseChange.PageStarted ->
+            current.copy(
+                isLoading = current.items.isEmpty(),
+                isLoadingMore = current.items.isNotEmpty(),
+                error = null,
+            )
         is TvLibraryBrowseChange.Refreshed ->
             with(change) {
                 if (
@@ -91,6 +93,7 @@ internal fun reduceTvLibraryBrowse(
                     current
                 } else {
                     current.copy(
+                        isLoading = continuePaging,
                         items = page.items,
                         totalCount = page.totalCount,
                         consumedOffset = page.rawCount,
@@ -99,31 +102,19 @@ internal fun reduceTvLibraryBrowse(
                     )
                 }
             }
-        TvLibraryBrowseChange.Started ->
-            run {
-                current.copy(
-                    isLoading = true,
-                    isLoadingMore = false,
-                    items = emptyList(),
-                    totalCount = null,
-                    consumedOffset = 0,
-                    endReached = false,
-                    error = null,
-                )
-            }
         is TvLibraryBrowseChange.Loaded ->
             with(change) {
                 if (generation != queryGeneration || requestGeneration != pageRequestGeneration) {
                     current
                 } else {
                     current.copy(
-                        isLoading = false,
-                        isLoadingMore = continuePaging,
+                        isLoading = continuePaging && page.items.isEmpty(),
+                        isLoadingMore = continuePaging && page.items.isNotEmpty(),
                         items = page.items,
                         totalCount = page.totalCount,
-                        consumedOffset = startIndex + page.rawCount,
+                        consumedOffset = consumedOffset,
                         endReached = page.rawCount < DEFAULT_LIBRARY_PAGE_SIZE,
-                        error = null,
+                        error = error,
                     )
                 }
             }

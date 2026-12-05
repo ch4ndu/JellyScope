@@ -1017,7 +1017,12 @@ internal class AndroidMpvPlayerController(
 
     private fun commitSeek(target: Long) {
         if (releasedFlag.get()) return
-        enqueueNative { native -> native.command(arrayOf("seek", (target / 1_000.0).toString(), "absolute+exact")) }
+        enqueueNative { native ->
+            // The seek watchdog also clears pending state when mpv rejects the command.
+            runCatchingCancellable {
+                native.command(arrayOf("seek", (target / 1_000.0).toString(), "absolute+exact"))
+            }
+        }
     }
 
     override fun stop() {
@@ -2781,7 +2786,7 @@ internal class AndroidMpvPlayerController(
                 clearPendingSeekState()
                 enqueueNative { currentNative ->
                     if (nativeEventGeneration.get() == failureGeneration) {
-                        currentNative.command(arrayOf("stop"))
+                        runCatchingCancellable { currentNative.command(arrayOf("stop")) }
                     }
                 }
                 applyLifecycle(NativeFailure(failureGeneration, PlaybackError.UnsupportedMedia))

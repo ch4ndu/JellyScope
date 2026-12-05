@@ -77,8 +77,9 @@ The project wrapper additionally carries `stopped-surface-detach` (native
 status-preserving Surface retirement, attach-failure cleanup,
 output-destruction confirmation and a single-registration INT64 event-drain
 marker), `process-app-ctx-ref` (process-lifetime FFmpeg Android
-application-context global reference), and `confirmed-stop-status`
-(`stopPlayback()` returning `mpv_command("stop")`'s native status). Their
+application-context global reference), `confirmed-stop-status`
+(`stopPlayback()` returning `mpv_command("stop")`'s native status), and `command-status`
+(native command rejection reaches Kotlin). Their
 corresponding source is the project's `android-libmpv/src/main` tree at the
 candidate revision. They do not change the native bundle libraries; upstream
 mpv/FFmpeg source revisions are unchanged.

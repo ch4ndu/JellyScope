@@ -203,6 +203,9 @@ its cache key. Remote keys are versioned to exclude older cached fallback bytes.
   repopulate a cache after a transition. Full logout clears runtime stores;
   account transitions clear the retired account and server-wide state only when
   the final account for that server is removed.
+- Returning to Discover refreshes all five sections through the account lease.
+  A failed refresh keeps the last successful result. The related-title cache
+  retains the 64 most recently used successful entries across accounts.
 - Native tvOS artwork snapshots a cache generation with its request context.
   Account-scope replacement and logout advance that generation while purging
   the cache. Completion validates the generation and cancellation under the

@@ -19,7 +19,6 @@ import com.jellyscope.ui.component.MediaCardUi
 import com.jellyscope.ui.component.toMediaCardUi
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,11 +40,41 @@ class DiscoverViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(DiscoverUiState())
     val state: StateFlow<DiscoverUiState> = _state.asStateFlow()
-    private var genresJob: Job? = null
-    private var studiosJob: Job? = null
-    private var collectionsJob: Job? = null
-    private var suggestionsJob: Job? = null
-    private var upcomingJob: Job? = null
+    private val genres =
+        SectionLoad(
+            loading = DiscoverChange.Genres(DiscoverListState.Loading),
+            error = DiscoverChange.Genres(DiscoverListState.Error()),
+            fetch = { forceRefresh -> getGenresUseCase(parentId, forceRefresh) },
+            onSuccess = { facets -> DiscoverChange.Genres(facets.toFacetState()) },
+        )
+    private val studios =
+        SectionLoad(
+            loading = DiscoverChange.Studios(DiscoverListState.Loading),
+            error = DiscoverChange.Studios(DiscoverListState.Error()),
+            fetch = { forceRefresh -> getStudiosUseCase(parentId, forceRefresh) },
+            onSuccess = { facets -> DiscoverChange.Studios(facets.toFacetState()) },
+        )
+    private val collections =
+        SectionLoad(
+            loading = DiscoverChange.Collections(DiscoverListState.Loading),
+            error = DiscoverChange.Collections(DiscoverListState.Error()),
+            fetch = { forceRefresh -> getCollectionsUseCase(parentId, forceRefresh) },
+            onSuccess = { items -> DiscoverChange.Collections(items.toMediaCardState()) },
+        )
+    private val suggestions =
+        SectionLoad(
+            loading = DiscoverChange.Suggestions(DiscoverSuggestionsState.Loading),
+            error = DiscoverChange.Suggestions(DiscoverSuggestionsState.Error()),
+            fetch = { forceRefresh -> getSuggestionsUseCase(forceRefresh) },
+            onSuccess = { suggestions -> DiscoverChange.Suggestions(suggestions.toUiState()) },
+        )
+    private val upcoming =
+        SectionLoad(
+            loading = DiscoverChange.Upcoming(DiscoverListState.Loading),
+            error = DiscoverChange.Upcoming(DiscoverListState.Error()),
+            fetch = { forceRefresh -> getUpcomingEpisodesUseCase(forceRefresh) },
+            onSuccess = { items -> DiscoverChange.Upcoming(items.toMediaCardState()) },
+        )
 
     private fun reduce(change: DiscoverChange) {
         _state.update { current -> reduceDiscover(current, change) }
@@ -53,187 +82,67 @@ class DiscoverViewModel(
 
     fun accept(intent: DiscoverIntent) {
         when (intent) {
-            DiscoverIntent.Retry -> retry()
-            DiscoverIntent.RefreshSilently -> refreshSilently()
-            DiscoverIntent.RetryGenres -> retryGenres()
-            DiscoverIntent.RetryStudios -> retryStudios()
-            DiscoverIntent.RetryCollections -> retryCollections()
-            DiscoverIntent.RetrySuggestions -> retrySuggestions()
-            DiscoverIntent.RetryUpcoming -> retryUpcoming()
+            DiscoverIntent.Retry -> loadAll()
+            DiscoverIntent.RefreshSilently -> loadAll(forceRefresh = true)
+            DiscoverIntent.RetryGenres -> genres.load()
+            DiscoverIntent.RetryStudios -> studios.load()
+            DiscoverIntent.RetryCollections -> collections.load()
+            DiscoverIntent.RetrySuggestions -> suggestions.load()
+            DiscoverIntent.RetryUpcoming -> upcoming.load()
         }
     }
 
     init {
-        retry()
+        loadAll()
     }
 
-    private fun retry() {
-        retryGenres()
-        retryStudios()
-        retryCollections()
-        retrySuggestions()
-        retryUpcoming()
+    private fun loadAll(forceRefresh: Boolean = false) {
+        genres.load(forceRefresh)
+        studios.load(forceRefresh)
+        collections.load(forceRefresh)
+        suggestions.load(forceRefresh)
+        upcoming.load(forceRefresh)
     }
 
-    // Cached sections stay visible while the fresh request runs. Loading
-    // sections are left to their initial request, and an in-flight section is
-    // never restarted by repeated tab selection.
-    private fun refreshSilently() {
-        refreshGenresSilently()
-        refreshStudiosSilently()
-        refreshCollectionsSilently()
-        refreshSuggestionsSilently()
-        refreshUpcomingSilently()
-    }
+    private inner class SectionLoad<T>(
+        private val loading: DiscoverChange,
+        private val error: DiscoverChange,
+        private val fetch: suspend (Boolean) -> Result<T>,
+        private val onSuccess: (T) -> DiscoverChange,
+    ) {
+        private var isLoading = false
+        private var refreshRequested = false
 
-    private fun retryGenres() {
-        loadGenres(keepContentOnError = false)
-    }
-
-    private fun retryStudios() {
-        loadStudios(keepContentOnError = false)
-    }
-
-    private fun retryCollections() {
-        loadCollections(keepContentOnError = false)
-    }
-
-    private fun retrySuggestions() {
-        loadSuggestions(keepContentOnError = false)
-    }
-
-    private fun retryUpcoming() {
-        loadUpcoming(keepContentOnError = false)
-    }
-
-    private fun refreshGenresSilently() {
-        if (_state.value.genres !is DiscoverListState.Loading) loadGenres(keepContentOnError = true)
-    }
-
-    private fun refreshStudiosSilently() {
-        if (_state.value.studios !is DiscoverListState.Loading) loadStudios(keepContentOnError = true)
-    }
-
-    private fun refreshCollectionsSilently() {
-        if (_state.value.collections !is DiscoverListState.Loading) loadCollections(keepContentOnError = true)
-    }
-
-    private fun refreshSuggestionsSilently() {
-        if (_state.value.suggestions !is DiscoverSuggestionsState.Loading) loadSuggestions(keepContentOnError = true)
-    }
-
-    private fun refreshUpcomingSilently() {
-        if (_state.value.upcoming !is DiscoverListState.Loading) loadUpcoming(keepContentOnError = true)
-    }
-
-    private fun loadGenres(keepContentOnError: Boolean) {
-        if (genresJob?.isActive == true) return
-        if (!keepContentOnError) {
-            reduce(DiscoverChange.Genres(DiscoverListState.Loading))
-        }
-        genresJob =
+        fun load(forceRefresh: Boolean = false) {
+            if (isLoading) {
+                if (forceRefresh) refreshRequested = true
+                return
+            }
+            isLoading = true
+            refreshRequested = forceRefresh
+            if (!forceRefresh) reduce(loading)
             viewModelScope.launch {
-                val (result, mapped) =
-                    withContext(workDispatcher) {
-                        val result = fetchWithRetry { getGenresUseCase(parentId) }
-                        result to
-                            result.fold(
-                                onSuccess = { facets -> facets.toFacetState() },
-                                onFailure = { DiscoverListState.Error() },
-                            )
-                    }
-                if (result.isSuccess || !keepContentOnError) {
-                    reduce(DiscoverChange.Genres(mapped))
+                try {
+                    loadOnce(forceRefresh)
+                    // The ordinary pass may have returned cached data. One fresh pass covers all overlapping resumes.
+                    if (!forceRefresh && refreshRequested) loadOnce(forceRefresh = true)
+                } finally {
+                    isLoading = false
                 }
             }
-    }
-
-    private fun loadStudios(keepContentOnError: Boolean) {
-        if (studiosJob?.isActive == true) return
-        if (!keepContentOnError) {
-            reduce(DiscoverChange.Studios(DiscoverListState.Loading))
         }
-        studiosJob =
-            viewModelScope.launch {
-                val (result, mapped) =
-                    withContext(workDispatcher) {
-                        val result = fetchWithRetry { getStudiosUseCase(parentId) }
-                        result to
-                            result.fold(
-                                onSuccess = { facets -> facets.toFacetState() },
-                                onFailure = { DiscoverListState.Error() },
-                            )
-                    }
-                if (result.isSuccess || !keepContentOnError) {
-                    reduce(DiscoverChange.Studios(mapped))
-                }
-            }
-    }
 
-    private fun loadCollections(keepContentOnError: Boolean) {
-        if (collectionsJob?.isActive == true) return
-        if (!keepContentOnError) {
-            reduce(DiscoverChange.Collections(DiscoverListState.Loading))
-        }
-        collectionsJob =
-            viewModelScope.launch {
-                val (result, mapped) =
-                    withContext(workDispatcher) {
-                        val result = fetchWithRetry { getCollectionsUseCase(parentId) }
-                        result to
-                            result.fold(
-                                onSuccess = { items -> items.toMediaCardState() },
-                                onFailure = { DiscoverListState.Error() },
-                            )
-                    }
-                if (result.isSuccess || !keepContentOnError) {
-                    reduce(DiscoverChange.Collections(mapped))
+        private suspend fun loadOnce(forceRefresh: Boolean) {
+            val change =
+                withContext(workDispatcher) {
+                    val result = fetchWithRetry { fetch(forceRefresh) }
+                    result.fold(
+                        onSuccess = onSuccess,
+                        onFailure = { if (forceRefresh) null else error },
+                    )
                 }
-            }
-    }
-
-    private fun loadSuggestions(keepContentOnError: Boolean) {
-        if (suggestionsJob?.isActive == true) return
-        if (!keepContentOnError) {
-            reduce(DiscoverChange.Suggestions(DiscoverSuggestionsState.Loading))
+            change?.let(::reduce)
         }
-        suggestionsJob =
-            viewModelScope.launch {
-                val (result, mapped) =
-                    withContext(workDispatcher) {
-                        val result = fetchWithRetry { getSuggestionsUseCase() }
-                        result to
-                            result.fold(
-                                onSuccess = { suggestions -> suggestions.toUiState() },
-                                onFailure = { DiscoverSuggestionsState.Error() },
-                            )
-                    }
-                if (result.isSuccess || !keepContentOnError) {
-                    reduce(DiscoverChange.Suggestions(mapped))
-                }
-            }
-    }
-
-    private fun loadUpcoming(keepContentOnError: Boolean) {
-        if (upcomingJob?.isActive == true) return
-        if (!keepContentOnError) {
-            reduce(DiscoverChange.Upcoming(DiscoverListState.Loading))
-        }
-        upcomingJob =
-            viewModelScope.launch {
-                val (result, mapped) =
-                    withContext(workDispatcher) {
-                        val result = fetchWithRetry { getUpcomingEpisodesUseCase() }
-                        result to
-                            result.fold(
-                                onSuccess = { items -> items.toMediaCardState() },
-                                onFailure = { DiscoverListState.Error() },
-                            )
-                    }
-                if (result.isSuccess || !keepContentOnError) {
-                    reduce(DiscoverChange.Upcoming(mapped))
-                }
-            }
     }
 
     // Discover fans out several requests at once on entry; a single transient

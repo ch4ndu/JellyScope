@@ -3,6 +3,7 @@
 package com.jellyscope.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -12,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import com.jellyscope.core.data.local.ServerScopedStoreRegistry
 import com.jellyscope.core.domain.action.RefreshParentalRatingAction
 import com.jellyscope.core.domain.model.ServerInfo
@@ -22,6 +24,7 @@ import com.jellyscope.core.domain.usecase.ObserveSessionStateUseCase
 import com.jellyscope.ui.component.SafeAreaContent
 import com.jellyscope.ui.component.dismissKeyboardOnTap
 import com.jellyscope.ui.component.launch.AmbientLaunchScaffold
+import com.jellyscope.ui.component.rememberScopedViewModelStoreOwner
 import com.jellyscope.ui.image.InstallJellyfinImageLoader
 import com.jellyscope.ui.navigation.InitialDetailNavigationEvent
 import com.jellyscope.ui.navigation.LoggedInNavHost
@@ -62,7 +65,8 @@ fun JellyScopeApp(
         val httpClient = koinInject<HttpClient>()
         val serverScopedStoreRegistry = koinInject<ServerScopedStoreRegistry>()
 
-        val sessionState by observeSessionStateUseCase().collectAsStateWithLifecycle()
+        val sessionStates = observeSessionStateUseCase()
+        val sessionState by sessionStates.collectAsStateWithLifecycle()
         var validatedServerInfo by remember { mutableStateOf<ServerInfo?>(null) }
 
         when (val state = sessionState) {
@@ -80,13 +84,16 @@ fun JellyScopeApp(
                             onServerValidated = { validated -> validatedServerInfo = validated },
                         )
                     } else {
-                        LoginScreen(
-                            serverInfo = serverInfo,
-                            onLoggedIn = { validatedServerInfo = null },
-                            onBackToServer = { validatedServerInfo = null },
-                            prefillUsername = prefillUsername,
-                            prefillPassword = prefillPassword,
-                        )
+                        val loginOwner = rememberScopedViewModelStoreOwner(serverInfo)
+                        CompositionLocalProvider(LocalViewModelStoreOwner provides loginOwner) {
+                            LoginScreen(
+                                serverInfo = serverInfo,
+                                sessionState = sessionStates,
+                                onBackToServer = { validatedServerInfo = null },
+                                prefillUsername = prefillUsername,
+                                prefillPassword = prefillPassword,
+                            )
+                        }
                     }
                 }
             }
@@ -94,6 +101,7 @@ fun JellyScopeApp(
                 val platformCapabilities = LocalPlatformCapabilities.current
                 val refreshParentalRatingAction = koinInject<RefreshParentalRatingAction>()
                 SideEffect {
+                    validatedServerInfo = null
                     onDetailNavigationBoundaryChanged(state.session.accountIdentity(), state.boundaryEpoch)
                 }
                 LaunchedEffect(

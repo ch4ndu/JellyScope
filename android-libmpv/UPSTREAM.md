@@ -7,7 +7,7 @@ build input: `extractPinnedMpvNative` copies its `jni/` payload into
 the module build directory, excludes the upstream `libplayer.so` and `x86`,
 and CMake links the remaining native libraries without rebuilding them.
 
-The committed wrapper contains six deliberate changes to the pinned
+The committed wrapper contains seven deliberate changes to the pinned
 wrapper:
 
 1. The Kotlin API adds typed `LogRequestLevel` values, defaults new instances
@@ -34,6 +34,8 @@ wrapper:
 6. Confirmed stop status exposes `stopPlayback(): Int` (`nativeStopPlayback`)
    returning `mpv_command("stop")`'s native result code so callers release
    offline artifact leases only on confirmed native stop.
+7. The command bridge returns the native status to Kotlin. A rejected command
+   reports the numeric status without exposing its arguments.
 
 The pinned native input is `io.github.ch4ndu:libmpv-native:0.41.0-jellyscope.3`.
 It rebuilds libmpv and all seven FFmpeg 8.1.3 libraries on the three shipped
@@ -58,12 +60,13 @@ Do not float this module to upstream main. To refresh it deliberately:
    source/notice assets and ABI scope. Keep the provider and bundle commits
    distinct in the manifest. If the wrapper changes, pin its tag/commit and
    compare its source with the current bridge.
-2. Rebase the six wrapper patches onto the exact upstream Kotlin/JNI source.
+2. Rebase the wrapper patches listed above onto the exact upstream Kotlin/JNI source.
    Confirm that default log requests remain disabled, only the requested Error
    level is selected by JellyScope, raw message/event logcat writes remain
    absent, `destroy()` remains idempotent, FFmpeg's Android context uses one
    process-lifetime global reference, and `stopPlayback()` returns mpv's native
-   stop result. Preserve stopped Surface retirement, attach-failure cleanup,
+   stop result. Check that rejected commands reach Kotlin with the native status
+   and that diagnostic messages omit command arguments. Preserve stopped Surface retirement, attach-failure cleanup,
    and single-registration INT64 event-drain fencing; unavailable property
    status must not be confused with other native errors.
 3. Rebuild `arm64-v8a`, `armeabi-v7a`, and `x86_64` with Android API 36, NDK

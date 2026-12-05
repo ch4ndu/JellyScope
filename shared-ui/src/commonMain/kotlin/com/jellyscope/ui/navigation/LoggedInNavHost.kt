@@ -35,7 +35,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.navigation
 import androidx.navigation.compose.rememberNavController
@@ -49,6 +48,7 @@ import com.jellyscope.ui.adaptive.WindowWidthTier
 import com.jellyscope.ui.adaptive.tileScaleFor
 import com.jellyscope.ui.component.LocalImageDecodeScale
 import com.jellyscope.ui.component.dismissKeyboardOnTap
+import com.jellyscope.ui.component.rememberScopedViewModelStoreOwner
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.library_tab_cd
 import com.jellyscope.ui.generated.resources.library_tab_label
@@ -217,8 +217,8 @@ private fun LoggedInNavHostContent(
         }
     val topLevelRoutes = remember(visibleTopLevelNavItems) { visibleTopLevelNavItems.mapTo(HashSet()) { item -> item.route } }
     val windowWidthTier = LocalWindowWidthTier.current
-    val seerrOwner = checkNotNull(LocalViewModelStoreOwner.current)
-    var seerrViewModel by remember(session.serverId, session.userId, boundaryEpoch, seerrOwner) {
+    val seerrOwner = rememberScopedViewModelStoreOwner(session.accountIdentity() to boundaryEpoch)
+    var seerrViewModel by remember(seerrOwner) {
         mutableStateOf<SeerrViewModel?>(null)
     }
     // Requests resolves synchronously even before the restored route reaches the shell collector.
@@ -226,7 +226,6 @@ private fun LoggedInNavHostContent(
         val resolved =
             koinViewModel<SeerrViewModel>(
                 viewModelStoreOwner = seerrOwner,
-                key = "requests-${session.serverId}-${session.userId}-$boundaryEpoch",
                 parameters = { parametersOf(session, boundaryEpoch) },
             )
         SideEffect { seerrViewModel = resolved }

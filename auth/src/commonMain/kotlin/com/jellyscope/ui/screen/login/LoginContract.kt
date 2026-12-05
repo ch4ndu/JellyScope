@@ -18,10 +18,6 @@ enum class LoginError {
     ServerError,
 }
 
-sealed interface LoginEvent {
-    data object Success : LoginEvent
-}
-
 sealed interface LoginIntent {
     class UpdateUsername(
         val username: String,
@@ -30,8 +26,6 @@ sealed interface LoginIntent {
     class UpdatePassword(
         val password: String,
     ) : LoginIntent
-
-    data object Submit : LoginIntent
 }
 
 internal sealed interface LoginChange {
@@ -47,6 +41,8 @@ internal sealed interface LoginChange {
 
     data object SubmitSucceeded : LoginChange
 
+    data object SubmitCancelled : LoginChange
+
     data class SubmitFailed(
         val error: LoginError,
     ) : LoginChange
@@ -60,6 +56,7 @@ internal fun reduceLogin(
         is LoginChange.UsernameChanged -> current.copy(username = change.username, error = null)
         is LoginChange.PasswordChanged -> current.copy(password = change.password, error = null)
         LoginChange.SubmitStarted -> current.copy(isSubmitting = true, error = null)
-        LoginChange.SubmitSucceeded -> current.copy(isSubmitting = false)
+        LoginChange.SubmitSucceeded -> current.copy(password = "", isSubmitting = false)
+        LoginChange.SubmitCancelled -> current.copy(isSubmitting = false)
         is LoginChange.SubmitFailed -> current.copy(isSubmitting = false, error = change.error)
     }

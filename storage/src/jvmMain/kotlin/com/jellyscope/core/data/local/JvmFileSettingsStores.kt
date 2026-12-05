@@ -18,8 +18,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 
 class JvmFilePreferencesStore(
@@ -28,11 +31,20 @@ class JvmFilePreferencesStore(
 ) {
     private val mutex = Mutex()
     private val lock = Any()
-    private val values = readMapFromDisk().toMutableMap()
+
+    // A null snapshot allows startup defaults and requires a disk read before mutation.
+    private var values: Map<String, String>? =
+        try {
+            readMapFromDisk()
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
 
     fun readString(key: String): String? =
         synchronized(lock) {
-            values[key]
+            values?.get(key)
         }
 
     suspend fun writeString(
@@ -42,43 +54,36 @@ class JvmFilePreferencesStore(
         writeStrings(mapOf(key to value))
     }
 
-    suspend fun writeStrings(valuesToWrite: Map<String, String>) {
-        mutex.withLock {
-            val snapshot =
-                synchronized(lock) {
-                    values.toMutableMap().apply { putAll(valuesToWrite) }.toMap()
-                }
-            writeMap(snapshot)
-            synchronized(lock) {
-                values.clear()
-                values.putAll(snapshot)
-            }
-        }
-    }
+    suspend fun writeStrings(valuesToWrite: Map<String, String>) = updateValues { putAll(valuesToWrite) }
 
-    suspend fun clearKeys(prefix: String) {
+    suspend fun clearKeys(prefix: String) = updateValues { keys.removeAll { it.startsWith(prefix) } }
+
+    private suspend fun updateValues(update: MutableMap<String, String>.() -> Unit) {
         mutex.withLock {
-            val snapshot =
-                synchronized(lock) {
-                    val matchingKeys = values.keys.filter { key -> key.startsWith(prefix) }
-                    values.toMutableMap().apply { matchingKeys.forEach(::remove) }.toMap()
-                }
+            val current = synchronized(lock) { values } ?: withContext(Dispatchers.IO) { readMapFromDisk() }
+            val snapshot = current.toMutableMap().apply(update)
             writeMap(snapshot)
             synchronized(lock) {
-                values.clear()
-                values.putAll(snapshot)
+                values = snapshot
             }
         }
     }
 
     private fun readMapFromDisk(): Map<String, String> {
-        if (!file.exists()) {
-            return emptyMap()
-        }
+        val path = file.toPath()
+        val contents =
+            try {
+                Files.readString(path, StandardCharsets.UTF_8)
+            } catch (failure: NoSuchFileException) {
+                if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) return emptyMap()
+                throw failure
+            }
 
-        return runCatching {
-            json.decodeFromString<Map<String, String>>(Files.readString(file.toPath(), StandardCharsets.UTF_8))
-        }.getOrDefault(emptyMap())
+        return try {
+            json.decodeFromString<Map<String, String>>(contents)
+        } catch (_: IllegalArgumentException) {
+            emptyMap()
+        }
     }
 
     private suspend fun writeMap(values: Map<String, String>) {

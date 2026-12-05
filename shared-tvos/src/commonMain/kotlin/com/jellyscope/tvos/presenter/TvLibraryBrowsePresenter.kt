@@ -53,7 +53,6 @@ class TvLibraryBrowsePresenter(
     private var sortIntentGeneration = 0L
     private var queryGeneration = 0L
     private var pageRequestGeneration = 0L
-    private var failedAppendOffset: Int? = null
     private var pageJob: Job? = null
     private var refreshJob: Job? = null
     private var facetJob: Job? = null
@@ -121,8 +120,8 @@ class TvLibraryBrowsePresenter(
         loadedOnce = true
         loadFilters()
         if (hasResolvedInitialSort) return
+        val restoreGeneration = sortIntentGeneration
         scope.launch {
-            val restoreGeneration = sortIntentGeneration
             val savedSort =
                 withContext(workDispatcher) {
                     try {
@@ -146,30 +145,21 @@ class TvLibraryBrowsePresenter(
     }
 
     private fun retry() {
-        val appendOffset = failedAppendOffset
-        if (_state.value.items.isNotEmpty() && appendOffset != null) {
-            reduce(TvLibraryBrowseChange.AppendStarted)
-            fetchPage(startIndex = appendOffset, append = true)
-        } else {
-            loadFirstPage()
-        }
+        val current = _state.value
+        if (current.error == null) return
+        fetchPages(startIndex = current.consumedOffset)
     }
 
     private fun loadMoreIfNeeded(focusedIndex: Int) {
         val current = _state.value
         if (
             pageJob?.isActive == true ||
-            failedAppendOffset != null ||
-            current.endReached ||
-            current.isLoading ||
-            current.isLoadingMore ||
-            current.items.isEmpty() ||
+            !current.canLoadMore ||
             focusedIndex < current.items.size - LOAD_MORE_THRESHOLD
         ) {
             return
         }
-        reduce(TvLibraryBrowseChange.AppendStarted)
-        fetchPage(startIndex = current.consumedOffset, append = true)
+        fetchPages(startIndex = current.consumedOffset)
     }
 
     private fun refreshSilently() {
@@ -179,7 +169,7 @@ class TvLibraryBrowsePresenter(
             windowSize !in 1..MAX_SILENT_REFRESH_WINDOW ||
             snapshot.isLoading ||
             snapshot.isLoadingMore ||
-            failedAppendOffset != null ||
+            snapshot.error != null ||
             pageJob?.isActive == true ||
             refreshJob?.isActive == true
         ) {
@@ -190,7 +180,7 @@ class TvLibraryBrowsePresenter(
         val request = snapshot.request(startIndex = 0, limit = windowSize)
         refreshJob =
             scope.launch {
-                val result = loadPageProjection(request, existingItems = emptyList(), append = false)
+                val result = loadPageProjection(request, existingItems = emptyList())
                 if (
                     generation != queryGeneration ||
                     refreshPageGeneration != pageRequestGeneration
@@ -198,7 +188,16 @@ class TvLibraryBrowsePresenter(
                     return@launch
                 }
                 result.onSuccess { page ->
-                    reduce(TvLibraryBrowseChange.Refreshed(generation, refreshPageGeneration, page, windowSize))
+                    val continuePaging = page.items.isEmpty() && page.rawCount >= windowSize
+                    reduce(TvLibraryBrowseChange.Refreshed(generation, refreshPageGeneration, page, windowSize, continuePaging))
+                    if (
+                        continuePaging &&
+                        generation == queryGeneration &&
+                        refreshPageGeneration == pageRequestGeneration
+                    ) {
+                        refreshJob = null
+                        fetchPages(startIndex = page.rawCount, precedingPagesWithoutGrowth = 1)
+                    }
                 }
             }
     }
@@ -277,15 +276,12 @@ class TvLibraryBrowsePresenter(
 
     private fun loadFirstPage() {
         initialQueryStarted = true
-        failedAppendOffset = null
-        invalidateRequests()
-        reduce(TvLibraryBrowseChange.Started)
-        fetchPage(startIndex = 0, append = false)
+        fetchPages(startIndex = 0)
     }
 
-    private fun fetchPage(
+    private fun fetchPages(
         startIndex: Int,
-        append: Boolean,
+        precedingPagesWithoutGrowth: Int = 0,
     ) {
         pageJob?.cancel()
         refreshJob?.cancel()
@@ -293,47 +289,48 @@ class TvLibraryBrowsePresenter(
         val requestGeneration = ++pageRequestGeneration
         val generation = queryGeneration
         val snapshot = _state.value
-        val existingItems = if (append) snapshot.items else emptyList()
         val request = snapshot.request(startIndex = startIndex, limit = DEFAULT_LIBRARY_PAGE_SIZE)
+        reduce(TvLibraryBrowseChange.PageStarted)
         pageJob =
             scope.launch {
-                val result = loadPageProjection(request, existingItems, append)
-                if (generation != queryGeneration || requestGeneration != pageRequestGeneration) return@launch
-                result
-                    .onSuccess { page ->
-                        val continuePaging =
-                            append &&
-                                page.addedCount == 0 &&
-                                page.rawCount == DEFAULT_LIBRARY_PAGE_SIZE
-                        failedAppendOffset = null
-                        reduce(TvLibraryBrowseChange.Loaded(generation, requestGeneration, page, continuePaging, startIndex))
-                        if (
-                            continuePaging &&
-                            generation == queryGeneration &&
-                            requestGeneration == pageRequestGeneration
-                        ) {
-                            pageJob = null
-                            fetchPage(
-                                startIndex = startIndex + page.rawCount,
-                                append = true,
-                            )
+                var offset = startIndex
+                var pagesWithoutGrowth = precedingPagesWithoutGrowth
+                while (generation == queryGeneration && requestGeneration == pageRequestGeneration) {
+                    val result = loadPageProjection(request.copy(startIndex = offset), snapshot.items)
+                    if (generation != queryGeneration || requestGeneration != pageRequestGeneration) return@launch
+                    val page =
+                        result.getOrElse { error ->
+                            if (error is CancellationException) throw error
+                            reduce(TvLibraryBrowseChange.Failed(generation, requestGeneration, error.toTvErrorKind()))
+                            return@launch
                         }
-                    }.onFailure { error ->
-                        if (error is CancellationException) throw error
-                        failedAppendOffset = startIndex.takeIf { append }
-                        reduce(TvLibraryBrowseChange.Failed(generation, requestGeneration, error.toTvErrorKind()))
-                    }
+                    val fullWithoutGrowth = page.rawCount >= request.limit && page.addedCount == 0
+                    if (fullWithoutGrowth) pagesWithoutGrowth += 1
+                    val stopped = pagesWithoutGrowth == MAX_PAGES_WITHOUT_GROWTH
+                    val continuePaging = fullWithoutGrowth && !stopped
+                    offset += page.rawCount
+                    reduce(
+                        TvLibraryBrowseChange.Loaded(
+                            generation,
+                            requestGeneration,
+                            page,
+                            continuePaging,
+                            consumedOffset = offset,
+                            error = if (stopped) TvErrorKind.Server else null,
+                        ),
+                    )
+                    if (!continuePaging) return@launch
+                }
             }
     }
 
     private suspend fun loadPageProjection(
         request: LibraryItemsRequest,
         existingItems: List<TvMediaCard>,
-        append: Boolean,
     ): Result<TvLibraryPageProjection> =
         withContext(workDispatcher) {
             try {
-                getLibraryItems(request).map { page -> page.toProjection(existingItems, append) }
+                getLibraryItems(request).map { page -> page.toProjection(existingItems) }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
@@ -399,11 +396,10 @@ class TvLibraryBrowsePresenter(
     }
 
     private fun resetQuery(transform: TvLibraryBrowseState.() -> TvLibraryBrowseState) {
-        initialQueryStarted = true
         invalidateRequests()
-        failedAppendOffset = null
         reduce(TvLibraryBrowseChange.QueryReset(transform))
-        fetchPage(startIndex = 0, append = false)
+        // Initial sort restoration will start the pending query with the latest filters.
+        if (hasResolvedInitialSort) loadFirstPage()
     }
 
     private fun invalidateRequests() {
@@ -435,17 +431,14 @@ class TvLibraryBrowsePresenter(
         limit = limit,
     )
 
-    private fun PagedItems.toProjection(
-        existingItems: List<TvMediaCard>,
-        append: Boolean,
-    ): TvLibraryPageProjection {
-        val seen = if (append) existingItems.mapTo(mutableSetOf()) { card -> card.id } else mutableSetOf()
+    private fun PagedItems.toProjection(existingItems: List<TvMediaCard>): TvLibraryPageProjection {
+        val seen = existingItems.mapTo(mutableSetOf()) { card -> card.id }
         val cards =
             items
                 .map { item -> item.toTvMediaCard(session, imageUrlBuilder) }
                 .filter { card -> seen.add(card.id) }
         val projectedItems =
-            if (!append) {
+            if (existingItems.isEmpty()) {
                 cards
             } else if (cards.isEmpty()) {
                 existingItems
@@ -484,4 +477,5 @@ private fun LibraryCollectionType.tvSortOptions(): List<TvLibrarySortOption> =
         .map { sortBy -> TvLibrarySortOption(sortBy) }
 
 private const val LOAD_MORE_THRESHOLD = 12
+private const val MAX_PAGES_WITHOUT_GROWTH = 3
 private const val MAX_SILENT_REFRESH_WINDOW = 200

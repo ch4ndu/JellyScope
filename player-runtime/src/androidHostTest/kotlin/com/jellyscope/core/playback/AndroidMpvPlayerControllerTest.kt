@@ -615,6 +615,10 @@ class AndroidMpvPlayerControllerTest {
             controller.seekTo(10_000L)
             advanceTimeBy(250L)
             runCurrent()
+            assertEquals(
+                listOf("seek", "10.0", "absolute+exact"),
+                engine.commands.single { command -> command.firstOrNull() == "seek" },
+            )
             engine.emit(AndroidMpvEvent.PropertyDouble("time-pos", 20.2))
             runCurrent()
             assertEquals(10_000L, controller.playbackState.value.positionMs)

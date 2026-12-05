@@ -12,14 +12,14 @@ class DetailRelatedCache(
     serverScopedStoreRegistry: ServerScopedStoreRegistry? = null,
 ) : RefetchableServerCache,
     AccountScopedClearableStore {
-    private val cache = AccountScopedSuccessCache(serverScopedStoreRegistry)
+    private val cache = AccountScopedSuccessCache(serverScopedStoreRegistry, capacity = 64)
 
     suspend fun <T> getOrLoad(
         accountIdentity: AccountIdentity,
         boundaryEpoch: Long,
         key: String,
         load: suspend () -> Result<T>,
-    ): Result<T> = cache.getOrLoad(accountIdentity, boundaryEpoch, key, load)
+    ): Result<T> = cache.getOrLoad(accountIdentity, boundaryEpoch, key, load = load)
 
     override suspend fun clearServerScoped() = cache.clearServerScoped()
 

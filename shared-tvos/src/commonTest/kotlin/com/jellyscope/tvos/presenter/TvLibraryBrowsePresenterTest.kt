@@ -20,6 +20,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class TvLibraryBrowsePresenterTest {
@@ -38,6 +39,72 @@ class TvLibraryBrowsePresenterTest {
             assertEquals(100, state.totalCount)
             assertFalse(state.endReached)
             presenter.close()
+        }
+
+    @Test
+    fun stopsAfterThreeFullRequestsWithoutCardsOnLoadOrRefreshAndRetriesAtConsumedOffset() =
+        runTest {
+            for (refreshWindow in listOf(0, 60, 120)) {
+                val secondOffset = refreshWindow.coerceAtLeast(60)
+                val retryOffset = secondOffset + 120
+                val repository = FakeTvMediaRepository(pageProvider = pagedLibrary(totalCount = retryOffset + 1))
+                val presenter = presenter(repository)
+                if (refreshWindow > 0) {
+                    presenter.accept(TvLibraryBrowseIntent.Load)
+                    runCurrent()
+                    if (refreshWindow > 60) {
+                        presenter.accept(TvLibraryBrowseIntent.LoadMoreIfNeeded(focusedIndex = 59))
+                        runCurrent()
+                    }
+                    assertEquals(refreshWindow, presenter.state.value.items.size)
+                }
+
+                val requests = mutableListOf<Pair<Int, Int>>()
+                repository.pageProvider = { request ->
+                    requests += request.startIndex to request.limit
+                    if (request.startIndex < retryOffset) {
+                        Result.success(
+                            PagedItems(
+                                items = emptyList(),
+                                totalCount = retryOffset + 1,
+                                startIndex = request.startIndex,
+                                receivedCount = request.limit,
+                            ),
+                        )
+                    } else {
+                        pagedLibrary(totalCount = retryOffset + 1)(request)
+                    }
+                }
+                presenter.accept(
+                    if (refreshWindow == 0) TvLibraryBrowseIntent.Load else TvLibraryBrowseIntent.RefreshSilently,
+                )
+                runCurrent()
+
+                val stopped = presenter.state.value
+                val expectedRequests = listOf(0 to secondOffset, secondOffset to 60, (secondOffset + 60) to 60)
+                assertEquals(expectedRequests, requests)
+                assertEquals(retryOffset, stopped.consumedOffset)
+                assertTrue(stopped.items.isEmpty())
+                assertFalse(stopped.isLoading)
+                assertFalse(stopped.isLoadingMore)
+                assertFalse(stopped.endReached)
+                assertEquals(TvErrorKind.Server, stopped.error)
+
+                presenter.accept(TvLibraryBrowseIntent.RefreshSilently)
+                runCurrent()
+                assertEquals(expectedRequests, requests)
+
+                presenter.accept(TvLibraryBrowseIntent.Retry)
+                runCurrent()
+
+                val resumed = presenter.state.value
+                assertEquals(expectedRequests + (retryOffset to 60), requests)
+                assertEquals(listOf("item-$retryOffset"), resumed.items.map { it.id })
+                assertEquals(retryOffset + 1, resumed.consumedOffset)
+                assertTrue(resumed.endReached)
+                assertNull(resumed.error)
+                presenter.close()
+            }
         }
 
     @Test

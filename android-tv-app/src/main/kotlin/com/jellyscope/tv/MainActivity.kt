@@ -41,6 +41,7 @@ import com.jellyscope.core.util.DiagnosticTag
 import com.jellyscope.core.util.diagnosticLogger
 import com.jellyscope.tv.ui.LocalTvFocusZoomEnabled
 import com.jellyscope.tv.ui.TvLoginScreen
+import com.jellyscope.tv.ui.TvRouteScope
 import com.jellyscope.tv.ui.TvSafeAreaContent
 import com.jellyscope.tv.ui.TvServerEntryScreen
 import com.jellyscope.tv.ui.TvSettingsDetailDialog
@@ -201,8 +202,8 @@ private fun TvApp(
     onExternalEntryFinished: (Long) -> Unit,
     onPlaybackStopped: () -> Unit,
 ) {
-    val sessionState by observeSessionStateUseCase().collectAsStateWithLifecycle()
-    var validatedServerInfo by remember { mutableStateOf<ServerInfo?>(null) }
+    val sessionStates = observeSessionStateUseCase()
+    val sessionState by sessionStates.collectAsStateWithLifecycle()
     // A notice belongs only to this full session state, including logout and epoch transitions.
     var playbackRejection by remember(sessionState) { mutableStateOf<TvPlaybackLinkRejection?>(null) }
 
@@ -213,6 +214,7 @@ private fun TvApp(
             }
         }
         is SessionState.LoggedOut -> {
+            var validatedServerInfo by remember { mutableStateOf<ServerInfo?>(null) }
             LaunchedEffect(pendingPlaybackLink, state) {
                 if (pendingPlaybackLink != null &&
                     observeSessionStateUseCase().value == state &&
@@ -234,13 +236,15 @@ private fun TvApp(
                             onServerValidated = { validated -> validatedServerInfo = validated },
                         )
                     } else {
-                        TvLoginScreen(
-                            serverInfo = serverInfo,
-                            onLoggedIn = { validatedServerInfo = null },
-                            onBackToServer = { validatedServerInfo = null },
-                            prefillUsername = TvDeveloperConfig.USERNAME,
-                            prefillPassword = TvDeveloperConfig.PASSWORD,
-                        )
+                        TvRouteScope(serverInfo) {
+                            TvLoginScreen(
+                                serverInfo = serverInfo,
+                                sessionState = sessionStates,
+                                onBackToServer = { validatedServerInfo = null },
+                                prefillUsername = TvDeveloperConfig.USERNAME,
+                                prefillPassword = TvDeveloperConfig.PASSWORD,
+                            )
+                        }
                     }
                 }
             }

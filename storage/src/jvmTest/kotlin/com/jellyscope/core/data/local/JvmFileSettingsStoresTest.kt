@@ -8,6 +8,7 @@ import com.jellyscope.core.domain.model.LibrarySortBy
 import com.jellyscope.core.domain.model.LibrarySortOrder
 import com.jellyscope.core.domain.model.TileSizeId
 import kotlinx.coroutines.test.runTest
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -122,13 +123,51 @@ class JvmFileSettingsStoresTest {
     @Test
     fun failedLogCollectionReplacementLeavesThePublishedStateUnchanged() =
         runTest {
-            val blockedParent = tempDir.resolve("blocked-parent").toFile().also { file -> file.writeText("not a directory") }
+            val blockedParent = tempDir.resolve("blocked-parent").toFile()
             val file = blockedParent.resolve("preferences.json")
             val store = JvmFileLogCollectionPreferenceStore(JvmFilePreferencesStore(file))
+            blockedParent.writeText("not a directory")
 
             assertFalse(store.enabled.value)
             assertFailsWith<Exception> { store.setEnabled(true) }
             assertFalse(store.enabled.value)
+        }
+
+    @Test
+    fun unreadablePreferencesRejectMutationsUntilRecoveryAndPreserveUnrelatedKeys() =
+        runTest {
+            val path = Files.createDirectory(tempDir.resolve("preferences.json"))
+            val file = path.toFile()
+            val preferences = JvmFilePreferencesStore(file)
+            val logStore = JvmFileLogCollectionPreferenceStore(preferences)
+            val gridStore = JvmFileGridSortStore(preferences)
+
+            assertFalse(logStore.enabled.value)
+            assertFailsWith<IOException> { logStore.setEnabled(true) }
+            assertFailsWith<IOException> { gridStore.clearServerScoped("server-a") }
+            assertFalse(logStore.enabled.value)
+            assertTrue(Files.isDirectory(path))
+
+            Files.delete(path)
+            JvmFilePreferencesStore(file).writeStrings(
+                mapOf(
+                    "app_theme.color" to AppColorThemeId.Ocean.name,
+                    "grid_sort.server-a:resume" to "DateCreated",
+                    "grid_sort.server-b:next-up" to "SortName",
+                ),
+            )
+
+            gridStore.clearServerScoped("server-a")
+            assertNull(gridStore.savedSort("server-a:resume"))
+            assertEquals("SortName", gridStore.savedSort("server-b:next-up"))
+            logStore.setEnabled(true)
+            assertTrue(logStore.enabled.value)
+
+            val restored = JvmFilePreferencesStore(file)
+            assertEquals(AppColorThemeId.Ocean, JvmFileAppThemeStore(restored).theme.value)
+            assertTrue(JvmFileLogCollectionPreferenceStore(restored).enabled.value)
+            assertNull(JvmFileGridSortStore(restored).savedSort("server-a:resume"))
+            assertEquals("SortName", JvmFileGridSortStore(restored).savedSort("server-b:next-up"))
         }
 
     @Test

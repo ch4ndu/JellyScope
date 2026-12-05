@@ -7,13 +7,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.CoroutineContext
 import kotlinx.atomicfu.locks.withLock as withVisibilityLock
 
 /**
@@ -37,14 +40,22 @@ internal class DebouncedKeyedStoreWriter<K : Any, V : Any>(
 ) {
     private val mutex = Mutex()
     private val writeDispatcher = dispatcher.limitedParallelism(1)
-    private val pending = mutableMapOf<K, PendingWrite<V>>()
-    private val jobs = mutableMapOf<K, Job>()
-    private var latest: Deferred<Unit>? = null
 
-    // Guards the latest completion, visible requests and handoff flags; never held across suspension, writes,
+    // Always dispatch ordered submissions so enqueue cannot run inline under visibilityLock.
+    private val enqueueDispatcher =
+        object : CoroutineDispatcher() {
+            override fun dispatch(
+                context: CoroutineContext,
+                block: Runnable,
+            ) = writeDispatcher.dispatch(context, block)
+        }
+
+    // Guards the latest completion, visible and pending requests, and handoff; never held across suspension, writes,
     // job cancellation, or Deferred completion. The coroutine mutex may take it, never the reverse.
     private val visibilityLock = ReentrantLock()
+    private var latest: Deferred<Unit>? = null
     private val visible = mutableMapOf<K, PendingWrite<V>>()
+    private val pending = mutableMapOf<K, PendingWrite<V>>()
 
     fun save(
         key: K,
@@ -53,31 +64,47 @@ internal class DebouncedKeyedStoreWriter<K : Any, V : Any>(
         val completion = CompletableDeferred<Unit>()
         val request = PendingWrite(value, completion)
         // Publish and dispatch together so publication order matches enqueue order.
-        visibilityLock.withVisibilityLock {
-            latest = completion
-            visible[key] = request
-            val enqueue =
-                scope.launch(writeDispatcher) {
+        val enqueue =
+            visibilityLock.withVisibilityLock {
+                latest = completion
+                visible[key] = request
+                scope.launch(enqueueDispatcher) {
                     mutex.withLock {
-                        pending[key]?.completion?.complete(Unit)
-                        pending[key] = request
-                        jobs[key]?.cancel()
                         val flushJob =
-                            scope.launch(writeDispatcher) {
+                            scope.launch(writeDispatcher, start = CoroutineStart.LAZY) {
                                 delay(debounceMs)
-                                flush(key)
+                                flush(key, request)
                             }
-                        jobs[key] = flushJob
-                        visibilityLock.withVisibilityLock {
-                            request.handedOff = true
-                            flushJob.invokeOnCompletion { retire(key, request) }
+                        val superseded =
+                            visibilityLock.withVisibilityLock {
+                                request.flushJob = flushJob
+                                pending.put(key, request)
+                            }
+                        // Replacing the pending entry transfers responsibility for settling the old request here.
+                        superseded?.completion?.complete(Unit)
+                        superseded?.flushJob?.cancel()
+                        flushJob.invokeOnCompletion { cause ->
+                            val abandoned =
+                                visibilityLock.withVisibilityLock {
+                                    retire(key, request)
+                                    removePending(key, request)
+                                }
+                            if (abandoned && cause != null) completion.completeExceptionally(cause)
                         }
+                        flushJob.start()
                     }
                 }
-            // Registered last: it runs immediately if the scope already cancelled the enqueue.
-            enqueue.invokeOnCompletion {
-                visibilityLock.withVisibilityLock { if (!request.handedOff) retire(key, request) }
             }
+        // An already-cancelled scope can invoke this handler immediately.
+        enqueue.invokeOnCompletion { cause ->
+            if (cause == null) return@invokeOnCompletion
+            val abandoned =
+                visibilityLock.withVisibilityLock {
+                    if (request.flushJob != null) return@withVisibilityLock false
+                    retire(key, request)
+                    true
+                }
+            if (abandoned) completion.completeExceptionally(cause)
         }
         return completion
     }
@@ -101,28 +128,41 @@ internal class DebouncedKeyedStoreWriter<K : Any, V : Any>(
             }
         }
 
-    private suspend fun flush(key: K) {
-        val entry =
+    private suspend fun flush(
+        key: K,
+        request: PendingWrite<V>,
+    ) {
+        val claimed =
             mutex.withLock {
-                jobs.remove(key)
-                pending.remove(key)
-            } ?: return
+                visibilityLock.withVisibilityLock { removePending(key, request) }
+            }
+        if (!claimed) return
         try {
-            write(key, entry.value)
-            entry.completion.complete(Unit)
+            write(key, request.value)
+            request.completion.complete(Unit)
         } catch (cancellation: CancellationException) {
-            entry.completion.cancel(cancellation)
+            request.completion.cancel(cancellation)
             throw cancellation
         } catch (throwable: Throwable) {
-            entry.completion.completeExceptionally(throwable)
+            request.completion.completeExceptionally(throwable)
         }
     }
 
+    // Caller holds visibilityLock for both identity checks.
     private fun retire(
         key: K,
         request: PendingWrite<V>,
     ) {
-        visibilityLock.withVisibilityLock { if (visible[key] === request) visible.remove(key) }
+        if (visible[key] === request) visible.remove(key)
+    }
+
+    private fun removePending(
+        key: K,
+        request: PendingWrite<V>,
+    ): Boolean {
+        if (pending[key] !== request) return false
+        pending.remove(key)
+        return true
     }
 
     // Identity, not value equality, distinguishes repeated submissions of the same value.
@@ -130,7 +170,6 @@ internal class DebouncedKeyedStoreWriter<K : Any, V : Any>(
         val value: V,
         val completion: CompletableDeferred<Unit>,
     ) {
-        // Set under visibilityLock once a flush job owns retirement.
-        var handedOff = false
+        var flushJob: Job? = null
     }
 }

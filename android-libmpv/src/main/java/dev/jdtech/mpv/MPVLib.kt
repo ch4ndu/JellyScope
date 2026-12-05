@@ -116,9 +116,10 @@ class MPVLib private constructor(nativePtr: Long) {
 
     fun command(cmd: Array<String>) {
         checkCreated()
-        nativeCommand(nativeInstance, cmd)
+        val result = nativeCommand(nativeInstance, cmd)
+        check(result >= 0) { "mpv command rejected (status $result)" }
     }
-    private external fun nativeCommand(instance: Long, cmd: Array<String>)
+    private external fun nativeCommand(instance: Long, cmd: Array<String>): Int
 
     fun setOptionString(name: String, value: String): Int {
         checkCreated()

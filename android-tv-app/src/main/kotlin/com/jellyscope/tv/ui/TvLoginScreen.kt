@@ -37,19 +37,19 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Text
 import com.jellyscope.core.domain.model.ServerInfo
+import com.jellyscope.core.domain.model.SessionState
 import com.jellyscope.tv.R
 import com.jellyscope.ui.component.launch.JellyScopeBrandMark
 import com.jellyscope.ui.screen.detail.requestFocusSafely
 import com.jellyscope.ui.screen.login.LoginError
-import com.jellyscope.ui.screen.login.LoginEvent
 import com.jellyscope.ui.screen.login.LoginIntent
 import com.jellyscope.ui.screen.login.LoginUiState
 import com.jellyscope.ui.screen.login.LoginViewModel
-import com.jellyscope.ui.screen.login.QuickConnectIntent
 import com.jellyscope.ui.screen.login.QuickConnectUiError
 import com.jellyscope.ui.screen.login.QuickConnectUiState
 import com.jellyscope.ui.screen.login.QuickConnectViewModel
 import com.jellyscope.ui.theme.AmbientLaunchTokens
+import kotlinx.coroutines.flow.StateFlow
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
 import com.jellyscope.ui.component.AdaptiveSpinner as TvSpinner
@@ -57,7 +57,7 @@ import com.jellyscope.ui.component.AdaptiveSpinner as TvSpinner
 @Composable
 fun TvLoginScreen(
     serverInfo: ServerInfo,
-    onLoggedIn: () -> Unit,
+    sessionState: StateFlow<SessionState>,
     onBackToServer: () -> Unit,
     prefillUsername: String,
     prefillPassword: String,
@@ -79,22 +79,8 @@ fun TvLoginScreen(
     // list rather than treating Quick Connect as a cancellable overlay.
     BackHandler(enabled = !state.isSubmitting) { onBackToServer() }
 
-    // Quick Connect is always enabled on this screen: request a code as soon as
-    // the screen opens so it is available beside the password form.
-    LaunchedEffect(Unit) { quickConnectViewModel.accept(QuickConnectIntent.Start) }
-
-    LaunchedEffect(viewModel) {
-        viewModel.eventFlow.collect { event ->
-            when (event) {
-                LoginEvent.Success -> onLoggedIn()
-            }
-        }
-    }
-
-    LaunchedEffect(quickConnectState) {
-        if (quickConnectState == QuickConnectUiState.Success) {
-            onLoggedIn()
-        }
+    LaunchedEffect(viewModel, quickConnectViewModel, sessionState) {
+        viewModel.startQuickConnect(quickConnectViewModel, sessionState)
     }
 
     TvLoginContent(
@@ -102,8 +88,8 @@ fun TvLoginScreen(
         quickConnectState = quickConnectState,
         onUsernameChange = { value -> viewModel.accept(LoginIntent.UpdateUsername(value)) },
         onPasswordChange = { value -> viewModel.accept(LoginIntent.UpdatePassword(value)) },
-        onSubmit = { viewModel.accept(LoginIntent.Submit) },
-        onQuickConnectRestart = { quickConnectViewModel.accept(QuickConnectIntent.Start) },
+        onSubmit = { viewModel.submit(quickConnectViewModel, sessionState) },
+        onQuickConnectRestart = { viewModel.startQuickConnect(quickConnectViewModel, sessionState) },
         modifier = modifier,
     )
 }

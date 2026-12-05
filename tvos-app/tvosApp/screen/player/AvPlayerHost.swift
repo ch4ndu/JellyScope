@@ -41,7 +41,6 @@ struct AvPlayerHost: UIViewControllerRepresentable {
     final class Coordinator {
         private(set) var boundPlayerIdentity: Int64?
         private var appliedMenuKey = ""
-        private var appliedMetadataEpoch: Int64 = -1
         private weak var observedVideoLayer: AVPlayerLayer?
         private var readyForDisplayObservation: NSKeyValueObservation?
         private var observedOutputIdentity: VideoOutputHostIdentity?
@@ -57,7 +56,6 @@ struct AvPlayerHost: UIViewControllerRepresentable {
             invalidate()
             boundPlayerIdentity = identity
             appliedMenuKey = ""
-            appliedMetadataEpoch = -1
             controller.transportBarCustomMenuItems = []
             controller.contextualActions = []
         }
@@ -71,13 +69,11 @@ struct AvPlayerHost: UIViewControllerRepresentable {
                 controller.transportBarCustomMenuItems = AvPlayerMenus.transportMenus(for: state, model: model)
                 controller.contextualActions = AvPlayerMenus.contextualActions(for: state, model: model)
             }
-            if state.planEpoch != appliedMetadataEpoch, let item = controller.player?.currentItem {
-                appliedMetadataEpoch = state.planEpoch
-                metadata.apply(state: state, to: item)
-            }
+            metadata.apply(state: state, to: controller.player)
         }
 
         func invalidate() {
+            metadata.invalidate()
             if let observedOutputIdentity {
                 outputModel?.recordVideoOutputAvailability(observedOutputIdentity, available: false)
             }

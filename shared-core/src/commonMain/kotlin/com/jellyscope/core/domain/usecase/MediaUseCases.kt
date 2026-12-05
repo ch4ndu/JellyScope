@@ -167,7 +167,7 @@ class GetRecentlyAddedUseCase(
 class GetUpcomingEpisodesUseCase(
     private val mediaRepository: MediaRepository,
 ) {
-    suspend operator fun invoke() = mediaRepository.getUpcomingEpisodes()
+    suspend operator fun invoke(forceRefresh: Boolean = false) = mediaRepository.getUpcomingEpisodes(forceRefresh)
 }
 
 class GetFavoritesUseCase(
@@ -206,13 +206,19 @@ class GetLibraryFiltersUseCase(
 class GetGenresUseCase(
     private val mediaRepository: MediaRepository,
 ) {
-    suspend operator fun invoke(parentId: String? = null) = mediaRepository.getGenres(parentId)
+    suspend operator fun invoke(
+        parentId: String? = null,
+        forceRefresh: Boolean = false,
+    ) = mediaRepository.getGenres(parentId, forceRefresh)
 }
 
 class GetStudiosUseCase(
     private val mediaRepository: MediaRepository,
 ) {
-    suspend operator fun invoke(parentId: String? = null) = mediaRepository.getStudios(parentId)
+    suspend operator fun invoke(
+        parentId: String? = null,
+        forceRefresh: Boolean = false,
+    ) = mediaRepository.getStudios(parentId, forceRefresh)
 }
 
 class GetMediaSegmentsUseCase(
@@ -224,7 +230,10 @@ class GetMediaSegmentsUseCase(
 class GetCollectionsUseCase(
     private val mediaRepository: MediaRepository,
 ) {
-    suspend operator fun invoke(parentId: String? = null) = mediaRepository.getCollections(parentId)
+    suspend operator fun invoke(
+        parentId: String? = null,
+        forceRefresh: Boolean = false,
+    ) = mediaRepository.getCollections(parentId, forceRefresh)
 }
 
 class GetLibraryRecommendationSectionUseCase(
@@ -290,7 +299,7 @@ class GetPersonItemsPageUseCase(
 class GetSuggestionsUseCase(
     private val mediaRepository: MediaRepository,
 ) {
-    suspend operator fun invoke() = mediaRepository.getSuggestions()
+    suspend operator fun invoke(forceRefresh: Boolean = false) = mediaRepository.getSuggestions(forceRefresh)
 }
 
 class GetItemsByIdsUseCase(

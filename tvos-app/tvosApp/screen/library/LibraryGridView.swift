@@ -82,7 +82,7 @@ struct LibraryGridView: View {
             else { return }
             lastFocusedCardId = itemId
             lastFocusedIndex = index
-            onLoadMore(index)
+            requestMoreIfNeeded(at: index)
         }
         .onChange(of: focusedGridOwner) { _, owner in
             focusDepartureTask?.cancel()
@@ -128,7 +128,7 @@ struct LibraryGridView: View {
                     .focused($focusedCardId, equals: card.id)
                     .focusedValue(\.libraryGridFocusOwner, true)
                     .onAppear {
-                        onLoadMore(index)
+                        requestMoreIfNeeded(at: index)
                     }
                 }
             }
@@ -175,6 +175,11 @@ struct LibraryGridView: View {
 
     private var itemIdentity: String {
         state.items.map(\.id).joined(separator: ",")
+    }
+
+    private func requestMoreIfNeeded(at index: Int) {
+        guard state.canLoadMore else { return }
+        onLoadMore(index)
     }
 
     private func restoreFocus(using proxy: ScrollViewProxy) {

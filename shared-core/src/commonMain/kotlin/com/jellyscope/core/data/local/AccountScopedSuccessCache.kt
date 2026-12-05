@@ -14,54 +14,79 @@ import kotlinx.coroutines.sync.withLock
  */
 internal class AccountScopedSuccessCache(
     private val serverScopedStoreRegistry: ServerScopedStoreRegistry? = null,
+    private val capacity: Int? = null,
 ) : RefetchableServerCache,
     AccountScopedClearableStore {
     private val mutex = Mutex()
-    private val entries = mutableMapOf<CacheKey, Result<*>>()
+    private val entries = linkedMapOf<CacheKey, Result<*>>()
 
     suspend fun <T> getOrLoad(
         accountIdentity: AccountIdentity,
         boundaryEpoch: Long,
         key: String,
+        forceRefresh: Boolean = false,
         load: suspend () -> Result<T>,
     ): Result<T> {
         val registry = serverScopedStoreRegistry
-        if (registry == null) {
-            return getOrLoadWithoutBoundaryGuard(accountIdentity, key, load)
-        }
         val lease =
-            registry.acquireWorkLease(accountIdentity, boundaryEpoch)
-                ?: return Result.failure(JellyfinApiException.Unauthorized)
-        val cacheKey = CacheKey(accountIdentity, key)
-        cached<T>(cacheKey)?.let { cached -> return cached }
-        val result = load()
-        if (result.isSuccess) {
-            registry.withGuardedLease(lease) {
-                mutex.withLock { entries[cacheKey] = result }
+            if (registry != null) {
+                registry.acquireWorkLease(accountIdentity, boundaryEpoch)
+                    ?: return Result.failure(JellyfinApiException.Unauthorized)
+            } else {
+                null
             }
-        }
-        return result
-    }
-
-    private suspend fun <T> getOrLoadWithoutBoundaryGuard(
-        accountIdentity: AccountIdentity,
-        key: String,
-        load: suspend () -> Result<T>,
-    ): Result<T> {
         val cacheKey = CacheKey(accountIdentity, key)
-        cached<T>(cacheKey)?.let { cached -> return cached }
+        val cachedResult =
+            if (registry != null && lease != null) {
+                // The outer result distinguishes an admitted miss from a retired lease.
+                val lookup =
+                    registry.withGuardedLease(lease) {
+                        Result.success(if (forceRefresh) null else cached<T>(cacheKey))
+                    } ?: return Result.failure(JellyfinApiException.Unauthorized)
+                lookup.getOrThrow()
+            } else if (!forceRefresh) {
+                cached<T>(cacheKey)
+            } else {
+                null
+            }
+        if (cachedResult != null) return cachedResult
         val result = load()
         if (result.isSuccess) {
-            mutex.withLock { entries[cacheKey] = result }
+            if (registry != null && lease != null) {
+                registry.withGuardedLease(lease) { store(cacheKey, result, forceRefresh) }
+            } else {
+                store(cacheKey, result, forceRefresh)
+            }
         }
         return result
     }
 
     private suspend fun <T> cached(cacheKey: CacheKey): Result<T>? =
         mutex.withLock {
+            val result = entries[cacheKey] ?: return@withLock null
+            if (capacity != null) {
+                entries.remove(cacheKey)
+                entries[cacheKey] = result
+            }
             @Suppress("UNCHECKED_CAST")
-            entries[cacheKey] as? Result<T>
+            result as Result<T>
         }
+
+    private suspend fun store(
+        cacheKey: CacheKey,
+        result: Result<*>,
+        forceRefresh: Boolean,
+    ) {
+        mutex.withLock {
+            // An ordinary miss may finish after a refresh has populated this key.
+            if (!forceRefresh && cacheKey in entries) return@withLock
+            entries.remove(cacheKey)
+            entries[cacheKey] = result
+            if (capacity != null && entries.size > capacity) {
+                entries.remove(entries.keys.first())
+            }
+        }
+    }
 
     override suspend fun clearServerScoped() {
         mutex.withLock { entries.clear() }

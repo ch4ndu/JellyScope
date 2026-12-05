@@ -86,7 +86,7 @@ interface MediaRepository {
 
     suspend fun getRecentlyAdded(): Result<List<MediaItem>>
 
-    suspend fun getUpcomingEpisodes(): Result<List<MediaItem>> = Result.success(emptyList())
+    suspend fun getUpcomingEpisodes(forceRefresh: Boolean = false): Result<List<MediaItem>> = Result.success(emptyList())
 
     suspend fun getLibraryItems(request: LibraryItemsRequest): Result<PagedItems> =
         Result.success(
@@ -99,9 +99,15 @@ interface MediaRepository {
 
     suspend fun getLibraryShuffleQueue(request: LibraryShuffleRequest): Result<List<String>> = Result.success(emptyList())
 
-    suspend fun getGenres(parentId: String?): Result<List<LibraryFacet>> = Result.success(emptyList())
+    suspend fun getGenres(
+        parentId: String?,
+        forceRefresh: Boolean = false,
+    ): Result<List<LibraryFacet>> = Result.success(emptyList())
 
-    suspend fun getStudios(parentId: String?): Result<List<LibraryFacet>> = Result.success(emptyList())
+    suspend fun getStudios(
+        parentId: String?,
+        forceRefresh: Boolean = false,
+    ): Result<List<LibraryFacet>> = Result.success(emptyList())
 
     suspend fun getLibraryFilters(parentId: String?): Result<LibraryFacets> = Result.success(LibraryFacets())
 
@@ -110,7 +116,10 @@ interface MediaRepository {
 
     suspend fun getMediaSegments(itemId: String): Result<List<MediaSegment>> = Result.success(emptyList())
 
-    suspend fun getCollections(parentId: String? = null): Result<List<MediaItem>> = Result.success(emptyList())
+    suspend fun getCollections(
+        parentId: String? = null,
+        forceRefresh: Boolean = false,
+    ): Result<List<MediaItem>> = Result.success(emptyList())
 
     suspend fun getCollectionItems(
         collectionId: String,
@@ -143,7 +152,7 @@ interface MediaRepository {
         limit: Int = DEFAULT_DISCOVERY_PAGE_SIZE,
     ): Result<PersonFilmography> = getPersonItems(personId)
 
-    suspend fun getSuggestions(): Result<MediaSuggestions> = Result.success(MediaSuggestions(seedItem = null))
+    suspend fun getSuggestions(forceRefresh: Boolean = false): Result<MediaSuggestions> = Result.success(MediaSuggestions(seedItem = null))
 
     suspend fun getItemsByIds(ids: List<String>): Result<List<MediaItem>> = Result.success(emptyList())
 
