@@ -11,7 +11,7 @@ versioned publishable output in ignored `release-artifacts/`.
 - **JDK 21, installed locally.** Modules select it through `jvmToolchain`; no
   toolchain-download resolver is configured.
 - Android SDK, for either Android shell. Install the platform matching
-  `compileSdk` in the version catalog (currently API 37), plus the side-by-side
+  `compileSdk` and `compileSdkMinor` in the version catalog (API 37.2), plus the side-by-side
   NDK and CMake versions pinned by
   [`android-libmpv/build.gradle.kts`](../android-libmpv/build.gradle.kts).
   Use Android Studio's SDK Manager, including **Show Package Details** for
@@ -20,8 +20,8 @@ versioned publishable output in ignored `release-artifacts/`.
 - Android 7.1 / API 25 or newer for both Android shells, which keeps Fire OS 6
   devices installable. The mpv backend additionally requires API 26+ and
   reports typed unavailability below that.
-- Xcode with the iOS platform, for `ios-app`; additionally the tvOS platform
-  (`xcodebuild -downloadPlatform tvOS`) for `tvos-app`.
+- Kotlin 2.5.0 lists Xcode 27 in its compatibility table. Install the iOS platform
+  for `ios-app` and the tvOS platform (`xcodebuild -downloadPlatform tvOS`) for `tvos-app`.
 - macOS 15 or newer on Apple Silicon for desktop playback and packaging.
 
 Dependencies are pinned in

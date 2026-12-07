@@ -1,18 +1,16 @@
 # Project-built macOS mpv runtime
 
 JellyScope builds the arm64, macOS 15 runtime from the exact upstream inputs in
-`sources-macos-arm64.tsv` using `../build-desktop-mpv-runtime.sh`. The only mpv
-source change is the unmodified upstream CoreAudio patch
-`c5d391adba7bd024954d0df1e0405f5749f4d4ca`. Mach-O install IDs and dependency paths
+`sources-macos-arm64.tsv` using `../build-desktop-mpv-runtime.sh`. The Standard build applies the [upstream non-Vulkan build fix](https://github.com/mpv-player/mpv/commit/f32e7ef1e8cd31378a3fb171ed1fa887f8df501f) from `mpv-no-vulkan.patch`. Mach-O install IDs and dependency paths
 are relocated for packaging and the staged libraries receive ad-hoc signatures.
 Configured release signing replaces those signatures.
 
 | Component | Version or revision | Upstream terms |
 | --- | --- | --- |
-| mpv | 0.41.0 plus the CoreAudio patch above | GPL-2.0-or-later; individual permissive files |
-| FFmpeg | 9.0.2 | GPL-3.0-or-later with the selected GPL/version3 configuration |
-| dav1d | 1.5.4 | BSD-2-Clause |
-| libplacebo | 7.360.1 | LGPL-2.1-or-later |
+| mpv | 0.42.0 | GPL-2.0-or-later; individual permissive files |
+| FFmpeg | 9.1 | GPL-3.0-or-later with the selected GPL/version3 configuration |
+| dav1d | 1.5.5 | BSD-2-Clause |
+| libplacebo | 7.387.0 | LGPL-2.1-or-later; bundled `3rdparty/json.h` is dedicated to the public domain under the Unlicense |
 | libass | 0.17.5 | ISC |
 | FreeType | 2.14.3 | FTL or GPL-2.0-or-later; included driver notices |
 | HarfBuzz | 14.5.1 | Old MIT; Microsoft MIT and Unicode notices |
@@ -29,7 +27,7 @@ Configured release signing replaces those signatures.
 | Jinja | 15206881c006c79667fe5154fe80c01c65410679 | BSD-3-Clause; build-only |
 | MarkupSafe | 297fc8e356e6836a62087949245d09a28e9f1b13 | BSD-3-Clause; build-only |
 | fast_float | 97b54ca9e75f5303507699d27c6b4f4efe4641a1 | MIT or Apache-2.0 or BSL-1.0; embedded headers |
-| Vulkan-Headers | 450bd2232225d6c7728a4108055ac2e37cef6475 | Apache-2.0 C headers; some archive files Apache-2.0 or MIT; `parse_dependency.py` MIT |
+| Vulkan-Headers | 74d8a6cb930c68ef617b202c3ff3c59d919e086b | Apache-2.0 C headers; some archive files Apache-2.0 or MIT; `parse_dependency.py` MIT |
 | Meson | 1.12.1 | Apache-2.0; build-only |
 
 Vulkan-Headers supplies the compile-time declarations required by libplacebo's

@@ -16,10 +16,19 @@ kotlin {
 
     android {
         namespace = "com.jellyscope.ui.foundation"
-        compileSdk =
-            libs.versions.compileSdk
-                .get()
-                .toInt()
+        compileSdk {
+            version =
+                release(
+                    libs.versions.compileSdk
+                        .get()
+                        .toInt(),
+                ) {
+                    minorApiLevel =
+                        libs.versions.compileSdkMinor
+                            .get()
+                            .toInt()
+                }
+        }
         minSdk =
             libs.versions.minSdk
                 .get()
@@ -46,7 +55,7 @@ kotlin {
             api(compose.runtime)
             implementation(compose.components.resources)
             implementation(compose.foundation)
-            implementation(compose.material3)
+            implementation(libs.compose.material3)
             implementation(compose.materialIconsExtended)
             implementation(compose.ui)
             implementation(libs.jetbrains.lifecycle.runtime.compose)

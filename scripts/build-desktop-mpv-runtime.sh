@@ -82,12 +82,13 @@ export LDFLAGS="-arch arm64 -mmacosx-version-min=15.0 -isysroot $sdk -L$prefix/l
 export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig:$prefix/share/pkgconfig"
 mkdir -p "$work/identity" "$work/src" "$work/build" "$prefix" "$cache_root/archives"
 cp "$0" "$script_dir/prepare-desktop-mpv-bundle.sh" "$work/identity/"
-cp "$notices/sources-macos-arm64.tsv" "$notices/manifest-mpv-0.41.0-macos15-arm64.txt" "$work/identity/"
+cp "$notices/sources-macos-arm64.tsv" "$notices/manifest-mpv-0.42.0-macos15-arm64.txt" "$work/identity/"
+cp "$notices/mpv-no-vulkan.patch" "$work/identity/"
 sources="$notices/sources-macos-arm64.tsv"
 overlay=""
 if [[ "$variant" == metal ]]; then
     mkdir "$work/identity/metal"
-    cp "$metal_notices/sources-macos-arm64.tsv" "$metal_notices/manifest-mpv-metal-0.41.0-macos15-arm64.txt" \
+    cp "$metal_notices/sources-macos-arm64.tsv" "$metal_notices/manifest-mpv-metal-0.42.0-macos15-arm64.txt" \
         "$metal_notices/mpvkit-moltenvk.patch" "$metal_notices/metal-context-resize.patch" \
         "$metal_notices/ATTRIBUTION.md" "$work/identity/metal/"
     # Metal rows add to the base graph and replace same-named base rows (only Vulkan-Headers).
@@ -129,7 +130,6 @@ while IFS=$'\t' read -r component version url archive unpack destination role li
         curl --fail --location --silent --show-error "$url" --output "$work/$archive"
         mv "$work/$archive" "$cached"
     fi
-    [[ "$role" != patch ]] || continue
     row_notices="$notices/licenses/$component"
     [[ "$overlay " != *" $component "* ]] || row_notices="$metal_notices/licenses/$component"
     # The repository patch must equal the pinned MPVKit member; the snapshot is not unpacked.
@@ -173,13 +173,12 @@ with tarfile.open(archive) as t:
     staging.rmdir()
 PY
 done < "$sources"
-patch_file="$cache_root/archives/mpv-coreaudio-c5d391adba7bd024954d0df1e0405f5749f4d4ca.patch"
-grep -q '^From c5d391adba7bd024954d0df1e0405f5749f4d4ca ' "$patch_file" || die "Unexpected CoreAudio patch identity"
-patch -d "$work/src/mpv" -p1 < "$patch_file"
 if [[ "$variant" == metal ]]; then
     # The MPVKit context (bound to its pinned member above), then the local resize repair.
     patch -d "$work/src/mpv" -p1 < "$metal_notices/mpvkit-moltenvk.patch"
     patch -d "$work/src/mpv" -p1 < "$metal_notices/metal-context-resize.patch"
+else
+    patch -d "$work/src/mpv" -p1 < "$notices/mpv-no-vulkan.patch"
 fi
 meson=(python3 "$work/src/meson/meson.py")
 jobs="$(sysctl -n hw.ncpu)"
@@ -358,7 +357,7 @@ if [[ "$variant" == metal ]]; then
     # Metal-only notices, attribution supplement, sources and patches beside the shared base notices.
     mkdir "$stage/mpv-notices/metal"
     cp -R "$metal_notices/licenses" "$metal_notices/sources-macos-arm64.tsv" \
-        "$metal_notices/manifest-mpv-metal-0.41.0-macos15-arm64.txt" "$metal_notices/mpvkit-moltenvk.patch" \
+        "$metal_notices/manifest-mpv-metal-0.42.0-macos15-arm64.txt" "$metal_notices/mpvkit-moltenvk.patch" \
         "$metal_notices/metal-context-resize.patch" "$metal_notices/ATTRIBUTION.md" "$stage/mpv-notices/metal/"
     cp "$work/moltenvk-external-settings.txt" "$work/moltenvk-external-build.log" "$work/moltenvk-package-settings.txt" \
         "$work/moltenvk-package-build.log" "$work/glslang-build.txt" "$prefix/lib/pkgconfig/vulkan.pc" "$stage/mpv-notices/build/"

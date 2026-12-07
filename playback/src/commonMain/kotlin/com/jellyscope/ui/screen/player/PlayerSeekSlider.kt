@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -140,8 +141,11 @@ internal fun SeekSlider(
                     }
                 },
     ) {
+        val seekState =
+            remember(maxPosition) { SliderState(trackRange = 0f..maxPosition.toFloat()) }
+        seekState.value = positionMs.coerceIn(0L, maxPosition).toFloat()
         Slider(
-            value = positionMs.coerceIn(0L, maxPosition).toFloat(),
+            state = seekState,
             onValueChange = { value ->
                 val scrubPosition = value.toLong().coerceIn(0L, maxPosition)
                 latestScrubPositionMs = scrubPosition
@@ -153,7 +157,6 @@ internal fun SeekSlider(
                 commitLatestScrubPosition()
             },
             interactionSource = interactionSource,
-            valueRange = 0f..maxPosition.toFloat(),
             modifier =
                 Modifier
                     .fillMaxWidth()

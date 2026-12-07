@@ -341,7 +341,7 @@ class AndroidDeviceProfileProviderTest {
         val matrix = androidLibVlcCapabilityMatrix()
         val capabilities = matrix.toDeviceDecodingCapabilities()
 
-        assertEquals("3.7.7", matrix.engineVersion)
+        assertEquals("3.7.8", matrix.engineVersion)
         assertTrue("mkv" in matrix.supportedContainers)
         assertTrue("hevc" in matrix.supportedVideoCodecs)
         assertTrue("av1" in matrix.supportedVideoCodecs)

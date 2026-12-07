@@ -10,7 +10,7 @@ Technical contracts: [engineering](../engineering/launcher.md) and [plugin refer
 
 - Targets Android TV, Google TV and Android-based Fire OS on **Android API 25+**;
   ARMv7, ARM64 and x86_64 builds. Vega OS and Fire OS 5/API 22 are excluded.
-- The optional plugin targets **Jellyfin Server 12.3**. Other versions are unqualified.
+- The optional plugin targets **Jellyfin Server 12.4**. Other versions are unqualified.
 - There is no published launcher release. Local builds have limited device
   testing; setting the launcher as Home does not work on every firmware. See
   [support and verification limits](../engineering/launcher-verification.md).
@@ -90,7 +90,7 @@ use its layouts. The updated launcher also works with the previous plugin.
 4. Restart Jellyfin. In its administrator dashboard, open **Plugins**, confirm
    **JellyScope Launcher** is loaded/enabled, then open its configuration page.
    If absent or failed, inspect server startup logs, version and file permissions.
-   `meta.json` is not packaged; 12.3 loader behavior remains unqualified.
+   `meta.json` is not packaged; 12.4 loader behavior remains unqualified.
    Copying the DLL does not prove loading. Never force incompatible plugins Active.
 5. Save a small layout, then use **Refresh library** in Jellyfin account. Confirm
    **Current server configuration** and the expected rows. Also check a restricted

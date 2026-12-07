@@ -352,7 +352,7 @@ its apps list, then connect. Select it as Home only if desired and supported.
 
 ## Build the server plugin
 
-The plugin targets Jellyfin Server 12.3 (`Jellyfin.Controller` 12.3.0) and .NET 10.
+The plugin targets Jellyfin Server 12.4 (`Jellyfin.Controller` 12.4.0) and .NET 10.
 Other server versions and live installation remain unqualified. From the repository root:
 
 ```sh

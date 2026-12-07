@@ -80,27 +80,24 @@ try:
             need('PENDING' not in '\t'.join(row.values()), 'Unreviewed source/license input: '+row['component'])
             p = {'mpv':mpv_cache,'mpv-metal':metal_cache}[family]/row['archive'] if family != 'vlc-contrib' else fetch(row['url'],row['archive'])
             need(p.is_file() and not p.is_symlink(), 'Missing exact source input: '+row['archive'])
-            if row.get('role') == 'patch':
-                need(p.read_bytes().startswith(('From '+row['version']+' ').encode()), 'CoreAudio patch identity mismatch')
-            else:
-                with tarfile.open(p) as t:
-                    root = row['unpack-root']
-                    need(all(m.name.split('/')[0] == root for m in t.getmembers()), 'Source archive root mismatch: '+row['component'])
-                    # These upstream archives use roots without a version suffix.
-                    version_member = {'live555':'liveMedia/include/liveMedia_version.hh', 'mad':'CMakeLists.txt'}.get(row['component']) if family == 'vlc-contrib' else None
-                    if version_member:
-                        need(row['version'].encode() in t.extractfile(root+'/'+version_member).read(), 'Source version declaration mismatch: '+row['component'])
-                    for member in row['license-members'].split(','):
-                        need(t.extractfile(root+'/'+member).read() == (notice/'licenses'/row['component']/member).read_bytes(), 'Source/notice mismatch: '+row['component']+'/'+member)
-                    if family == 'mpv-metal' and row['component'] == 'mpvkit-patch':
-                        need(t.extractfile(root+'/'+MPVKIT_PATCH).read() == (metal_notice/'mpvkit-moltenvk.patch').read_bytes(), 'MPVKit context patch differs from its pinned upstream member')
-            if family == 'vlc-contrib':
-                need(row['contrib-rule'] in vlc_rules, 'Missing corresponding VLC contrib recipe')
-                tokens = [row['version']]
-                if row['component'] in ('ffmpeg','gnutls'):
-                    major, revision = row['version'].rsplit('.',1)
-                    tokens = [f'FFMPEG_MAJVERSION := {major}',f'FFMPEG_REVISION := {revision}'] if row['component'] == 'ffmpeg' else [f'GNUTLS_MAJVERSION := {major}',f'GNUTLS_VERSION := $(GNUTLS_MAJVERSION).{revision}']
-                need(all(token.encode() in vlc_rules[row['contrib-rule']] for token in tokens), 'VLC contrib recipe version mismatch: '+row['component'])
+            with tarfile.open(p) as t:
+                root = row['unpack-root']
+                need(all(m.name.split('/')[0] == root for m in t.getmembers()), 'Source archive root mismatch: '+row['component'])
+                # These upstream archives use roots without a version suffix.
+                version_member = {'live555':'liveMedia/include/liveMedia_version.hh', 'mad':'CMakeLists.txt'}.get(row['component']) if family == 'vlc-contrib' else None
+                if version_member:
+                    need(row['version'].encode() in t.extractfile(root+'/'+version_member).read(), 'Source version declaration mismatch: '+row['component'])
+                for member in row['license-members'].split(','):
+                    need(t.extractfile(root+'/'+member).read() == (notice/'licenses'/row['component']/member).read_bytes(), 'Source/notice mismatch: '+row['component']+'/'+member)
+                if family == 'mpv-metal' and row['component'] == 'mpvkit-patch':
+                    need(t.extractfile(root+'/'+MPVKIT_PATCH).read() == (metal_notice/'mpvkit-moltenvk.patch').read_bytes(), 'MPVKit context patch differs from its pinned upstream member')
+        if family == 'vlc-contrib':
+            need(row['contrib-rule'] in vlc_rules, 'Missing corresponding VLC contrib recipe')
+            tokens = [row['version']]
+            if row['component'] in ('ffmpeg','gnutls'):
+                major, revision = row['version'].rsplit('.',1)
+                tokens = [f'FFMPEG_MAJVERSION := {major}',f'FFMPEG_REVISION := {revision}'] if row['component'] == 'ffmpeg' else [f'GNUTLS_MAJVERSION := {major}',f'GNUTLS_VERSION := $(GNUTLS_MAJVERSION).{revision}']
+            need(all(token.encode() in vlc_rules[row['contrib-rule']] for token in tokens), 'VLC contrib recipe version mismatch: '+row['component'])
             inputs[family].append(p)
     if mode == '--verify-native-inputs':
         print('Verified exact native source archives, recipes, notices and packaged runtime versions')

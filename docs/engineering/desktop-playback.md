@@ -246,7 +246,7 @@ Standard and packaged Metal, including Gradle development runs, use pinned-engin
 evidence and add 35 exact PCM names. Explicit development Metal overrides and
 non-macOS/system libraries use static evidence with no PCM declaration. A missing
 Standard bundle remains a load-time error rather than preventing startup.
-The bundled FFmpeg 9.0.2 qualification establishes static decoder registration,
+The bundled FFmpeg 9.1 qualification establishes static decoder registration,
 not container demuxing, audible output, channel mapping or runtime acceptance.
 Requalify the PCM names when the FFmpeg version or shared configure line changes.
 LibVLC keeps static evidence and unknown finite limits. The bundled

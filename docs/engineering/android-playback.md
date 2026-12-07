@@ -395,7 +395,7 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   events from old media delivered to a newly installed listener remain a
   device-validation residual.
 - Android LibVLC declares ALAC, MLP, TrueHD and exact `pcm_*` input names
-  qualified against members of the pinned `libvlc-all` 3.7.7 AAR on arm64-v8a,
+  qualified against members of the pinned `libvlc-all` 3.7.8 AAR on arm64-v8a,
   armeabi-v7a and x86_64. Static module registration, VLC audio fourcc mappings
   and libavcodec decoder registration establish compiled avcodec routes for
   this subset; the other seven audio declarations were not requalified.
@@ -408,7 +408,7 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   label, dimensions, frame rate, and lost-picture count. Before media assignment
   it also emits one Info-priority `backend-readiness` record with the closed
   bounded-dav1d policy and frame-thread value. Production diagnostics can prove
-  the applied option and stream codec, but libvlc-android 3.7.7 exposes no public
+  the applied option and stream codec, but libvlc-android 3.7.8 exposes no public
   API for the native decoder module that actually opened; they must not claim
   `dav1d` as an observed decoder. LibVLC bandwidth is intentionally left unknown
   because the API does not document the unit of `inputBitrate`; the debug overlay
@@ -464,7 +464,7 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   and E-AC-3 support checks behind a non-throwing process cache. An unavailable,
   unsupported, linkage-failing, or throwing probe leaves Media3 on its prior
   platform-only audio profile.
-- Android LibVLC 3.7.7 receives only `CredentialOriginGuard.authorizedUrl`
+- Android LibVLC 3.7.8 receives only `CredentialOriginGuard.authorizedUrl`
   output: same-origin HTTP(S), no userinfo, inbound auth-query stripping, and
   exactly one current `ApiKey`. Legacy inbound spellings such as `api_key` are
   still stripped before the current value is appended. Local subtitle files

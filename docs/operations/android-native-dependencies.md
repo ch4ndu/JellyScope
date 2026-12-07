@@ -86,7 +86,7 @@ graph still require the complete license record. The distributed graph
 includes mpv, FFmpeg with GPL and version-3 code enabled, dav1d, libplacebo,
 libass, font/subtitle libraries, mbedTLS, Lua, and the NDK C++ runtime. The apps
 also package the GPL-3.0 Jellyfin Media3 FFmpeg decoder `1.9.0+1` and LGPL-2.1
-LibVLC `3.7.7`. Their records stay in the same Android manifest so the release
+LibVLC `3.7.8`. Their records stay in the same Android manifest so the release
 has one native notice set. The exact component, version, license, source URL, wrapper patch, and
 corresponding-source route are listed in
 [`ATTRIBUTION.md`](../../scripts/android-mpv-bundle/ATTRIBUTION.md) and

@@ -42,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -529,8 +530,11 @@ private fun PlayerControlStrip(
                         onToggleMute()
                     },
                 )
+                val volumeState =
+                    remember { SliderState(trackRange = MIN_VOLUME_PERCENT.toFloat()..MAX_VOLUME_PERCENT.toFloat()) }
+                volumeState.value = sliderValue
                 Slider(
-                    value = sliderValue,
+                    state = volumeState,
                     onValueChange = { value ->
                         sliderValue = value
                         if (sliderMuted) {
@@ -548,7 +552,6 @@ private fun PlayerControlStrip(
                         pendingVolumePublish.cancel()
                         onSetVolume(sliderValue.roundToInt())
                     },
-                    valueRange = MIN_VOLUME_PERCENT.toFloat()..MAX_VOLUME_PERCENT.toFloat(),
                     interactionSource = volumeInteractionSource,
                     modifier =
                         Modifier

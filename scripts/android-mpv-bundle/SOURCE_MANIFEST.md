@@ -57,8 +57,8 @@ source tree, not relative to this packaged notice:
 3. Jellyfin's Media3 FFmpeg decoder source at tag `v1.9.0+1`, commit
    `af9ee4e26b2045e3ea6f2ebf4a18ac8ebfeae396`, including its upstream build
    instructions: https://github.com/jellyfin/jellyfin-androidx-media/tree/af9ee4e26b2045e3ea6f2ebf4a18ac8ebfeae396.
-4. VideoLAN's `libvlc-all:3.7.7`: JNI source and its `libvlc/patches` at
-   https://code.videolan.org/videolan/libvlcjni/-/tree/0b8dc65efb203c86a0476bc337ddd99ecf1c0ef6,
+4. VideoLAN's `libvlc-all:3.7.8`: JNI source and its `libvlc/patches` at
+   https://code.videolan.org/videolan/libvlcjni/-/tree/0c32e70aff29b01a67f5c734f9f7fd72070bbe7b,
    applied to VLC base
    https://code.videolan.org/videolan/vlc/-/tree/84177b2273abc5c4300234e6e18b55a4d2dd5a03.
    Preserve that revision's build instructions and the VLC `contrib` recipes.

@@ -1,21 +1,20 @@
 # Exact native source inputs retained beside the macOS arm64 release.
-bundle-id=macos15-arm64-mpv-0.41.0-vlc-3.0.24
+bundle-id=macos15-arm64-mpv-0.42.0-vlc-3.0.24
 vlc-version=3.0.24
 vlc-revision=3.0.24-rc1-0-g6de05adcba
 vlc-archive=vlc-3.0.24.tar.xz
 vlc-url=https://download.videolan.org/pub/videolan/vlc/3.0.24/vlc-3.0.24.tar.xz
 vlc-contrib-archive=vlc-contrib-3.0.24-sources.tar.gz
 vlc-contrib-manifest=scripts/vlc-bundle/sources-3.0.24.tsv
-desktop-mpv-archive=desktop-mpv-0.41.0-sources.tar.gz
+desktop-mpv-archive=desktop-mpv-0.42.0-sources.tar.gz
 desktop-mpv-manifest=scripts/desktop-mpv-bundle/sources-macos-arm64.tsv
-mpv-version=0.41.0
-ffmpeg-version=9.0.2
-dav1d-version=1.5.4
-mpv-coreaudio-patch=c5d391adba7bd024954d0df1e0405f5749f4d4ca
+mpv-version=0.42.0
+ffmpeg-version=9.1
+dav1d-version=1.5.5
 # Both Standard and Metal source graphs are required for macOS distribution.
-desktop-mpv-metal-archive=desktop-mpv-metal-0.41.0-sources.tar.gz
+desktop-mpv-metal-archive=desktop-mpv-metal-0.42.0-sources.tar.gz
 desktop-mpv-metal-manifest=scripts/desktop-mpv-metal/sources-macos-arm64.tsv
-desktop-mpv-metal-abi-manifest=scripts/desktop-mpv-metal/manifest-mpv-metal-0.41.0-macos15-arm64.txt
+desktop-mpv-metal-abi-manifest=scripts/desktop-mpv-metal/manifest-mpv-metal-0.42.0-macos15-arm64.txt
 desktop-mpv-metal-moltenvk-version=1.4.2
 desktop-mpv-metal-moltenvk-revision=db66022459ffb663aa2b50f6b018bc2e124f5edf
 desktop-mpv-metal-glslang-revision=7a47e2531cb334982b2a2dd8513dca0a3de4373d

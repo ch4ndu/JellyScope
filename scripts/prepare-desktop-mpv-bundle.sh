@@ -21,7 +21,7 @@ scripts, dest = pathlib.Path(scripts), pathlib.Path(dest)
 metal = variant == 'metal'
 notice = scripts/'desktop-mpv-bundle'
 metal_notice = scripts/'desktop-mpv-metal'
-manifest = metal_notice/'manifest-mpv-metal-0.41.0-macos15-arm64.txt' if metal else notice/'manifest-mpv-0.41.0-macos15-arm64.txt'
+manifest = metal_notice/'manifest-mpv-metal-0.42.0-macos15-arm64.txt' if metal else notice/'manifest-mpv-0.42.0-macos15-arm64.txt'
 # Metal-only records retained under mpv-notices/metal and build/identity/metal.
 METAL_RECORDS = ['sources-macos-arm64.tsv', manifest.name, 'mpvkit-moltenvk.patch', 'metal-context-resize.patch', 'ATTRIBUTION.md']
 def need(ok, message):
@@ -145,8 +145,8 @@ symbols = set(re.findall(r'\b_mpv_[A-Za-z0-9_]+', run('xcrun','nm','-gU',dest/'l
 for symbol in ['create','initialize','terminate_destroy','error_string','set_option_string','set_property_string','get_property','get_property_string','free','command','wait_event','render_context_create','render_context_render','render_context_set_update_callback','render_context_update','render_context_free']:
     need('_mpv_'+symbol in symbols, 'Missing JNA client/render entrypoint: mpv_'+symbol)
 # Inspect actual native string constants without loading any installed runtime.
-versions = [('mpv', 'libmpv.2.dylib', rb'(?:mpv )?v?0\.41\.0'),
-            ('ffmpeg', 'libavutil.61.dylib', rb'9\.0\.2'), ('dav1d', 'libdav1d.7.dylib', rb'1\.5\.4')]
+versions = [('mpv', 'libmpv.2.dylib', rb'(?:mpv )?v?0\.42\.0'),
+            ('ffmpeg', 'libavutil.61.dylib', rb'9\.1'), ('dav1d', 'libdav1d.7.dylib', rb'1\.5\.5')]
 evidence = []
 for component, library, pattern in versions:
     strings = (dest/library).read_bytes().split(b'\0')
@@ -164,7 +164,7 @@ for p in notice.rglob('*'):
     if p.is_file(): need((dest/'mpv-notices'/p.relative_to(notice)).read_bytes() == p.read_bytes(), 'Packaged mpv notice/source inventory differs: '+p.name)
 for name in ['build-desktop-mpv-runtime.sh', 'prepare-desktop-mpv-bundle.sh']:
     need((build/'identity'/name).read_bytes() == (scripts/name).read_bytes(), 'Native recipe differs from the candidate')
-for name in ['sources-macos-arm64.tsv','manifest-mpv-0.41.0-macos15-arm64.txt']:
+for name in ['sources-macos-arm64.tsv','manifest-mpv-0.42.0-macos15-arm64.txt','mpv-no-vulkan.patch']:
     need((build/'identity'/name).read_bytes() == (notice/name).read_bytes(), 'Native identity differs from the candidate')
 if metal:
     for p in [*(metal_notice/'licenses').rglob('*'), *(metal_notice/name for name in METAL_RECORDS)]:

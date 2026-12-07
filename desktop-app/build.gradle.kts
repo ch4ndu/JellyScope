@@ -162,7 +162,7 @@ val macosApiKeyNotarizationConfigured =
 val desktopStaticAppResourcesDir = layout.projectDirectory.dir("src/main/desktopResources")
 val preparedDesktopAppResourcesDir = layout.buildDirectory.dir("preparedDesktopAppResources")
 val desktopMpvManifestFile =
-    rootProject.layout.projectDirectory.file("scripts/desktop-mpv-bundle/manifest-mpv-0.41.0-macos15-arm64.txt")
+    rootProject.layout.projectDirectory.file("scripts/desktop-mpv-bundle/manifest-mpv-0.42.0-macos15-arm64.txt")
 val desktopInitialPlaybackItemId =
     providers
         .systemProperty("jellyscope.desktop.initialPlaybackItemId")

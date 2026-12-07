@@ -45,10 +45,19 @@ private val extractPinnedMpvNative =
 
 android {
     namespace = "dev.jdtech.mpv"
-    compileSdk =
-        libs.versions.compileSdk
-            .get()
-            .toInt()
+    compileSdk {
+        version =
+            release(
+                libs.versions.compileSdk
+                    .get()
+                    .toInt(),
+            ) {
+                minorApiLevel =
+                    libs.versions.compileSdkMinor
+                        .get()
+                        .toInt()
+            }
+    }
     ndkVersion = "29.0.14206865"
 
     defaultConfig {

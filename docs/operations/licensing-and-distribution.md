@@ -83,7 +83,7 @@ checks the final APKs for the recorded native libraries and release metadata.
 ### Launcher server plugin
 
 Owned `jellyfin-launcher-plugin` source remains MPL-2.0. Its independently built
-artifact depends on `Jellyfin.Controller` 12.3.0 and is treated as a GPL Larger
+artifact depends on `Jellyfin.Controller` 12.4.0 and is treated as a GPL Larger
 Work under this distribution policy, with owned files additionally available
 under the applicable GPL terms through MPL-2.0 Section 3.3. This does not add
 server dependencies to the Android launcher or change third-party licensing.
@@ -135,7 +135,7 @@ inventory review rather than an automatic catalog-derived approval. Other
 release targets remain blocked in the global inventory until their own runtime
 graphs are reviewed.
 
-The macOS 15+ arm64 package builds mpv 0.41.0, FFmpeg 9.0.2, dav1d 1.5.4 and
+The macOS 15+ arm64 package builds mpv 0.42.0, FFmpeg 9.1, dav1d 1.5.5 and
 their complete selected dependency graph from pinned upstream source. The
 same-repository recipe, exact source/patch inputs, library inventory and original
 component notices are owned by

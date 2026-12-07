@@ -41,10 +41,10 @@ required_files=(
     platform-notices/macos-mpv/ATTRIBUTION.md
     platform-notices/macos-mpv/licenses/mpv/LICENSE.GPL
     platform-notices/macos-mpv/licenses/ffmpeg/COPYING.GPLv3
-    platform-notices/macos-mpv/manifest-mpv-0.41.0-macos15-arm64.txt
+    platform-notices/macos-mpv/manifest-mpv-0.42.0-macos15-arm64.txt
     platform-notices/macos-mpv/sources-macos-arm64.tsv
     platform-notices/macos-mpv-metal/sources-macos-arm64.tsv
-    platform-notices/macos-mpv-metal/manifest-mpv-metal-0.41.0-macos15-arm64.txt
+    platform-notices/macos-mpv-metal/manifest-mpv-metal-0.42.0-macos15-arm64.txt
     platform-notices/macos-mpv-metal/mpvkit-moltenvk.patch
     platform-notices/macos-mpv-metal/metal-context-resize.patch
     dependency-inputs/macos-source-manifest.txt

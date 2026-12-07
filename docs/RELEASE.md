@@ -168,13 +168,13 @@ troubleshooting one stage in isolation.
    the `/Applications` symlink, app, icon, and iconset before signing.
 
    Release-DMG production stages `JellyScope-source-<revision>.tar.gz`,
-   `vlc-3.0.24.tar.xz`, `desktop-mpv-0.41.0-sources.tar.gz`,
+   `vlc-3.0.24.tar.xz`, `desktop-mpv-0.42.0-sources.tar.gz`,
    `vlc-contrib-3.0.24-sources.tar.gz`, and `SOURCE_MANIFEST.txt` in
    `desktop-app/build/compose/binaries/main-release/dmg/` beside the DMG. The
    maintained script validates, moves and version-renames them. The mpv archive
-   retains all native source inputs, the upstream CoreAudio patch, recipe and
+   retains all native source inputs, the build recipe and
    actual build records. The Metal runtime also stages
-   `desktop-mpv-metal-0.41.0-sources.tar.gz` with its matching sources, patches,
+   `desktop-mpv-metal-0.42.0-sources.tar.gz` with its matching sources, patches,
    notices and build records. VLC's source archive supplies its build rules and
    patches; the contrib archive retains the selected dependency sources and
    matching notices. Collection validates the packaged runtimes and source

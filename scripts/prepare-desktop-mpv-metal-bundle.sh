@@ -19,7 +19,7 @@ python3 - "$script_dir" "$mode" "$candidate" "$resources" <<'PY'
 import os, pathlib, shutil, subprocess, sys, tempfile
 scripts, mode, candidate, resources = sys.argv[1:]
 scripts, resources = pathlib.Path(scripts), pathlib.Path(resources)
-manifest = scripts/'desktop-mpv-metal/manifest-mpv-metal-0.41.0-macos15-arm64.txt'
+manifest = scripts/'desktop-mpv-metal/manifest-mpv-metal-0.42.0-macos15-arm64.txt'
 # Unchanged owner line: earlier script-owned staging stays replaceable and removable.
 OWNER = 'owner=jellyscope-desktop-mpv-metal\n'
 MARKER = 'mpv-metal-runtime.txt'

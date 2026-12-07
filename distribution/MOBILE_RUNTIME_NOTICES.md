@@ -14,7 +14,8 @@ players and codec libraries remain covered by their platform manifests.
 | Koin | Android, iOS | Apache-2.0 | https://github.com/InsertKoinIO/koin |
 | Coil | Android, iOS | Apache-2.0 | https://github.com/coil-kt/coil |
 | Touchlab Kermit and Stately | Android, iOS | Apache-2.0 | https://github.com/touchlab/Kermit and https://github.com/touchlab/Stately |
-| OkHttp and Okio | Android, iOS where resolved | Apache-2.0 | https://github.com/square/okhttp and https://github.com/square/okio |
+| OkHttp and Okio | Android, iOS where resolved | Apache-2.0 | https://github.com/lysine-dev/okhttp and https://github.com/lysine-dev/okio |
+| Kaml, SnakeYAML Engine KMP, and URL Encoder | Android and iOS where resolved | Apache-2.0 | https://github.com/charleskorn/kaml, https://github.com/krzema12/snakeyaml-engine-kmp, and https://github.com/ethauvin/urlencoder |
 | Android desugared JDK libraries | Android | GPL-2.0 with Classpath Exception | https://github.com/google/desugar_jdk_libs |
 | JetBrains annotations, JSpecify, and Guava listenable-future marker | Android | Apache-2.0 | https://github.com/JetBrains/java-annotations, https://github.com/jspecify/jspecify, and https://github.com/google/guava |
 | AndroidX bundled SQLite | Android, iOS | Apache-2.0 wrapper; SQLite is public domain | https://android.googlesource.com/platform/frameworks/support and https://sqlite.org/copyright.html |

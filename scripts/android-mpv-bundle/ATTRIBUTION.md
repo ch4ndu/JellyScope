@@ -31,7 +31,7 @@ checks the release APK package contents.
 | JellyScope Android wrapper patch | in-repository `android-libmpv` | Upstream MIT wrapper with MPL-2.0 project integration | `android-libmpv/UPSTREAM.md` at the JellyScope revision identified by [SOURCE_MANIFEST.md](SOURCE_MANIFEST.md) |
 | Android NDK libc++ runtime | 29.0.14206865 | Apache-2.0 with LLVM exception | https://android.googlesource.com/toolchain/llvm-project/ |
 | Jellyfin Media3 FFmpeg decoder | 1.9.0+1 | GPL-3.0 | https://github.com/jellyfin/jellyfin-androidx-media/tree/af9ee4e26b2045e3ea6f2ebf4a18ac8ebfeae396 |
-| LibVLC Android | 3.7.7; embedded VLC `3.0.24-35`, dav1d 1.5.4 | LGPL-2.1 | [JNI and VLC patches](https://code.videolan.org/videolan/libvlcjni/-/tree/0b8dc65efb203c86a0476bc337ddd99ecf1c0ef6), [VLC base](https://code.videolan.org/videolan/vlc/-/tree/84177b2273abc5c4300234e6e18b55a4d2dd5a03); exact per-ABI revisions in `manifest-1.0.0.txt` |
+| LibVLC Android | 3.7.8; embedded VLC `3.0.24-35`, dav1d 1.5.4 | LGPL-2.1 | [JNI and VLC patches](https://code.videolan.org/videolan/libvlcjni/-/tree/0c32e70aff29b01a67f5c734f9f7fd72070bbe7b), [VLC base](https://code.videolan.org/videolan/vlc/-/tree/84177b2273abc5c4300234e6e18b55a4d2dd5a03); exact per-ABI revisions in `manifest-1.0.0.txt` |
 
 ## License-file coverage
 

@@ -207,7 +207,7 @@ val androidLibVlcDeviceProfileDeclaration =
     DeviceProfileDeclaration(
         containers = listOf("avi", "mkv", "mov", "mp4", "mpegts", "ts", "webm"),
         videoCodecs = listOf("h264", "hevc", "mpeg1video", "mpeg2video", "vp8", "vp9", "av1"),
-        // For the pinned libvlc-all 3.7.7 AAR, alac, mlp, truehd and every
+        // For the pinned libvlc-all 3.7.8 AAR, alac, mlp, truehd and every
         // listed pcm_* name have a compiled avcodec route to a registered
         // libavcodec decoder in all three shipped Android ABIs. MLP stays
         // distinct from TrueHD. That static check does not establish which
@@ -265,7 +265,7 @@ val desktopMpvDeviceProfileDeclaration =
         audioCodecs = listOf("aac", "mp3", "flac", "ac3", "eac3", "opus", "vorbis", "dts", "dca", "truehd", "mp2"),
     )
 
-// For FFmpeg 9.0.2, shared by bundled Standard and Metal, every name below is
+// For FFmpeg 9.1, shared by bundled Standard and Metal, every name below is
 // an exact FFmpeg codec_name with a registered libavcodec decoder. That static
 // decoder registration check does not establish demuxing, audible output,
 // channel mapping or runtime acceptance. Requalify when the FFmpeg version or

@@ -3,13 +3,11 @@
 This document supplements the Standard runtime attribution. In the Metal
 runtime notices and its source sidecar, that Standard `ATTRIBUTION.md` is
 retained unchanged one directory above this supplement's `metal/ATTRIBUTION.md`
-copy. The Standard document describes only the Standard graph. Its statements that the CoreAudio patch is the only mpv
-source change and that Vulkan is disabled do not apply to the Metal graph.
+copy. The Standard document describes only the Standard graph. The Metal variant enables Vulkan and carries two mpv patches.
 
-The Metal graph uses the Standard mpv 0.41.0, FFmpeg 9.0.2 and transitive source
+The Metal graph uses the Standard mpv 0.42.0, FFmpeg 9.1 and transitive source
 inventory, with the additions and Vulkan-Headers override declared in
-[sources-macos-arm64.tsv](sources-macos-arm64.tsv). It applies the same CoreAudio
-patch, then `mpvkit-moltenvk.patch` and `metal-context-resize.patch` to mpv. It
+[sources-macos-arm64.tsv](sources-macos-arm64.tsv). It applies `mpvkit-moltenvk.patch` and `metal-context-resize.patch` to mpv. It
 enables Vulkan in mpv and libplacebo through MoltenVK, which is linked directly
 without a separate Vulkan loader. It also applies the recorded libplacebo
 static-glslang lookup correction described below. The combined graph retains

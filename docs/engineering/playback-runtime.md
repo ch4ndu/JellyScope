@@ -60,7 +60,7 @@ owners and the [user guides](../USAGE.md) for usage instructions.
 - Android decoder, extension and profile qualifications belong to
   [Android playback](android-playback.md) and [wire policy](playback-policy.md).
   FFmpeg is an ExoPlayer decoder extension, not another player backend.
-- Android's LibVLC path is the in-process libvlc 3.7.7 controller/surface bridge
+- Android's LibVLC path is the in-process libvlc 3.7.8 controller/surface bridge
   and is used only when selected and available. An eligible startup/prepare
   failure in mpv or LibVLC
   while streaming from Jellyfin can end that controller session and request a

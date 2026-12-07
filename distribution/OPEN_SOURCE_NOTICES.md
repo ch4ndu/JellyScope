@@ -28,8 +28,8 @@ notice, build revision, patch set, and source routes from
 tools can replace the downloaded framework at the documented local path.
 
 Apple Silicon macOS 15+ packages include VLC 3.0.24 and its selected contrib
-notice/source set from `scripts/vlc-bundle/`, plus project-built mpv 0.41.0,
-FFmpeg 9.0.2, dav1d 1.5.4 and the complete pinned source/notice inventory from
+notice/source set from `scripts/vlc-bundle/`, plus project-built mpv 0.42.0,
+FFmpeg 9.1, dav1d 1.5.5 and the complete pinned source/notice inventory from
 `scripts/desktop-mpv-bundle/`. Original transitive, embedded/header and
 build-input licenses accompany those inventories. The combined macOS package
 uses GPL-compatible terms through MPL-2.0 Section 3.3. Upstream published

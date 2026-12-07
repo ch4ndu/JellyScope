@@ -392,7 +392,7 @@ and [desktop playback](desktop-playback.md).
   text AND a backend that can apply it
   (`PlayerController.appliesSubtitleStyle`). Burned/transcoded subtitles are
   pixels and cannot be restyled; close an invalid open subtitle/style picker.
-  Android LibVLC reports the capability as false because libvlc-android 3.7.7
+  Android LibVLC reports the capability as false because libvlc-android 3.7.8
   exposes no subtitle text-scale API (font size is a `LibVLC` construction-time
   option), so its size control is hidden rather than inert. The ViewModel
   publishes one `subtitleStyleable` truth so the shared controls, TV overlay,
