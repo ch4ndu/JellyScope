@@ -10,6 +10,7 @@ struct ServerEntryView: View {
     let onSubmit: (String) -> Void
     let onSelectDiscovered: (TvDiscoveredServer) -> Void
     let onRetryDiscovery: () -> Void
+    let onTryDemo: (() -> Void)?
     let onCancel: (() -> Void)?
 
     var body: some View {
@@ -37,6 +38,12 @@ struct ServerEntryView: View {
                         state.phase == .validatingserver ||
                             serverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     )
+                }
+
+                if let onTryDemo {
+                    Section {
+                        Button(String(localized: "Try demo"), action: onTryDemo)
+                    }
                 }
 
                 if state.discoveryAvailable {

@@ -11,6 +11,12 @@ with every older Jellyseerr deployment. The existing
 [platform support limits](platforms.md) still apply, including the Apple TV
 preview's status.
 
+To try the flow before connecting a server, choose **Try demo** at server setup
+and open **Requests**. Browse or search, open a movie or select eligible seasons
+of a show, then review and confirm. **Demo request saved** adds the selection
+to **My Requests** for this visit. The demo uses a dated catalog and handles
+the entire request on your device.
+
 ## Connect your account
 
 Open **Requests**, choose **Manage connection**, and enter your Seerr address.

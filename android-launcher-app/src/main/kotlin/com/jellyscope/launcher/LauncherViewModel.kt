@@ -40,12 +40,14 @@ internal class LauncherViewModel(
     cleaner: LauncherAccountStoreCleaner,
     private val authMutation: Mutex,
     private val preferences: LauncherPreferences,
+    private val loadDemoCatalog: suspend () -> LauncherDemoVisit,
 ) : ViewModel() {
     private val _state = MutableStateFlow(LauncherUiState())
     val state = _state.asStateFlow()
     private var loginJob: Job? = null
     private var loginGeneration = 0L
     private var foregroundJob: Job? = null
+    private var demoLoadJob: Job? = null
     private var suppressMedia = false
     private var tabRestorationEligible = true
 
@@ -59,6 +61,9 @@ internal class LauncherViewModel(
             is LauncherIntent.Foreground -> foreground(intent.started)
             is LauncherIntent.Resumed -> resumed(intent.externalReturn)
             LauncherIntent.Refresh -> refresh()
+            LauncherIntent.TryDemo -> tryDemo()
+            LauncherIntent.RetryDemo -> retryDemo()
+            LauncherIntent.ExitDemo -> exitDemo()
             LauncherIntent.ToggleHero -> toggleHero()
             is LauncherIntent.RememberInvoker -> rememberInvoker(intent.key)
             is LauncherIntent.SelectTab -> selectTab(intent.tab, intent.enterContent)
@@ -100,7 +105,7 @@ internal class LauncherViewModel(
                 reduce(LauncherChange.SessionObserved(sessionState, loggedIn, key))
                 if (loggedIn != null) {
                     completeLogin(loginGeneration)
-                    if (boundaryChanged) media.refresh(fresh = true)
+                    if (boundaryChanged) refreshLiveMedia(fresh = true)
                 }
             }
         }
@@ -134,7 +139,7 @@ internal class LauncherViewModel(
                 viewModelScope.launch {
                     while (true) {
                         delay(TimeUnit.MINUTES.toMillis(LAUNCHER_REFRESH_INTERVAL_MINUTES))
-                        media.refresh()
+                        refreshLiveMedia()
                     }
                 }
         }
@@ -151,13 +156,60 @@ internal class LauncherViewModel(
                 null -> "none"
             }
         Log.i("Launcher", "stage=focus-return event=resumed external=$externalReturn target=$returnTarget")
-        media.refresh(manual = externalReturn)
+        refreshLiveMedia(manual = externalReturn)
         viewModelScope.launch { refreshApps() }
     }
 
     private fun refresh() {
+        if (_state.value.demoVisit != null) return
         media.refresh(manual = true)
         viewModelScope.launch { refreshApps() }
+    }
+
+    private fun refreshLiveMedia(
+        manual: Boolean = false,
+        fresh: Boolean = false,
+    ) {
+        if (_state.value.demoVisit == null) media.refresh(manual = manual, fresh = fresh)
+    }
+
+    private fun tryDemo() {
+        if (!_state.value.canTryDemo) return
+        tabRestorationEligible = false
+        reduce(LauncherChange.DemoModeChanged(entering = true))
+        loadDemo()
+    }
+
+    private fun retryDemo() {
+        val current = _state.value
+        if (current.demoVisit?.status != LauncherDemoStatus.Failed || current.dialog != null) return
+        reduce(LauncherChange.DemoVisitUpdated(current.presentationGeneration, LauncherDemoVisit()))
+        loadDemo()
+    }
+
+    private fun loadDemo() {
+        val generation = _state.value.presentationGeneration
+        demoLoadJob =
+            viewModelScope.launch {
+                val visit =
+                    try {
+                        loadDemoCatalog()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        launcherFailure("demo-catalog", failure)
+                        LauncherDemoVisit(status = LauncherDemoStatus.Failed)
+                    }
+                reduce(LauncherChange.DemoVisitUpdated(generation, visit))
+            }
+    }
+
+    private fun exitDemo() {
+        if (_state.value.demoVisit == null) return
+        demoLoadJob?.cancel()
+        demoLoadJob = null
+        tabRestorationEligible = false
+        reduce(LauncherChange.DemoModeChanged(entering = false))
     }
 
     private fun toggleHero() = preferences.toggleHero()
@@ -183,7 +235,7 @@ internal class LauncherViewModel(
         val previousTab = _state.value.selectedTab
         Log.i("Launcher", "stage=tab-selection event=requested changed=${previousTab != tab} enterContent=$enterContent")
         reduce(LauncherChange.TabSelected(tab, enterContent))
-        if (previousTab != tab) media.refresh(fresh = true)
+        if (previousTab != tab) refreshLiveMedia(fresh = true)
     }
 
     private fun openSettings(account: Boolean) {
@@ -200,7 +252,8 @@ internal class LauncherViewModel(
 
     private fun beginLogin(origin: LauncherLoginOrigin) {
         val current = _state.value
-        if (current.busy ||
+        if (current.demoVisit != null ||
+            current.busy ||
             current.restoring ||
             current.signedIn ||
             current.cleanupPending ||
@@ -220,6 +273,7 @@ internal class LauncherViewModel(
         route: LauncherRoute,
         invoker: String? = null,
     ) {
+        if (route == LauncherRoute.Login && _state.value.demoVisit != null) return
         reduce(LauncherChange.Navigated(route, invoker))
     }
 
@@ -239,6 +293,7 @@ internal class LauncherViewModel(
     }
 
     private fun showDialog(dialog: LauncherDialog) {
+        if (_state.value.demoVisit != null && (dialog == LauncherDialog.Logout || dialog == LauncherDialog.CleanupFailed)) return
         reduce(LauncherChange.DialogShown(dialog))
     }
 
@@ -251,7 +306,16 @@ internal class LauncherViewModel(
         user: String,
         password: String,
     ) {
-        if (_state.value.busy || _state.value.restoring || _state.value.signedIn || _state.value.cleanupPending) return
+        val current = _state.value
+        if (current.demoVisit != null ||
+            current.route != LauncherRoute.Login ||
+            current.busy ||
+            current.restoring ||
+            current.signedIn ||
+            current.cleanupPending
+        ) {
+            return
+        }
         val generation = ++loginGeneration
         reduce(LauncherChange.LoginStarted)
         loginJob =
@@ -276,7 +340,12 @@ internal class LauncherViewModel(
     // Session publication may precede the action return. Consume the origin once
     // so both success paths agree without navigating again after cancellation.
     private fun completeLogin(generation: Long) {
-        if (generation != loginGeneration || sessions.sessionState.value !is SessionState.LoggedIn) return
+        if (_state.value.demoVisit != null ||
+            generation != loginGeneration ||
+            sessions.sessionState.value !is SessionState.LoggedIn
+        ) {
+            return
+        }
         val previous =
             reduce(LauncherChange.LoginCompleted)
         if (previous.route == LauncherRoute.Login && previous.loginOrigin != null) tabRestorationEligible = false
@@ -285,6 +354,7 @@ internal class LauncherViewModel(
     private fun cancelLogin() = cancelLogin(homeReset = false)
 
     private fun cancelLogin(homeReset: Boolean) {
+        if (_state.value.route != LauncherRoute.Login || _state.value.demoVisit != null) return
         loginGeneration += 1
         val cancelledJob = loginJob
         cancelledJob?.cancel()
@@ -309,13 +379,21 @@ internal class LauncherViewModel(
     }
 
     private fun logout() {
+        val current = _state.value
+        if (current.demoVisit != null ||
+            current.busy ||
+            current.restoring ||
+            (!current.signedIn && !current.cleanupPending)
+        ) {
+            return
+        }
         dismissDialog()
+        suppressMedia = true
+        reduce(LauncherChange.LogoutStarted)
         viewModelScope.launch { authMutation.withLock { logoutLocked() } }
     }
 
     private suspend fun logoutLocked() {
-        suppressMedia = true
-        reduce(LauncherChange.LogoutStarted)
         try {
             logoutAction().getOrThrow()
             reduce(LauncherChange.CleanupObserved(false))

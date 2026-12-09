@@ -23,7 +23,7 @@ Optional [Home-button helper setup](home-button-helper.md) covers firmware that 
 | --- | --- |
 | Home | Apps first; default media rows are Play Next, Up Next and Favorites |
 | Jellyfin | Media only; default Recently Added, or a connection prompt when signed out |
-| Jellyfin account panel | Refresh library, Connection details, Launcher preferences and sign-out |
+| Jellyfin account panel | Try or exit the demo, manage the connection and change Launcher preferences |
 | Sign-in dialog | Server URL, username and password |
 
 Focus a tab or press Center to select it; Left/Right traverses tabs and icons,
@@ -48,7 +48,17 @@ Select a field to open the keyboard; Back hides it before cancelling.
 The launcher does not save your password. Its sign-in is separate from the
 JellyScope TV app.
 
-Install/update JellyScope TV and sign into the **same server and user in both
+**Try the Launcher demo.** Open the **Jellyfin account** icon and choose **Try demo**.
+Home shows your installed apps plus sample Play Next, Up Next and Favorites shelves.
+Open the Jellyfin tab for Recently Added. Catalog browsing and artwork credits work
+without a server, a plugin or a TV app installation.
+
+Select a sample title to open its preview in JellyScope TV. Back from the first
+detail or **Close preview** returns to Launcher. The TV app keeps its own sign-in
+or demo visit. Open **Jellyfin account → Exit demo** to return to your Launcher
+library or its connection screen. Restarting the Launcher process also ends the visit.
+
+For your own library, install/update JellyScope TV and sign into the **same server and user in both
 apps**. Selecting a series opens its seasons/episodes; other media opens Details.
 Choose Resume there to continue from the saved position, or restart explicitly.
 An older TV app shows update guidance instead of starting playback. Back from the initial Details/Series screen returns to the launcher; nested

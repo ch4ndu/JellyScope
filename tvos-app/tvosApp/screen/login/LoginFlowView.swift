@@ -10,6 +10,7 @@ private enum LoginRoute: Hashable {
 struct LoginFlowView: View {
     private let onCancel: (() -> Void)?
     private let onComplete: (() -> Void)?
+    private let onTryDemo: (() -> Void)?
 
     @StateObject private var model: LoginModel
     @State private var path: [LoginRoute] = []
@@ -21,10 +22,12 @@ struct LoginFlowView: View {
 
     init(
         onCancel: (() -> Void)? = nil,
-        onComplete: (() -> Void)? = nil
+        onComplete: (() -> Void)? = nil,
+        onTryDemo: (() -> Void)? = nil
     ) {
         self.onCancel = onCancel
         self.onComplete = onComplete
+        self.onTryDemo = onTryDemo
         _model = StateObject(wrappedValue: LoginModel())
         let devServerUrl = TvosEntry.shared.devServerUrl()
         _serverUrl = State(initialValue: devServerUrl.isEmpty ? "https://" : devServerUrl)
@@ -40,6 +43,13 @@ struct LoginFlowView: View {
                 onSubmit: model.submitServer,
                 onSelectDiscovered: selectDiscoveredServer,
                 onRetryDiscovery: model.retryDiscovery,
+                onTryDemo: onTryDemo.map { enter in
+                    {
+                        password = ""
+                        model.close()
+                        enter()
+                    }
+                },
                 onCancel: onCancel.map { callback in
                     {
                         password = ""

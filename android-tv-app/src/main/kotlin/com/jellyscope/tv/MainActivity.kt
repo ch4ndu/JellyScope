@@ -52,6 +52,7 @@ import com.jellyscope.ui.adaptive.LocalTileScale
 import com.jellyscope.ui.adaptive.tvTileScaleFor
 import com.jellyscope.ui.component.LocalImageDecodeScale
 import com.jellyscope.ui.component.launch.AmbientLaunchScaffold
+import com.jellyscope.ui.demo.DemoScreen
 import com.jellyscope.ui.image.InstallJellyfinImageLoader
 import com.jellyscope.ui.platform.LocalDownloadNotificationPermissionRequester
 import com.jellyscope.ui.screen.detail.DetailInteractionMode
@@ -215,6 +216,8 @@ private fun TvApp(
         }
         is SessionState.LoggedOut -> {
             var validatedServerInfo by remember { mutableStateOf<ServerInfo?>(null) }
+            var visitingDemo by remember { mutableStateOf(false) }
+            var returnedFromDemo by remember { mutableStateOf(false) }
             LaunchedEffect(pendingPlaybackLink, state) {
                 if (pendingPlaybackLink != null &&
                     observeSessionStateUseCase().value == state &&
@@ -224,26 +227,47 @@ private fun TvApp(
                     playbackRejection = TvPlaybackLinkRejection.LoginRequired
                 }
             }
-            AmbientLaunchScaffold(
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                imeAware = false,
-            ) {
-                TvSafeAreaContent(drawAppBackground = false) {
-                    val serverInfo = validatedServerInfo
-                    if (serverInfo == null) {
-                        TvServerEntryScreen(
-                            initialServerUrl = state.serverUrl ?: TvDeveloperConfig.SERVER_URL.ifBlank { null },
-                            onServerValidated = { validated -> validatedServerInfo = validated },
-                        )
-                    } else {
-                        TvRouteScope(serverInfo) {
-                            TvLoginScreen(
-                                serverInfo = serverInfo,
-                                sessionState = sessionStates,
-                                onBackToServer = { validatedServerInfo = null },
-                                prefillUsername = TvDeveloperConfig.USERNAME,
-                                prefillPassword = TvDeveloperConfig.PASSWORD,
-                            )
+            if (visitingDemo) {
+                TvSafeAreaContent {
+                    DemoScreen(dpad = true, onExit = {
+                        returnedFromDemo = true
+                        visitingDemo = false
+                    })
+                }
+            } else {
+                AmbientLaunchScaffold(
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    imeAware = false,
+                ) {
+                    TvSafeAreaContent(drawAppBackground = false) {
+                        TvRouteScope(Unit) {
+                            val serverInfo = validatedServerInfo
+                            if (serverInfo == null) {
+                                TvServerEntryScreen(
+                                    initialServerUrl = state.serverUrl ?: TvDeveloperConfig.SERVER_URL.ifBlank { null },
+                                    onServerValidated = {
+                                        if (!visitingDemo) {
+                                            returnedFromDemo = false
+                                            validatedServerInfo = it
+                                        }
+                                    },
+                                    onTryDemo = {
+                                        validatedServerInfo = null
+                                        visitingDemo = true
+                                    },
+                                    focusDemoOnEntry = returnedFromDemo,
+                                )
+                            } else {
+                                TvRouteScope(serverInfo) {
+                                    TvLoginScreen(
+                                        serverInfo = serverInfo,
+                                        sessionState = sessionStates,
+                                        onBackToServer = { validatedServerInfo = null },
+                                        prefillUsername = TvDeveloperConfig.USERNAME,
+                                        prefillPassword = TvDeveloperConfig.PASSWORD,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

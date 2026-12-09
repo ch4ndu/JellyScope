@@ -99,6 +99,7 @@ class LauncherApplication : Application() {
                             cleaner,
                             authMutation,
                             preferences,
+                            { loadLauncherDemoCatalog(this@LauncherApplication.assets) },
                         )
                     }
                 },

@@ -17,6 +17,18 @@ preview. See [build artifacts and installation](../BUILD.md#installing-and-upgra
 for local build paths and developer install commands, and [supported platforms](../../README.md#platforms)
 before choosing a package.
 
+## Try the demo
+
+On the opening server screen, choose **Try demo** to browse a sample library
+without an account. Open a movie, explore a show's seasons and episodes, or
+look up a cast member. **Play** displays a short message. The demo bundles
+catalog text and artwork URLs. It loads images into memory while you browse.
+Open the artwork credits for its creator, source and license.
+
+Open **Requests** to try discovering a title, selecting seasons and confirming
+a sample request. **Exit demo** returns to server setup. Your sample requests
+and favorite changes last only for that visit.
+
 ## Connect, browse, and find content
 
 Add a server by discovery where available or enter its URL, then use a password

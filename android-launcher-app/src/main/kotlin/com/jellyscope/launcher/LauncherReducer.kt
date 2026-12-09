@@ -28,6 +28,15 @@ internal sealed interface LauncherChange {
         val value: Boolean,
     ) : LauncherChange
 
+    data class DemoModeChanged(
+        val entering: Boolean,
+    ) : LauncherChange
+
+    data class DemoVisitUpdated(
+        val generation: Long,
+        val visit: LauncherDemoVisit,
+    ) : LauncherChange
+
     data class TabRestored(
         val tab: LauncherTab,
     ) : LauncherChange
@@ -129,6 +138,7 @@ internal fun reduceLauncher(
             }
         is LauncherChange.SessionObserved ->
             with(change) {
+                val keepFocus = current.demoVisit != null || current.boundaryKey == key
                 current.copy(
                     restoring = sessionState == SessionState.Restoring,
                     signedIn = loggedIn != null,
@@ -139,19 +149,19 @@ internal fun reduceLauncher(
                     boundaryKey = key,
                     homeInvoker =
                         when {
-                            current.boundaryKey == key -> current.homeInvoker
+                            keepFocus -> current.homeInvoker
                             current.selectedTab == LauncherTab.Essentials -> HOME_CONTENT
                             loggedIn == null -> JELLYFIN_CONNECT
                             else -> LauncherTab.Jellyfin.focusKey
                         },
-                    homeTabActivation = current.homeTabActivation && current.boundaryKey == key,
-                    appEdit = current.appEdit.takeIf { current.boundaryKey == key },
-                    appEditEpoch = current.appEditEpoch + if (current.boundaryKey == key) 0 else 1,
+                    homeTabActivation = current.homeTabActivation && keepFocus,
+                    appEdit = current.appEdit.takeIf { keepFocus },
+                    appEditEpoch = current.appEditEpoch + if (keepFocus) 0 else 1,
                     appFocusTarget =
                         current.appFocusTarget.takeIf {
-                            current.boundaryKey == key || it is LauncherAppFocusTarget.HomeContent && it.appsOnly
+                            keepFocus || it is LauncherAppFocusTarget.HomeContent && it.appsOnly
                         },
-                    settingsFocusTarget = current.settingsFocusTarget.takeIf { current.boundaryKey == key },
+                    settingsFocusTarget = current.settingsFocusTarget.takeIf { keepFocus },
                     media =
                         latestMedia.takeIf { it.boundaryKey == key && !suppressMedia }
                             ?: LauncherMediaState(),
@@ -182,6 +192,26 @@ internal fun reduceLauncher(
             with(change) {
                 current.copy(cleanupPending = value)
             }
+        is LauncherChange.DemoModeChanged -> {
+            val tab =
+                when {
+                    change.entering -> LauncherTab.Essentials
+                    !current.signedIn -> LauncherTab.Jellyfin
+                    else -> current.demoVisit?.returnTab ?: current.selectedTab
+                }
+            current.resetHome(tab, appsOnly = false).copy(
+                presentationGeneration = current.presentationGeneration + 1,
+                demoVisit = if (change.entering) LauncherDemoVisit(returnTab = current.selectedTab) else null,
+            )
+        }
+        is LauncherChange.DemoVisitUpdated -> {
+            val visit = current.demoVisit
+            if (visit != null && current.presentationGeneration == change.generation) {
+                current.copy(demoVisit = change.visit.copy(returnTab = visit.returnTab))
+            } else {
+                current
+            }
+        }
         is LauncherChange.TabRestored ->
             with(change) {
                 current.copy(
@@ -301,24 +331,7 @@ internal fun reduceLauncher(
                     focusGeneration = current.focusGeneration + 1,
                 )
             }
-        LauncherChange.HomeReset ->
-            run {
-                current.copy(
-                    route = LauncherRoute.Home,
-                    dialog = null,
-                    authError = null,
-                    homeInvoker = HOME_CONTENT,
-                    selectedTab = LauncherTab.Essentials,
-                    homeTabActivation = false,
-                    loginOrigin = null,
-                    appEdit = null,
-                    appEditEpoch = current.appEditEpoch + 1,
-                    appFocusTarget = LauncherAppFocusTarget.HomeContent(current.focusGeneration + 1, appsOnly = true),
-                    settingsFocusTarget = null,
-                    focusGeneration = current.focusGeneration + 1,
-                    homeResetGeneration = current.homeResetGeneration + 1,
-                )
-            }
+        LauncherChange.HomeReset -> current.resetHome(LauncherTab.Essentials, appsOnly = true)
         is LauncherChange.DialogShown ->
             with(change) {
                 current.copy(dialog = dialog, appEdit = null, appEditEpoch = current.appEditEpoch + 1)
@@ -426,6 +439,26 @@ internal fun reduceLauncher(
                 if (current.appEditEpoch == epoch) success(updated) else updated
             }
     }
+
+private fun LauncherUiState.resetHome(
+    tab: LauncherTab,
+    appsOnly: Boolean,
+): LauncherUiState =
+    copy(
+        route = LauncherRoute.Home,
+        dialog = null,
+        authError = null,
+        homeInvoker = HOME_CONTENT,
+        selectedTab = tab,
+        homeTabActivation = false,
+        loginOrigin = null,
+        appEdit = null,
+        appEditEpoch = appEditEpoch + 1,
+        appFocusTarget = LauncherAppFocusTarget.HomeContent(focusGeneration + 1, appsOnly),
+        settingsFocusTarget = null,
+        focusGeneration = focusGeneration + 1,
+        homeResetGeneration = homeResetGeneration + 1,
+    )
 
 internal fun LauncherUiState.withAppFocus(key: String): LauncherUiState {
     val target = LauncherAppFocusTarget.App(key, focusGeneration + 1)

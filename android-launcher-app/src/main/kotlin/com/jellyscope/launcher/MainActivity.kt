@@ -5,6 +5,7 @@ package com.jellyscope.launcher
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
@@ -41,7 +42,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putString(STATE_SELECTED_TAB, model.state.value.selectedTab.name)
+        val state = model.state.value
+        outState.putString(STATE_SELECTED_TAB, (state.demoVisit?.returnTab ?: state.selectedTab).name)
         super.onSaveInstanceState(outState)
     }
 
@@ -113,69 +115,77 @@ class MainActivity : ComponentActivity() {
     private fun Intent.isHomeDelivery(): Boolean = action == Intent.ACTION_MAIN && hasCategory(Intent.CATEGORY_HOME) && data == null
 
     private fun openMedia(
+        rowId: String,
         itemId: String,
-        boundaryKey: String?,
+        presentationKey: String?,
     ) {
-        val session = playbackSession(itemId, boundaryKey)
-        val intent = session?.let { JellyScopePlaybackContract.detailsIntent(it.serverId, it.userId, itemId) }
-        if (session == null || intent == null) {
-            model.accept(LauncherIntent.ShowDialog(LauncherDialog.PlaybackStale))
+        fun currentSelection(): LauncherUiState? = model.state.value.takeIf { it.hasMediaSelection(rowId, itemId, presentationKey) }
+
+        fun feedback(dialog: LauncherDialog) {
+            if (currentSelection() != null) model.accept(LauncherIntent.ShowDialog(dialog))
+        }
+
+        val origin = currentSelection()
+        if (origin == null) {
+            Log.i("Launcher", "stage=details-select event=rejected reason=selection-changed")
             return
         }
+        val demo = origin.demoVisit != null
+        val intent =
+            if (demo) {
+                JellyScopePlaybackContract.demoIntent(itemId)
+            } else {
+                playbackSession(origin)?.let { JellyScopePlaybackContract.detailsIntent(it.serverId, it.userId, itemId) }
+            }
+        if (intent == null) {
+            feedback(LauncherDialog.PlaybackStale)
+            return
+        }
+        model.accept(LauncherIntent.RememberInvoker("row:$rowId:$itemId"))
         try {
-            val expected = ComponentName(JellyScopePlaybackContract.PLAYER_PACKAGE, JellyScopePlaybackContract.PLAYER_ACTIVITY)
-            val target = packageManager.getActivityInfo(expected, 0)
-            if (!target.enabled || !target.applicationInfo.enabled || !target.exported) {
+            val player = ComponentName(JellyScopePlaybackContract.PLAYER_PACKAGE, JellyScopePlaybackContract.PLAYER_ACTIVITY)
+            if (!packageManager.getActivityInfo(player, 0).canReceiveLauncherLink()) {
                 Log.i("Launcher", "stage=details-resolve event=rejected reason=target-unavailable")
-                model.accept(LauncherIntent.ShowDialog(LauncherDialog.PlaybackUnavailable))
+                feedback(LauncherDialog.PlaybackUnavailable)
                 return
             }
+            val expected =
+                if (demo) ComponentName(JellyScopePlaybackContract.PLAYER_PACKAGE, JellyScopePlaybackContract.DEMO_ACTIVITY) else player
             val resolved = packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
-            if (resolved == null || ComponentName(resolved.packageName, resolved.name) != expected) {
-                Log.i("Launcher", "stage=details-resolve event=rejected reason=details-unsupported")
-                model.accept(LauncherIntent.ShowDialog(LauncherDialog.DetailsUnsupported))
+            if (resolved == null ||
+                !resolved.canReceiveLauncherLink() ||
+                ComponentName(resolved.packageName, resolved.name) != expected
+            ) {
+                val reason = if (demo) "demo-unsupported" else "details-unsupported"
+                Log.i("Launcher", "stage=details-resolve event=rejected reason=$reason")
+                feedback(if (demo) LauncherDialog.DemoUnsupported else LauncherDialog.DetailsUnsupported)
                 return
             }
             // Resolution may block. Recheck current authority immediately before dispatch,
             // with no coroutine or suspension between this check and startActivity.
-            val current = playbackSession(itemId, boundaryKey)
-            if (current == null || current.serverId != session.serverId || current.userId != session.userId) {
-                model.accept(LauncherIntent.ShowDialog(LauncherDialog.PlaybackStale))
+            val latest = currentSelection() ?: return
+            if (!demo && playbackSession(latest) == null) {
+                feedback(LauncherDialog.PlaybackStale)
                 return
             }
-            if (!launch(
-                    intent.setComponent(expected),
-                    "details-launch",
-                )
-            ) {
-                model.accept(LauncherIntent.ShowDialog(LauncherDialog.PlaybackFailed))
+            if (!launch(intent.setComponent(expected), if (demo) "demo-launch" else "details-launch")) {
+                feedback(LauncherDialog.PlaybackFailed)
             }
         } catch (failure: PackageManager.NameNotFoundException) {
             launcherFailure("details-target", failure)
-            model.accept(LauncherIntent.ShowDialog(LauncherDialog.PlaybackUnavailable))
+            feedback(LauncherDialog.PlaybackUnavailable)
         } catch (failure: SecurityException) {
             launcherFailure("details-resolve", failure)
-            model.accept(LauncherIntent.ShowDialog(LauncherDialog.PlaybackFailed))
+            feedback(LauncherDialog.PlaybackFailed)
         }
     }
 
-    private fun playbackSession(
-        itemId: String,
-        boundaryKey: String?,
-    ): Session? {
+    private fun ActivityInfo.canReceiveLauncherLink(): Boolean = enabled && applicationInfo.enabled && exported
+
+    private fun playbackSession(current: LauncherUiState): Session? {
         val loggedIn = get<SessionRepository>().sessionState.value as? SessionState.LoggedIn ?: return null
-        val current = model.state.value
         val key = LauncherBoundary(loggedIn.session.accountIdentity(), loggedIn.boundaryEpoch).key
-        if (boundaryKey == null || boundaryKey != key || current.boundaryKey != key || current.media.boundaryKey != key) return null
-        if (!current.media.rows.any { row -> row.layout.visible && row.cards.any { it.id == itemId } }) return null
-        val session = loggedIn.session
-        if (!JellyScopePlaybackContract.isValidIdentifier(session.serverId) ||
-            !JellyScopePlaybackContract.isValidIdentifier(session.userId) ||
-            !JellyScopePlaybackContract.isValidIdentifier(itemId)
-        ) {
-            return null
-        }
-        return session
+        return loggedIn.session.takeIf { current.boundaryKey == key && current.media.boundaryKey == key }
     }
 
     private fun launch(

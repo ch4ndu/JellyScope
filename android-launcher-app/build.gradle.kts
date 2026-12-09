@@ -41,6 +41,10 @@ android {
         buildConfig = true
     }
 
+    sourceSets {
+        getByName("main").assets.srcDir(rootProject.file("ui-foundation/src/commonMain/composeResources/files/demo"))
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true

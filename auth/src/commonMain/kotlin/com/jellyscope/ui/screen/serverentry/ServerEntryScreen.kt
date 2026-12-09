@@ -49,6 +49,7 @@ import com.jellyscope.ui.component.launch.DiscoveredServerCard
 import com.jellyscope.ui.component.launch.JellyScopeBrandMark
 import com.jellyscope.ui.component.rememberSoftKeyboardDismissal
 import com.jellyscope.ui.generated.resources.Res
+import com.jellyscope.ui.generated.resources.demo_try
 import com.jellyscope.ui.generated.resources.server_entry_action_cd
 import com.jellyscope.ui.generated.resources.server_entry_button
 import com.jellyscope.ui.generated.resources.server_entry_discovered_connect_cd
@@ -78,6 +79,7 @@ fun ServerEntryScreen(
     onServerValidated: (ServerInfo) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: ServerEntryViewModel = koinViewModel(),
+    onTryDemo: (() -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
@@ -101,6 +103,7 @@ fun ServerEntryScreen(
         onSubmit = { viewModel.accept(ServerEntryIntent.Submit) },
         onScanAgain = { viewModel.accept(ServerEntryIntent.ScanAgain) },
         onDiscoveredServerClick = { value -> viewModel.accept(ServerEntryIntent.SelectDiscoveredServer(value)) },
+        onTryDemo = onTryDemo,
         modifier = modifier,
     )
 }
@@ -113,6 +116,7 @@ fun ServerEntryContent(
     onScanAgain: () -> Unit,
     onDiscoveredServerClick: (DiscoveredServerUi) -> Unit,
     modifier: Modifier = Modifier,
+    onTryDemo: (() -> Unit)? = null,
 ) {
     val validateContentDescription = stringResource(Res.string.server_entry_action_cd)
     val scanAgainContentDescription = stringResource(Res.string.server_entry_scan_again_cd)
@@ -129,6 +133,7 @@ fun ServerEntryContent(
             onSubmit = onSubmit,
             onScanAgain = onScanAgain,
             onDiscoveredServerClick = onDiscoveredServerClick,
+            onTryDemo = onTryDemo,
             modifier = modifier,
         )
     } else {
@@ -141,6 +146,7 @@ fun ServerEntryContent(
             onSubmit = onSubmit,
             onScanAgain = onScanAgain,
             onDiscoveredServerClick = onDiscoveredServerClick,
+            onTryDemo = onTryDemo,
             modifier = modifier,
         )
     }
@@ -156,6 +162,7 @@ private fun CompactServerEntryContent(
     onSubmit: () -> Unit,
     onScanAgain: () -> Unit,
     onDiscoveredServerClick: (DiscoveredServerUi) -> Unit,
+    onTryDemo: (() -> Unit)?,
     modifier: Modifier,
 ) {
     Column(
@@ -210,6 +217,7 @@ private fun CompactServerEntryContent(
                     contentDescription = scanAgainContentDescription,
                 )
             }
+            onTryDemo?.let { AmbientGhostButton(label = stringResource(Res.string.demo_try), onClick = it) }
         }
     }
 }
@@ -224,6 +232,7 @@ private fun ExpandedServerEntryContent(
     onSubmit: () -> Unit,
     onScanAgain: () -> Unit,
     onDiscoveredServerClick: (DiscoveredServerUi) -> Unit,
+    onTryDemo: (() -> Unit)?,
     modifier: Modifier,
 ) {
     Box(
@@ -303,6 +312,7 @@ private fun ExpandedServerEntryContent(
                         contentDescription = scanAgainContentDescription,
                     )
                 }
+                onTryDemo?.let { AmbientGhostButton(label = stringResource(Res.string.demo_try), onClick = it) }
             }
             ServerEntryErrorText(state.error)
             Spacer(modifier = Modifier.height(Dimensions.adaptiveExpandedScreenPadding))

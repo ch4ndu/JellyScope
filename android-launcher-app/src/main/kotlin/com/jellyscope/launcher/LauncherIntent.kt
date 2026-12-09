@@ -19,6 +19,12 @@ internal sealed interface LauncherIntent {
 
     data object Refresh : LauncherIntent
 
+    data object TryDemo : LauncherIntent
+
+    data object RetryDemo : LauncherIntent
+
+    data object ExitDemo : LauncherIntent
+
     data object ToggleHero : LauncherIntent
 
     data class RememberInvoker(

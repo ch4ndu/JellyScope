@@ -62,12 +62,14 @@ internal fun LauncherSettingsScreen(
     isDefaultHome: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    var page by remember { mutableStateOf(LauncherAccountPage.Main) }
+    val guest = state.demoVisit != null
+    var page by remember(guest) { mutableStateOf(LauncherAccountPage.Main) }
     var pendingTarget by remember { mutableStateOf<String?>(null) }
     val bodyScroll = remember(page) { ScrollState(0) }
     val enabled = state.dialog == null
-    val accountEnabled = enabled && !state.restoring && !state.busy
+    val accountEnabled = enabled && !guest && !state.restoring && !state.busy
     val refreshEnabled = accountEnabled && state.signedIn
+    val demoEnabled = enabled && (guest || state.canTryDemo)
     val controls =
         if (!enabled) {
             emptyList()
@@ -75,8 +77,9 @@ internal fun LauncherSettingsScreen(
             when (page) {
                 LauncherAccountPage.Main ->
                     (if (refreshEnabled) listOf("refresh") else emptyList()) +
-                        listOf("connection", "preferences") +
-                        (if (accountEnabled) listOf("account") else emptyList()) + "close"
+                        (if (guest) emptyList() else listOf("connection")) + "preferences" +
+                        (if (accountEnabled) listOf("account") else emptyList()) +
+                        (if (demoEnabled) listOf("demo") else emptyList()) + "close"
                 LauncherAccountPage.Connection ->
                     listOf("back-account", "connection-server", "connection-cache", "connection-playback", "close")
                 LauncherAccountPage.Preferences -> listOf("back-account", "hero-toggle", "settings-home", "home-support", "close")
@@ -84,6 +87,7 @@ internal fun LauncherSettingsScreen(
         }
     val initialTarget =
         when {
+            guest -> "demo"
             accountEnabled && state.cleanupPending -> "account"
             refreshEnabled -> "refresh"
             accountEnabled && !state.signedIn -> "account"
@@ -169,56 +173,65 @@ internal fun LauncherSettingsScreen(
             }
             when (page) {
                 LauncherAccountPage.Main -> {
-                    Text(
-                        when {
-                            state.restoring -> stringResource(R.string.restoring)
-                            state.signedIn -> state.accountLabel
-                            else -> stringResource(R.string.signed_out)
-                        },
-                        style = LauncherStyle.header,
-                    )
-                    if (state.signedIn && !state.restoring) {
-                        Text(stringResource(R.string.saved_session), color = LauncherStyle.muted)
-                    }
-                    if (state.busy && !state.restoring) Text(stringResource(R.string.connection_busy), color = LauncherStyle.muted)
-                    if (state.cleanupPending) {
-                        Text(stringResource(R.string.account_cleanup_pending), color = MaterialTheme.colorScheme.error)
-                    }
-                    LauncherAccountAction(
-                        R.string.refresh_library,
-                        focus,
-                        "refresh",
-                        refreshEnabled,
-                        { model.accept(LauncherIntent.Refresh) },
-                    )
-                    if (state.media.refreshing) Text(stringResource(R.string.refreshing), color = LauncherStyle.muted)
-                    LauncherAccountAction(R.string.connection_details, focus, "connection", enabled) {
-                        pendingTarget = "back-account"
-                        page = LauncherAccountPage.Connection
+                    if (guest) {
+                        Text(stringResource(R.string.demo_guest), style = LauncherStyle.header)
+                    } else {
+                        Text(
+                            when {
+                                state.restoring -> stringResource(R.string.restoring)
+                                state.signedIn -> state.accountLabel
+                                else -> stringResource(R.string.signed_out)
+                            },
+                            style = LauncherStyle.header,
+                        )
+                        if (state.signedIn && !state.restoring) {
+                            Text(stringResource(R.string.saved_session), color = LauncherStyle.muted)
+                        }
+                        if (state.busy && !state.restoring) Text(stringResource(R.string.connection_busy), color = LauncherStyle.muted)
+                        if (state.cleanupPending) {
+                            Text(stringResource(R.string.account_cleanup_pending), color = MaterialTheme.colorScheme.error)
+                        }
+                        LauncherAccountAction(
+                            R.string.refresh_library,
+                            focus,
+                            "refresh",
+                            refreshEnabled,
+                            { model.accept(LauncherIntent.Refresh) },
+                        )
+                        if (state.media.refreshing) Text(stringResource(R.string.refreshing), color = LauncherStyle.muted)
+                        LauncherAccountAction(R.string.connection_details, focus, "connection", enabled) {
+                            pendingTarget = "back-account"
+                            page = LauncherAccountPage.Connection
+                        }
                     }
                     LauncherAccountAction(R.string.launcher_preferences, focus, "preferences", enabled) {
                         pendingTarget = "back-account"
                         page = LauncherAccountPage.Preferences
                     }
-                    LauncherAccountAction(
-                        if (state.cleanupPending) {
-                            R.string.retry_sign_out
-                        } else if (state.signedIn) {
-                            R.string.sign_out
-                        } else {
-                            R.string.sign_in
-                        },
-                        focus,
-                        "account",
-                        accountEnabled,
-                    ) {
-                        if (state.cleanupPending) {
-                            model.accept(LauncherIntent.Logout)
-                        } else if (state.signedIn) {
-                            model.accept(LauncherIntent.ShowDialog(LauncherDialog.Logout))
-                        } else {
-                            model.accept(LauncherIntent.BeginLogin(LauncherLoginOrigin.Settings))
+                    if (!guest) {
+                        LauncherAccountAction(
+                            if (state.cleanupPending) {
+                                R.string.retry_sign_out
+                            } else if (state.signedIn) {
+                                R.string.sign_out
+                            } else {
+                                R.string.sign_in
+                            },
+                            focus,
+                            "account",
+                            accountEnabled,
+                        ) {
+                            if (state.cleanupPending) {
+                                model.accept(LauncherIntent.Logout)
+                            } else if (state.signedIn) {
+                                model.accept(LauncherIntent.ShowDialog(LauncherDialog.Logout))
+                            } else {
+                                model.accept(LauncherIntent.BeginLogin(LauncherLoginOrigin.Settings))
+                            }
                         }
+                    }
+                    LauncherAccountAction(if (guest) R.string.exit_demo else R.string.try_demo, focus, "demo", demoEnabled) {
+                        model.accept(if (guest) LauncherIntent.ExitDemo else LauncherIntent.TryDemo)
                     }
                 }
                 LauncherAccountPage.Connection -> {

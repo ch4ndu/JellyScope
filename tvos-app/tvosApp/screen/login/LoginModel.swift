@@ -42,8 +42,17 @@ final class LoginModel: ObservableObject {
         presenter.accept(intent: TvLoginIntentResetToServerEntry.shared)
     }
 
-    deinit {
-        handle?.close()
+    func close() {
+        guard let handle else { return }
+        handle.close()
+        self.handle = nil
         presenter.close()
+    }
+
+    deinit {
+        if let handle {
+            handle.close()
+            presenter.close()
+        }
     }
 }

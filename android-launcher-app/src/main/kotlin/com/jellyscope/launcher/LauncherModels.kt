@@ -17,6 +17,8 @@ internal const val JELLYFIN_CONNECT = "jellyfin:connect"
 internal const val JELLYFIN_RECOVERY = "jellyfin:recovery"
 internal const val JELLYFIN_REFRESH = "jellyfin:refresh"
 internal const val JELLYFIN_SETTINGS = "jellyfin:settings"
+internal const val DEMO_RETRY = "demo:retry"
+internal const val DEMO_EXIT = "demo:exit"
 internal val launcherHeaderKeys = LauncherTab.entries.map { it.focusKey }.toSet() + setOf("header-account", "settings")
 
 @Serializable
@@ -96,6 +98,38 @@ internal data class LauncherMediaState(
     val configurationStatus: LauncherConfigurationStatus = LauncherConfigurationStatus.Defaults,
 )
 
+internal enum class LauncherDemoStatus { Loading, Ready, Failed }
+
+internal data class LauncherDemoCreditLink(
+    val label: String,
+    val url: String,
+)
+
+internal data class LauncherDemoArtwork(
+    val label: String,
+    val title: String,
+    val imageUrl: String,
+    val sourceUrl: String,
+    val rightsUrl: String,
+    val license: String,
+    val licenseUrl: String,
+    val creditLines: List<String>,
+    val creditLinks: List<LauncherDemoCreditLink>,
+    val restrictions: String?,
+)
+
+internal data class LauncherDemoCardArtwork(
+    val card: LauncherDemoArtwork,
+    val hero: LauncherDemoArtwork,
+)
+
+internal data class LauncherDemoVisit(
+    val status: LauncherDemoStatus = LauncherDemoStatus.Loading,
+    val rows: List<LauncherRow> = emptyList(),
+    val artworkById: Map<String, LauncherDemoCardArtwork> = emptyMap(),
+    val returnTab: LauncherTab = LauncherTab.Essentials,
+)
+
 internal data class LauncherApp(
     val componentKey: String,
     val label: String,
@@ -166,6 +200,7 @@ internal enum class LauncherDialog {
     AppUnavailable,
     PlaybackUnavailable,
     DetailsUnsupported,
+    DemoUnsupported,
     PlaybackFailed,
     PlaybackStale,
     Logout,
@@ -182,6 +217,8 @@ internal data class LauncherUiState(
     val serverUrl: String = "",
     val boundaryKey: String? = null,
     val media: LauncherMediaState = LauncherMediaState(),
+    val demoVisit: LauncherDemoVisit? = null,
+    val presentationGeneration: Long = 0,
     val apps: LauncherAppsState = LauncherAppsState(),
     val busy: Boolean = false,
     val cleanupPending: Boolean = false,
@@ -206,10 +243,31 @@ internal data class LauncherUiState(
     val homeRows: List<LauncherRow>
         get() = rowsFor(selectedTab)
 
-    fun rowsFor(tab: LauncherTab): List<LauncherRow> = if (signedIn) media.rows.filter { it.layout.effectiveTab == tab } else emptyList()
+    val canTryDemo: Boolean
+        get() = route == LauncherRoute.Settings && demoVisit == null && !busy && !restoring && dialog == null
+
+    val presentationKey: String?
+        get() = if (demoVisit != null) "demo:$presentationGeneration" else boundaryKey?.let { "live:$presentationGeneration:$it" }
+
+    fun rowsFor(tab: LauncherTab): List<LauncherRow> {
+        val rows = demoVisit?.rows ?: if (signedIn) media.rows else return emptyList()
+        return rows.filter { it.layout.visible && it.layout.effectiveTab == tab }
+    }
+
+    fun hasMediaSelection(
+        rowId: String,
+        itemId: String,
+        presentationKey: String?,
+    ): Boolean =
+        !backgroundSuppressed &&
+            presentationKey != null &&
+            presentationKey == this.presentationKey &&
+            homeRows.any { row -> row.id == rowId && row.cards.any { it.id == itemId } }
 
     fun homeActions(tab: LauncherTab): List<String> =
         when {
+            demoVisit?.status == LauncherDemoStatus.Failed -> listOf(DEMO_RETRY, DEMO_EXIT)
+            demoVisit != null -> emptyList()
             tab == LauncherTab.Essentials || rowsFor(tab).any { it.cards.isNotEmpty() } || restoring -> emptyList()
             cleanupPending -> listOf(JELLYFIN_RECOVERY)
             !signedIn && busy -> listOf(JELLYFIN_SETTINGS)

@@ -60,10 +60,11 @@ internal data class LauncherHeroTarget(
 internal fun rememberLauncherHeroTarget(
     state: LauncherUiState,
     focus: LauncherFocus,
+    suppressed: Boolean,
 ): LauncherHeroTarget? {
-    val enabled = state.preferences.heroEnabled == true && state.signedIn && state.boundaryKey != null
-    var selected by remember(state.boundaryKey, state.selectedTab, state.homeResetGeneration, enabled) { mutableStateOf<String?>(null) }
-    val rows = remember(state.media.rows, state.selectedTab, state.signedIn) { state.homeRows }
+    val enabled = state.preferences.heroEnabled == true && state.presentationKey != null
+    var selected by remember(state.presentationKey, state.selectedTab, state.homeResetGeneration, enabled) { mutableStateOf<String?>(null) }
+    val rows = state.homeRows
 
     val targets =
         remember(rows) {
@@ -78,8 +79,8 @@ internal fun rememberLauncherHeroTarget(
         }
 
     fun target(key: String?): LauncherHeroTarget? = key?.let(targets::get)
-    val current = focus.current
-    val frozen = state.backgroundSuppressed || !LocalWindowInfo.current.isWindowFocused
+    val current = focus.current?.removeSuffix(DEMO_CREDITS_SUFFIX)
+    val frozen = suppressed || !LocalWindowInfo.current.isWindowFocused
     val appsFocused = !frozen && !focus.parentFocused && current?.startsWith("apps:") == true
     val selectedTarget = target(selected)
     val candidate =
@@ -114,11 +115,11 @@ internal fun LauncherHero(
     appsFocused: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    if (state.preferences.heroEnabled != true || !state.signedIn || state.boundaryKey == null) return
+    if (state.demoVisit != null || state.preferences.heroEnabled != true || !state.signedIn || state.boundaryKey == null) return
     val activeImages = images?.takeIf { it.isActive }
     val active = !state.backgroundSuppressed && LocalWindowInfo.current.isWindowFocused
     // Replacement disposes both layers before an old account/scope can paint again.
-    key(state.boundaryKey, state.selectedTab, state.homeResetGeneration, activeImages) {
+    key(state.presentationKey, state.selectedTab, state.homeResetGeneration, activeImages) {
         var retained by remember { mutableStateOf<LauncherHeroTarget?>(null) }
         SideEffect { if (target != null) retained = target }
         val retainedValid =
@@ -314,7 +315,7 @@ private fun HeroCopy(
 }
 
 @Composable
-private fun LauncherCard.heroMetadata(): String {
+internal fun LauncherCard.heroMetadata(): String {
     val parts =
         listOfNotNull(
             seriesName?.takeIf { it.isNotBlank() },

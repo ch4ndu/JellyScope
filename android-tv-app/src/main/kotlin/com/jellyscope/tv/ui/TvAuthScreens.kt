@@ -18,11 +18,14 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -33,6 +36,8 @@ import com.jellyscope.core.domain.model.ServerInfo
 import com.jellyscope.tv.R
 import com.jellyscope.ui.component.launch.JellyScopeBrandMark
 import com.jellyscope.ui.component.launch.LaunchIcons
+import com.jellyscope.ui.generated.resources.Res
+import com.jellyscope.ui.generated.resources.demo_try
 import com.jellyscope.ui.screen.detail.requestFocusSafely
 import com.jellyscope.ui.screen.serverentry.DiscoveredServerUi
 import com.jellyscope.ui.screen.serverentry.ServerEntryError
@@ -43,6 +48,7 @@ import com.jellyscope.ui.screen.serverentry.ServerEntryViewModel
 import com.jellyscope.ui.theme.AmbientLaunchTokens
 import org.koin.compose.viewmodel.koinViewModel
 import com.jellyscope.ui.component.AdaptiveSpinner as TvSpinner
+import org.jetbrains.compose.resources.stringResource as sharedStringResource
 
 @Composable
 fun TvServerEntryScreen(
@@ -50,6 +56,8 @@ fun TvServerEntryScreen(
     onServerValidated: (ServerInfo) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: ServerEntryViewModel = koinViewModel(),
+    onTryDemo: (() -> Unit)? = null,
+    focusDemoOnEntry: Boolean = false,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
@@ -73,6 +81,8 @@ fun TvServerEntryScreen(
         onSubmit = { viewModel.accept(ServerEntryIntent.Submit) },
         onScanAgain = { viewModel.accept(ServerEntryIntent.ScanAgain) },
         onDiscoveredServerClick = { value -> viewModel.accept(ServerEntryIntent.SelectDiscoveredServer(value)) },
+        onTryDemo = onTryDemo,
+        focusDemoOnEntry = focusDemoOnEntry,
         modifier = modifier,
     )
 }
@@ -85,15 +95,21 @@ internal fun TvServerEntryContent(
     onScanAgain: () -> Unit,
     onDiscoveredServerClick: (DiscoveredServerUi) -> Unit,
     modifier: Modifier = Modifier,
+    onTryDemo: (() -> Unit)? = null,
+    focusDemoOnEntry: Boolean = false,
 ) {
     val firstServerRequester = remember { FocusRequester() }
     val validateRequester = remember { FocusRequester() }
+    val demoRequester = remember { FocusRequester() }
+    var demoFocused by remember { mutableStateOf(false) }
     val hasDiscoveryContent = state.discoveredServers.isNotEmpty() || state.isScanning
 
-    LaunchedEffect(state.discoveredServers.firstOrNull()?.id) {
-        if (state.discoveredServers.isNotEmpty()) {
+    LaunchedEffect(if (focusDemoOnEntry) null else state.discoveredServers.firstOrNull()?.id) {
+        if (focusDemoOnEntry && onTryDemo != null) {
+            demoRequester.requestFocusSafely()
+        } else if (!demoFocused && state.discoveredServers.isNotEmpty()) {
             firstServerRequester.requestFocusSafely()
-        } else {
+        } else if (!demoFocused) {
             validateRequester.requestFocusSafely()
         }
     }
@@ -105,7 +121,20 @@ internal fun TvServerEntryContent(
     ) {
         JellyScopeBrandMark(landscape = true)
         Spacer(modifier = Modifier.height(TvDimens.launchSectionGap.times(2)))
-        TvAmbientLaunchTitle(text = stringResource(R.string.tv_connect_title))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TvAmbientLaunchTitle(text = stringResource(R.string.tv_connect_title))
+            onTryDemo?.let {
+                TvAmbientSecondaryButton(
+                    text = sharedStringResource(Res.string.demo_try),
+                    onClick = it,
+                    modifier = Modifier.focusRequester(demoRequester).onFocusChanged { demoFocused = it.hasFocus },
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(TvDimens.launchSectionGap))
 
         // Discovered servers as a horizontal list (matches the landscape mockup).

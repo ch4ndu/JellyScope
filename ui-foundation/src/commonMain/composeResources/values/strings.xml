@@ -1,5 +1,24 @@
 <resources>
     <string name="app_name">JellyScope</string>
+    <string name="demo_try">Try demo</string>
+    <string name="demo_exit">Exit demo</string>
+    <string name="demo_close_preview">Close preview</string>
+    <string name="demo_preview_unavailable">This title is unavailable in the demo library.</string>
+    <string name="demo_load_error">The demo catalog could not be opened.</string>
+    <string name="demo_library_search">Search movies, shows, episodes, or people</string>
+    <string name="demo_artwork_credit">Artwork credits for %1$s</string>
+    <string name="demo_artwork_original">Original image</string>
+    <string name="demo_artwork_source">Image source page</string>
+    <string name="demo_artwork_rights">Publisher rights</string>
+    <string name="demo_artwork_license">License · %1$s</string>
+    <string name="demo_artwork_missing">Image unavailable · %1$s</string>
+    <string name="demo_link_unavailable">Open this address on another device</string>
+    <string name="demo_request_quota">Movie quota · %1$s   TV quota · %2$s</string>
+    <string name="demo_request_quality">Quality · %1$s</string>
+    <string name="demo_request_count">%1$d of %2$d titles</string>
+    <string name="demo_select_season">Select season %1$d</string>
+    <string name="demo_history_count">My Requests (%1$d)</string>
+    <string name="demo_done">Done</string>
     <string name="foundation_plan_pointer">A Jellyfin client for Android, Android TV, iOS, and desktop.</string>
     <string name="server_entry_title">Connect to Jellyfin</string>
     <string name="server_entry_or_manual">Or enter server URL</string>

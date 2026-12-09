@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -68,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.jellyscope.ui.focus.CenteredLazyRibbon
 import com.jellyscope.ui.focus.rememberCenterPivotBringIntoViewSpec
@@ -84,8 +86,12 @@ internal fun LauncherHomeScreen(
     focus: LauncherFocus,
     model: LauncherViewModel,
     images: LauncherImageScope?,
+    demoImages: ImageLoader?,
+    heroTarget: LauncherHeroTarget?,
+    modal: Boolean,
     onApp: (String) -> Unit,
-    onMedia: (String, String) -> Unit,
+    onMedia: (String, String, String?) -> Unit,
+    onCredits: (String, String, String?) -> Unit,
     pages: SaveableStateHolder,
     onContentEntry: () -> Unit,
     onConnect: () -> Unit,
@@ -98,10 +104,13 @@ internal fun LauncherHomeScreen(
         remember(showApps, state.apps.catalog) {
             if (showApps) state.apps.catalog.map { "apps:${it.componentKey}" } else emptyList()
         }
-    val rows = remember(state.media.rows, state.selectedTab, state.signedIn) { state.homeRows }
+    val visit = state.demoVisit
+    val guest = visit != null
+    val presentationKey = state.presentationKey
+    val rows = state.homeRows
     val mediaRows = remember(rows) { rows.filter { it.cards.isNotEmpty() } }
     val actionKeys =
-        remember(rows, state.selectedTab, state.restoring, state.cleanupPending, state.signedIn, state.busy) {
+        remember(rows, visit?.status, state.selectedTab, state.restoring, state.cleanupPending, state.signedIn, state.busy) {
             state.homeActions(state.selectedTab)
         }
     val rowKeys =
@@ -117,15 +126,16 @@ internal fun LauncherHomeScreen(
                 if (actionKeys.isNotEmpty()) put("jellyfin-actions", actionKeys)
             }
         }
-    val allKeys = remember(ids) { ids.values.flatten() }
+    val allKeys = remember(ids, guest) { ids.values.flatten().withDemoCreditKeys(guest) }
     val moving = state.appEdit as? LauncherAppEdit.Moving
-    val modal = state.backgroundSuppressed
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val request = state.appFocusTarget
     val horizontalSpec = LocalBringIntoViewSpec.current
     val mediaHorizontalSpec = rememberCenterPivotBringIntoViewSpec()
     val noAutoScrollSpec = rememberNoAutoScrollSpec()
-    val cinematic = state.preferences.heroEnabled == true && state.signedIn && state.boundaryKey != null && mediaRows.isNotEmpty()
+    val cinematic = state.preferences.heroEnabled == true && presentationKey != null && mediaRows.isNotEmpty()
+    // The guest byline may wrap below its tile. Let focus reveal the entire credit control.
+    val pinRibbons = cinematic && !guest
     val heroHeight = launcherHeroHeight(state.selectedTab)
 
     fun fallback(): String? =
@@ -202,10 +212,27 @@ internal fun LauncherHomeScreen(
         row: String,
         index: Int,
         key: Key,
+        credits: Boolean = false,
     ): Boolean {
         if (modal) return false
-        if (row != "apps" && (key == Key.DirectionLeft || key == Key.DirectionRight)) return false
         val keys = ids[row].orEmpty()
+        if (guest && row.startsWith("row:")) {
+            val tile = keys.getOrNull(index) ?: return false
+            if (credits && key == Key.DirectionUp) {
+                focus.request(tile)
+                return true
+            }
+            if (!credits && key == Key.DirectionDown) {
+                focus.request(tile + DEMO_CREDITS_SUFFIX)
+                return true
+            }
+            if (credits && (key == Key.DirectionLeft || key == Key.DirectionRight)) {
+                val neighbor = index + if (key == Key.DirectionLeft) -1 else 1
+                keys.getOrNull(neighbor)?.let { focus.request(it + DEMO_CREDITS_SUFFIX) }
+                return true
+            }
+        }
+        if (row != "apps" && (key == Key.DirectionLeft || key == Key.DirectionRight)) return false
         val rowIndex = rowKeys.indexOf(row)
         val target =
             when (key) {
@@ -225,13 +252,14 @@ internal fun LauncherHomeScreen(
         target?.let(focus::request)
         return true
     }
-    pages.SaveableStateProvider("${state.boundaryKey}:${state.homeResetGeneration}:${state.selectedTab.name}") {
+    pages.SaveableStateProvider("$presentationKey:${state.homeResetGeneration}:${state.selectedTab.name}") {
         val scroll = rememberScrollState()
         val density = LocalDensity.current
         val rowPositions = remember { mutableStateMapOf<String, Pair<Int, Int>>() }
         var viewportHeight by remember { mutableStateOf(0) }
         var viewportTop by remember { mutableStateOf(0f) }
-        val focusedRow = rowKeys.firstOrNull { key -> focus.current in ids[key].orEmpty() }
+        val focusedCard = focus.current?.removeSuffix(DEMO_CREDITS_SUFFIX)
+        val focusedRow = rowKeys.firstOrNull { key -> focusedCard in ids[key].orEmpty() }
         val contentHasFocus = focus.hasFocus && !focus.parentFocused
         var mediaOwnsHero by remember { mutableStateOf(false) }
         LaunchedEffect(focusedRow, cinematic, modal, windowFocused) {
@@ -250,20 +278,20 @@ internal fun LauncherHomeScreen(
         val selectedPosition = focusedRow?.let { rowPositions[it]?.first }
         val lastRow = rows.lastOrNull()?.focusKey
         val lastHeight = lastRow?.let { rowPositions[it]?.second } ?: 0
-        val trailing = if (cinematic && lastHeight > 0) (viewportHeight - lastHeight).coerceAtLeast(0) else 0
+        val trailing = if (pinRibbons && lastHeight > 0) (viewportHeight - lastHeight).coerceAtLeast(0) else 0
         // Dwell and decoded artwork never schedule a second scroll movement.
         LaunchedEffect(
             focusedRow,
             contentHasFocus,
             selectedPosition,
-            cinematic,
+            pinRibbons,
             viewportHeight,
             lastHeight,
             scroll.maxValue,
             modal,
             windowFocused,
         ) {
-            if (!cinematic || modal || !windowFocused || !focus.hasFocus || focus.parentFocused) return@LaunchedEffect
+            if (!pinRibbons || modal || !windowFocused || !focus.hasFocus || focus.parentFocused) return@LaunchedEffect
             val destination = if (focusedRow == "apps") 0 else selectedPosition ?: return@LaunchedEffect
             // Wait for the measured trailing fill before beginning the one alignment.
             if (viewportHeight == 0 ||
@@ -410,15 +438,27 @@ internal fun LauncherHomeScreen(
         }
         Column(modifier.fillMaxWidth()) {
             if (cinematic) {
-                Box(Modifier.fillMaxWidth().height(heroHeight).clipToBounds()) {
+                val heroZone = if (guest) Modifier.heightIn(min = heroHeight) else Modifier.height(heroHeight)
+                Box(Modifier.fillMaxWidth().then(heroZone).clipToBounds()) {
                     if (showApps) {
-                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = LauncherStyle.contentTop)) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(
+                                    heroHeight,
+                                ).verticalScroll(rememberScrollState())
+                                .padding(top = LauncherStyle.contentTop),
+                        ) {
                             appsContent()
                         }
                     }
+                    if (heroTarget != null && demoImages != null && (!showApps || appsHidden)) {
+                        val art = visit?.artworkById?.get(heroTarget.card.id)?.hero
+                        if (art != null) LauncherDemoHero(heroTarget.card, art, demoImages)
+                    }
                 }
             }
-            CompositionLocalProvider(LocalBringIntoViewSpec provides if (cinematic) noAutoScrollSpec else horizontalSpec) {
+            CompositionLocalProvider(LocalBringIntoViewSpec provides if (pinRibbons) noAutoScrollSpec else horizontalSpec) {
                 Column(
                     Modifier
                         .weight(1f)
@@ -433,9 +473,11 @@ internal fun LauncherHomeScreen(
                     verticalArrangement = Arrangement.spacedBy(LauncherStyle.appGap),
                 ) {
                     if (!cinematic && showApps) appsContent()
-                    if (!showApps && mediaRows.isEmpty()) {
+                    if (mediaRows.isEmpty() && (!showApps || guest)) {
                         val title =
                             when {
+                                visit?.status == LauncherDemoStatus.Failed -> R.string.demo_load_failed
+                                guest -> R.string.demo_loading
                                 state.restoring -> R.string.restoring
                                 state.cleanupPending -> R.string.connection_cleanup_title
                                 !state.signedIn && state.busy -> R.string.connection_busy
@@ -445,6 +487,7 @@ internal fun LauncherHomeScreen(
                             }
                         val description =
                             when {
+                                guest -> null
                                 state.restoring -> null
                                 state.cleanupPending -> R.string.cleanup_failed_message
                                 !state.signedIn && state.busy -> R.string.connection_busy_message
@@ -470,6 +513,8 @@ internal fun LauncherHomeScreen(
                                     onClick = {
                                         focus.request(target)
                                         when (target) {
+                                            DEMO_RETRY -> model.accept(LauncherIntent.RetryDemo)
+                                            DEMO_EXIT -> model.accept(LauncherIntent.ExitDemo)
                                             JELLYFIN_CONNECT -> onConnect()
                                             JELLYFIN_REFRESH -> onRefresh()
                                             else -> onSettings()
@@ -489,6 +534,8 @@ internal fun LauncherHomeScreen(
                                     Text(
                                         stringResource(
                                             when (target) {
+                                                DEMO_RETRY -> R.string.demo_retry
+                                                DEMO_EXIT -> R.string.exit_demo
                                                 JELLYFIN_CONNECT -> R.string.connect_server
                                                 JELLYFIN_REFRESH -> R.string.refresh
                                                 else -> R.string.launcher_settings
@@ -536,13 +583,14 @@ internal fun LauncherHomeScreen(
                                     )
                                 }
                                 val ribbonState = rememberLazyListState()
-                                val ribbonKeys = ids[row.focusKey].orEmpty()
+                                val cardKeys = ids[row.focusKey].orEmpty()
+                                val ribbonKeys = remember(cardKeys, guest) { cardKeys.withDemoCreditKeys(guest) }
                                 val pending = focus.pendingIn(ribbonKeys)
                                 var handoff by remember { mutableStateOf(false) }
                                 LaunchedEffect(pending, modal, windowFocused, focus, ribbonKeys) {
                                     val target = pending ?: return@LaunchedEffect
                                     if (modal || !windowFocused) return@LaunchedEffect
-                                    val index = ribbonKeys.indexOf(target)
+                                    val index = cardKeys.indexOf(target.removeSuffix(DEMO_CREDITS_SUFFIX))
                                     if (index < 0) return@LaunchedEffect
                                     handoff = true
                                     try {
@@ -570,49 +618,49 @@ internal fun LauncherHomeScreen(
                                         key = { _, card -> "${row.focusKey}:${card.id}" },
                                         contentType = { _, _ -> row.layout.aspect },
                                     ) { index, card ->
-                                        val target = "${row.focusKey}:${card.id}"
-                                        LauncherTile(
-                                            card.title,
-                                            focus,
-                                            target,
-                                            {
-                                                if (!modal) {
-                                                    onContentEntry()
-                                                    focus.rememberRow(
-                                                        row.focusKey,
-                                                        target,
-                                                        index,
-                                                        semanticRowIndex,
+                                        val rowId = row.id
+                                        val itemId = card.id
+                                        val target = "${row.focusKey}:$itemId"
+                                        val art = visit?.artworkById?.get(itemId)?.card
+                                        val onFocused = {
+                                            if (!modal) {
+                                                onContentEntry()
+                                                focus.rememberRow(row.focusKey, target, index, semanticRowIndex)
+                                            }
+                                        }
+                                        Column(Modifier.width(row.layout.aspect.width.dp)) {
+                                            LauncherTile(
+                                                card.title,
+                                                focus,
+                                                target,
+                                                onFocused,
+                                                { direction(row.focusKey, index, it) },
+                                                { onMedia(rowId, itemId, presentationKey) },
+                                                row.layout.aspect,
+                                            ) {
+                                                if (demoImages != null) {
+                                                    LauncherDemoImage(art, card.title, demoImages, Modifier.fillMaxSize().padding(5.dp))
+                                                } else {
+                                                    LauncherLiveTileImage(card, row.layout.aspect, images)
+                                                }
+                                                card.progress?.let { progress ->
+                                                    Box(
+                                                        Modifier
+                                                            .align(Alignment.BottomStart)
+                                                            .fillMaxWidth(progress)
+                                                            .height(LauncherStyle.mediaProgressHeight)
+                                                            .background(MaterialTheme.colorScheme.primary),
                                                     )
                                                 }
-                                            },
-                                            { direction(row.focusKey, index, it) },
-                                            { onMedia(target, card.id) },
-                                            row.layout.aspect,
-                                        ) {
-                                            val context = LocalContext.current
-                                            val request =
-                                                remember(
-                                                    images,
-                                                    card,
-                                                    row.layout.aspect,
-                                                ) { images?.request(context, card, row.layout.aspect) }
-                                            if (request != null && images != null) {
-                                                AsyncImage(
-                                                    request,
-                                                    null,
-                                                    images.loader,
-                                                    Modifier.fillMaxSize(),
-                                                    contentScale = ContentScale.Crop,
-                                                )
                                             }
-                                            card.progress?.let { progress ->
-                                                Box(
-                                                    Modifier
-                                                        .align(Alignment.BottomStart)
-                                                        .fillMaxWidth(progress)
-                                                        .height(LauncherStyle.mediaProgressHeight)
-                                                        .background(MaterialTheme.colorScheme.primary),
+                                            if (art != null) {
+                                                LauncherDemoCreditAction(
+                                                    art,
+                                                    focus,
+                                                    target + DEMO_CREDITS_SUFFIX,
+                                                    onFocused,
+                                                    { direction(row.focusKey, index, it, credits = true) },
+                                                    { onCredits(rowId, itemId, presentationKey) },
                                                 )
                                             }
                                         }
@@ -625,6 +673,19 @@ internal fun LauncherHomeScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LauncherLiveTileImage(
+    card: LauncherCard,
+    aspect: LauncherAspect,
+    images: LauncherImageScope?,
+) {
+    val context = LocalContext.current
+    val request = remember(images, card, aspect) { images?.request(context, card, aspect) }
+    if (request != null && images != null) {
+        AsyncImage(request, null, images.loader, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }
 

@@ -56,6 +56,11 @@ internal class LauncherFocus {
         pending = null
     }
 
+    // The dialog dismisses before the Home window can accept focus again.
+    fun restoreAfterDialog(key: String) {
+        pending = key
+    }
+
     fun retainPending(keys: List<String>): String? {
         val removed = pending?.takeIf { it !in keys } ?: return null
         clearPending()

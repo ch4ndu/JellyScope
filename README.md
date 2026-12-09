@@ -16,6 +16,7 @@ media, downloads and playback across platform shells.
 ## Features
 
 - Server discovery, Quick Connect and multiple accounts
+- [Try the demo](docs/user/getting-started.md#try-the-demo) to explore a sample library and Seerr requests without a server
 - Libraries, search, recommendations, media details and optional [Seerr requests](docs/user/seerr.md)
 - Selectable players, quality and track controls, subtitles, queues and autoplay
 - [Kids viewing](docs/user/getting-started.md#kids-viewing) and [offline downloads](docs/user/downloads.md)

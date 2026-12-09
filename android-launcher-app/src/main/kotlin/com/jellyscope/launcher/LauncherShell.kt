@@ -81,23 +81,24 @@ internal fun LauncherShell(
     images: LauncherImages,
     openApp: (String) -> Unit,
     systemSettings: () -> Unit,
-    openMedia: (String, String?) -> Unit,
+    openMedia: (String, String, String?) -> Unit,
     isDefaultHome: Boolean,
     homeSettings: () -> Unit,
 ) {
     val state by model.state.collectAsStateWithLifecycle()
     val imageScope by images.active.collectAsStateWithLifecycle()
+    val presentationKey = state.presentationKey
     val headerFocus = rememberSaveable(saver = LauncherFocus.saver) { LauncherFocus() }
     val essentialsFocus =
-        rememberSaveable(state.boundaryKey, state.homeResetGeneration, saver = LauncherFocus.saver) { LauncherFocus() }
+        rememberSaveable(presentationKey, state.homeResetGeneration, saver = LauncherFocus.saver) { LauncherFocus() }
     val jellyfinFocus =
-        rememberSaveable(state.boundaryKey, state.homeResetGeneration, saver = LauncherFocus.saver) { LauncherFocus() }
+        rememberSaveable(presentationKey, state.homeResetGeneration, saver = LauncherFocus.saver) { LauncherFocus() }
     val homeFocus = if (state.selectedTab == LauncherTab.Essentials) essentialsFocus else jellyfinFocus
     DisposableEffect(homeFocus) {
         onDispose { homeFocus.clearPending() }
     }
     val homePages = rememberSaveableStateHolder()
-    val pageScope = "${state.boundaryKey}:${state.homeResetGeneration}:"
+    val pageScope = "$presentationKey:${state.homeResetGeneration}:"
     // Keep ordinary recreation/route returns, but drop both pages on a boundary or Home reset.
     var savedPageScope by rememberSaveable { mutableStateOf(pageScope) }
     LaunchedEffect(pageScope, homePages) {
@@ -106,7 +107,12 @@ internal fun LauncherShell(
             savedPageScope = pageScope
         }
     }
-    val suppressed = state.backgroundSuppressed
+    var creditOrigin by rememberSaveable(pageScope) { mutableStateOf<LauncherDemoCreditOrigin?>(null) }
+    val credits =
+        creditOrigin
+            ?.takeIf { state.hasMediaSelection(it.rowId, it.itemId, it.presentationKey) }
+            ?.let { state.demoVisit?.artworkById?.get(it.itemId) }
+    val suppressed = state.backgroundSuppressed || credits != null
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     headerFocus.enabled = !suppressed && windowFocused
     listOf(essentialsFocus, jellyfinFocus).forEach {
@@ -118,12 +124,14 @@ internal fun LauncherShell(
             state.selectedTab,
             state.apps.catalog,
             state.media,
+            state.demoVisit,
+            presentationKey,
             state.restoring,
             state.busy,
             state.cleanupPending,
             state.signedIn,
         ) {
-            state.homeContentKeys(state.selectedTab)
+            state.homeContentKeys(state.selectedTab).withDemoCreditKeys(state.demoVisit != null)
         }
     val appKeys = remember(state.apps.catalog) { state.apps.catalog.map { "apps:${it.componentKey}" } }
     val mediaFocused by remember(homeFocus) { derivedStateOf { homeFocus.current?.startsWith("row:") == true } }
@@ -163,8 +171,9 @@ internal fun LauncherShell(
         }
     }
 
-    val heroTarget = rememberLauncherHeroTarget(state, homeFocus)
-    val currentImages = imageScope?.takeIf { it.boundary.key == state.boundaryKey && it.isActive }
+    val heroTarget = rememberLauncherHeroTarget(state, homeFocus, suppressed)
+    val currentImages = imageScope?.takeIf { state.demoVisit == null && it.boundary.key == state.boundaryKey && it.isActive }
+    val demoImages = if (state.demoVisit != null) rememberLauncherDemoImages(presentationKey) else null
     LauncherTheme {
         Box(
             Modifier
@@ -184,6 +193,7 @@ internal fun LauncherShell(
             Column(Modifier.fillMaxSize()) {
                 LauncherHeader(
                     state,
+                    suppressed,
                     headerFocus,
                     homeFocus,
                     model,
@@ -212,16 +222,19 @@ internal fun LauncherShell(
                         homeFocus,
                         model,
                         currentImages,
+                        demoImages,
+                        heroTarget,
+                        suppressed,
                         onApp = {
                             if (!suppressed) {
                                 model.accept(LauncherIntent.RememberInvoker("apps:$it"))
                                 openApp(it)
                             }
                         },
-                        onMedia = { target, itemId ->
-                            if (!suppressed) {
-                                model.accept(LauncherIntent.RememberInvoker(target))
-                                openMedia(itemId, state.boundaryKey)
+                        onMedia = { rowId, itemId, key -> if (!suppressed) openMedia(rowId, itemId, key) },
+                        onCredits = { rowId, itemId, key ->
+                            if (!suppressed && model.state.value.hasMediaSelection(rowId, itemId, key)) {
+                                creditOrigin = LauncherDemoCreditOrigin(rowId, itemId, key)
                             }
                         },
                         pages = homePages,
@@ -314,10 +327,16 @@ internal fun LauncherShell(
             }
         }
         LauncherAppActions(state, model) { model.accept(LauncherIntent.MenuAppToOpen)?.let(openApp) }
+        if (credits != null) {
+            LauncherDemoCreditsDialog(credits) {
+                creditOrigin?.let { homeFocus.restoreAfterDialog(it.focusKey) }
+                creditOrigin = null
+            }
+        }
         state.dialog?.let {
             LauncherDialogContent(it, {
                 model.accept(LauncherIntent.DismissDialog)
-            }, { model.accept(LauncherIntent.Logout) }, isDefaultHome, homeSettings)
+            }, { model.accept(LauncherIntent.Logout) }, isDefaultHome, homeSettings, state.demoVisit != null)
         }
     }
 }
@@ -325,6 +344,7 @@ internal fun LauncherShell(
 @Composable
 private fun LauncherHeader(
     state: LauncherUiState,
+    suppressed: Boolean,
     focus: LauncherFocus,
     content: LauncherFocus,
     model: LauncherViewModel,
@@ -335,7 +355,7 @@ private fun LauncherHeader(
     val controls = LauncherTab.entries.map { it.focusKey } + listOf("header-account", "settings")
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     // Window restoration is not navigation intent. Only fresh D-pad input arms tab dwell.
-    var dwellAllowed by remember(windowFocused, state.backgroundSuppressed, state.focusGeneration) { mutableStateOf(false) }
+    var dwellAllowed by remember(windowFocused, suppressed, state.focusGeneration) { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -344,7 +364,7 @@ private fun LauncherHeader(
             ).padding(horizontal = LauncherStyle.inset)
             .launcherFocusScope(focus) { controls }
             .onPreviewKeyEvent {
-                if (state.backgroundSuppressed) {
+                if (suppressed) {
                     true
                 } else if (it.type != KeyEventType.KeyDown ||
                     it.key !in listOf(Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown)
@@ -392,6 +412,7 @@ private fun LauncherHeader(
                 tab.focusKey,
                 state,
                 model,
+                suppressed,
                 tab = tab,
                 active = state.selectedTab == tab,
                 dwellAllowed = dwellAllowed,
@@ -404,6 +425,7 @@ private fun LauncherHeader(
             "header-account",
             state,
             model,
+            suppressed,
             icon = R.drawable.launcher_jellyfin,
             click = account,
         )
@@ -413,6 +435,7 @@ private fun LauncherHeader(
             "settings",
             state,
             model,
+            suppressed,
             icon = R.drawable.launcher_settings,
             click = systemSettings,
         )
@@ -427,6 +450,7 @@ private fun LauncherHeaderControl(
     target: String,
     state: LauncherUiState,
     model: LauncherViewModel,
+    suppressed: Boolean,
     active: Boolean = false,
     tab: LauncherTab? = null,
     icon: Int? = null,
@@ -446,9 +470,9 @@ private fun LauncherHeaderControl(
         state.route,
         state.selectedTab,
         state.dialog,
-        state.boundaryKey,
+        state.presentationKey,
         state.restoring,
-        state.backgroundSuppressed,
+        suppressed,
     ) {
         if (!windowFocused) {
             entryEpoch = null
@@ -459,7 +483,7 @@ private fun LauncherHeaderControl(
             focused &&
             tab != null &&
             !active &&
-            !state.backgroundSuppressed &&
+            !suppressed &&
             state.dialog == null &&
             state.appEdit == null &&
             state.appFocusTarget == null &&
@@ -510,12 +534,12 @@ private fun LauncherHeaderControl(
                 contentDescription = label
                 if (tab != null) selected = active
             }.combinedClickable(
-                enabled = !state.backgroundSuppressed,
+                enabled = !suppressed,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 role = if (tab != null) Role.Tab else Role.Button,
                 onClick = {
-                    if (!state.backgroundSuppressed) {
+                    if (!suppressed) {
                         focus.request(target)
                         click()
                     }
@@ -578,6 +602,7 @@ private fun LauncherDialogContent(
     logout: () -> Unit,
     isDefaultHome: Boolean,
     homeSettings: () -> Unit,
+    guest: Boolean,
 ) {
     val focus = remember(dialog) { LauncherFocus() }
     val title =
@@ -587,7 +612,7 @@ private fun LauncherDialogContent(
             LauncherDialog.HomeSettingsUnavailable -> R.string.home_settings_unavailable_title
             LauncherDialog.AppUnavailable -> R.string.app_unavailable_title
             LauncherDialog.PlaybackUnavailable -> R.string.playback_unavailable_title
-            LauncherDialog.DetailsUnsupported -> R.string.details_unsupported_title
+            LauncherDialog.DetailsUnsupported, LauncherDialog.DemoUnsupported -> R.string.details_unsupported_title
             LauncherDialog.PlaybackFailed -> R.string.playback_failed_title
             LauncherDialog.PlaybackStale -> R.string.playback_stale_title
             LauncherDialog.Logout -> R.string.sign_out
@@ -601,8 +626,9 @@ private fun LauncherDialogContent(
             LauncherDialog.AppUnavailable -> R.string.app_unavailable_message
             LauncherDialog.PlaybackUnavailable -> R.string.playback_unavailable_message
             LauncherDialog.DetailsUnsupported -> R.string.details_unsupported_message
+            LauncherDialog.DemoUnsupported -> R.string.demo_unsupported_message
             LauncherDialog.PlaybackFailed -> R.string.playback_failed_message
-            LauncherDialog.PlaybackStale -> R.string.playback_stale_message
+            LauncherDialog.PlaybackStale -> if (guest) R.string.demo_selection_changed else R.string.playback_stale_message
             LauncherDialog.Logout -> R.string.sign_out_message
             LauncherDialog.CleanupFailed -> R.string.cleanup_failed_message
         }

@@ -185,7 +185,7 @@ fun MediaCardUi.directPlayAction(onPlayItem: (String, Long) -> Unit): (() -> Uni
 @OptIn(ExperimentalFoundationApi::class)
 fun MediaCard(
     item: MediaCardUi,
-    session: Session,
+    session: Session?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
@@ -272,7 +272,7 @@ fun MediaCard(
                 val imageUrl = item.imageUrl
                 if (artwork != null) {
                     artwork()
-                } else if (imageUrl != null) {
+                } else if (imageUrl != null && session != null) {
                     // Decode at the size this card is drawn at, derived from the
                     // resolved tile token and display density — not from a measured
                     // per-item width, which would mint a cache entry per card. See

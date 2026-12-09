@@ -244,8 +244,9 @@ download, settings, and recovery focus behavior.
   `com.jellyscope.tv.MainActivity`, and declares package visibility. It validates
   the current account/epoch and selected visible item before resolution and again
   immediately before synchronous dispatch. Credentials and media/server URLs
-  never enter the intent. Missing/disabled player, failed launch and stale
-  selection use focused local dialogs; Apps and settings remain available.
+  never enter the intent. Missing players, launch failures and invalid live
+  sessions show a local dialog. Launcher discards presses from a previous
+  visit or a row that has left the active tab.
 - The receiver handles cold launch and `onNewIntent`, waiting for restoration.
   Logged-out or mismatched-account links are consumed and show a notice directing
   the user to matching-account setup and a fresh launcher selection. They never
@@ -287,11 +288,25 @@ download, settings, and recovery focus behavior.
   This does not provide durable process-death deduplication: a redelivered intent
   can repeat lookup. Mismatched/logged-out links retain setup notices and never
   switch accounts; Watch Next uses the same checks and typed lookup.
-- When the launcher resumes, its existing focus restoration and manual Jellyfin
+- When the live launcher resumes, its existing focus restoration and manual Jellyfin
   refresh run. Progress depends on player server reporting. Dispatch is not a
   playback-success acknowledgement; diagnostics omit URIs and identifiers.
   These navigation and lifecycle rules require separate device qualification;
   source review and host checks do not prove transition timing or platform return.
+
+### Launcher guest previews
+
+Launcher sends `ACTION_VIEW jellyscope://demo/ITEM_ID` for a visible sample
+movie, series or episode. The URI has one canonical ASCII identifier and no query.
+Launcher verifies the current visit and originating row, the enabled TV main
+Activity, and support for the exact exported `com.jellyscope.tv.GuestDetailActivity`.
+Missing TV installs get setup guidance and older TV installs get update guidance.
+
+The guest Activity uses standard launch mode in the caller’s task and opens
+the catalog detail as its root. Back dismisses credits or unwinds nested
+details before returning to the Launcher card. **Close preview** returns
+directly. This preserves the TV app’s independent account or demo navigation
+and keeps sample item IDs out of account-bound lookups.
 
 ## Tiles And Cross-Cutting Rules
 

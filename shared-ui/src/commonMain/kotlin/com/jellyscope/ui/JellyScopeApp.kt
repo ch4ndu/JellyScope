@@ -14,7 +14,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
-import com.jellyscope.core.data.local.ServerScopedStoreRegistry
 import com.jellyscope.core.domain.action.RefreshParentalRatingAction
 import com.jellyscope.core.domain.model.ServerInfo
 import com.jellyscope.core.domain.model.SessionState
@@ -25,6 +24,7 @@ import com.jellyscope.ui.component.SafeAreaContent
 import com.jellyscope.ui.component.dismissKeyboardOnTap
 import com.jellyscope.ui.component.launch.AmbientLaunchScaffold
 import com.jellyscope.ui.component.rememberScopedViewModelStoreOwner
+import com.jellyscope.ui.demo.DemoScreen
 import com.jellyscope.ui.image.InstallJellyfinImageLoader
 import com.jellyscope.ui.navigation.InitialDetailNavigationEvent
 import com.jellyscope.ui.navigation.LoggedInNavHost
@@ -34,7 +34,6 @@ import com.jellyscope.ui.screen.login.LoginScreen
 import com.jellyscope.ui.screen.serverentry.ServerEntryScreen
 import com.jellyscope.ui.theme.JellyScopeTheme
 import com.jellyscope.ui.theme.toAppColorTheme
-import io.ktor.client.HttpClient
 import org.koin.compose.koinInject
 
 /**
@@ -62,9 +61,6 @@ fun JellyScopeApp(
 
     JellyScopeTheme(theme = appTheme.toAppColorTheme()) {
         val observeSessionStateUseCase = koinInject<ObserveSessionStateUseCase>()
-        val httpClient = koinInject<HttpClient>()
-        val serverScopedStoreRegistry = koinInject<ServerScopedStoreRegistry>()
-
         val sessionStates = observeSessionStateUseCase()
         val sessionState by sessionStates.collectAsStateWithLifecycle()
         var validatedServerInfo by remember { mutableStateOf<ServerInfo?>(null) }
@@ -76,23 +72,35 @@ fun JellyScopeApp(
                 }
             is SessionState.LoggedOut -> {
                 SideEffect { onDetailNavigationBoundaryChanged(null, null) }
+                var visitingDemo by remember { mutableStateOf(false) }
                 val serverInfo = validatedServerInfo
-                AmbientLaunchScaffold(modifier = Modifier.dismissKeyboardOnTap()) {
-                    if (serverInfo == null) {
-                        ServerEntryScreen(
-                            initialServerUrl = state.serverUrl ?: initialServerUrl,
-                            onServerValidated = { validated -> validatedServerInfo = validated },
-                        )
-                    } else {
-                        val loginOwner = rememberScopedViewModelStoreOwner(serverInfo)
-                        CompositionLocalProvider(LocalViewModelStoreOwner provides loginOwner) {
-                            LoginScreen(
-                                serverInfo = serverInfo,
-                                sessionState = sessionStates,
-                                onBackToServer = { validatedServerInfo = null },
-                                prefillUsername = prefillUsername,
-                                prefillPassword = prefillPassword,
-                            )
+                if (visitingDemo) {
+                    SafeAreaContent { DemoScreen(onExit = { visitingDemo = false }) }
+                } else {
+                    val entryOwner = rememberScopedViewModelStoreOwner(Unit)
+                    AmbientLaunchScaffold(modifier = Modifier.dismissKeyboardOnTap()) {
+                        if (serverInfo == null) {
+                            CompositionLocalProvider(LocalViewModelStoreOwner provides entryOwner) {
+                                ServerEntryScreen(
+                                    initialServerUrl = state.serverUrl ?: initialServerUrl,
+                                    onServerValidated = { if (!visitingDemo) validatedServerInfo = it },
+                                    onTryDemo = {
+                                        validatedServerInfo = null
+                                        visitingDemo = true
+                                    },
+                                )
+                            }
+                        } else {
+                            val loginOwner = rememberScopedViewModelStoreOwner(serverInfo)
+                            CompositionLocalProvider(LocalViewModelStoreOwner provides loginOwner) {
+                                LoginScreen(
+                                    serverInfo = serverInfo,
+                                    sessionState = sessionStates,
+                                    onBackToServer = { validatedServerInfo = null },
+                                    prefillUsername = prefillUsername,
+                                    prefillPassword = prefillPassword,
+                                )
+                            }
                         }
                     }
                 }
@@ -118,8 +126,8 @@ fun JellyScopeApp(
                 }
                 key(state.session.accountIdentity(), state.boundaryEpoch) {
                     InstallJellyfinImageLoader(
-                        httpClient = httpClient,
-                        serverScopedStoreRegistry = serverScopedStoreRegistry,
+                        httpClient = koinInject(),
+                        serverScopedStoreRegistry = koinInject(),
                         accountIdentity = state.session.accountIdentity(),
                         boundaryEpoch = state.boundaryEpoch,
                     )

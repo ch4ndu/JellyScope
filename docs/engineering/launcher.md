@@ -194,6 +194,11 @@ levels and the unrun device checks.
 
 ## Android launcher queries and artwork
 
+Launcher demo uses the bundled catalog for its four shelves. A visit owns its
+presentation identity and anonymous artwork memory cache. Real account snapshots
+and scheduled work retain their own lifetime. Guest selection and return follow the
+[TV guest preview contract](tv-ux-behaviors.md#launcher-guest-previews).
+
 The launcher defaults to Play Next (resume query), Up Next (non-resumable Next Up
 query), Recently Added and Favorites. Existing administrator-authored stored
 titles are preserved. Server layouts may select up to 12 ordered rows using bounded
