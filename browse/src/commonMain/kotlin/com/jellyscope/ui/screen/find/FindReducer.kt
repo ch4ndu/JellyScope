@@ -57,8 +57,7 @@ internal sealed interface FindChange {
         val token: FindRequestToken,
         val suggestions: List<PersonUi>,
         val results: FindResultsUi,
-        val persistedRecents: List<String>?,
-        val recentLabel: String?,
+        val recent: RecentSearchCommitted? = null,
     ) : FindChange
 
     data class SearchFailed(
@@ -141,7 +140,7 @@ internal fun reduceFind(
         }
         is FindChange.RecentSearchCommitted -> {
             current.copy(
-                recentSearches = change.persisted ?: current.recentSearches.withRecent(change.label),
+                recentSearches = current.recentSearches.withCommit(change),
             )
         }
         FindChange.SearchInactive -> {
@@ -180,8 +179,7 @@ internal fun reduceFind(
                     personSuggestions = change.suggestions,
                     groupedResults = change.results,
                     isSearching = false,
-                    recentSearches =
-                        change.persistedRecents ?: current.recentSearches.withRecent(change.recentLabel),
+                    recentSearches = change.recent?.let(current.recentSearches::withCommit) ?: current.recentSearches,
                     error = false,
                     activeRequestToken = null,
                     completedRequestToken = change.token,
@@ -213,8 +211,9 @@ internal fun reduceFind(
         }
     }
 
-private fun List<String>.withRecent(search: String?): List<String> {
-    val label = search?.trim()?.takeIf { it.isNotBlank() } ?: return this
+private fun List<String>.withCommit(change: FindChange.RecentSearchCommitted): List<String> {
+    change.persisted?.let { return it }
+    val label = change.label.trim().takeIf { it.isNotBlank() } ?: return this
     return (listOf(label) + filterNot { existing -> existing.equals(label, ignoreCase = true) }).take(MAX_RECENT_SEARCHES)
 }
 

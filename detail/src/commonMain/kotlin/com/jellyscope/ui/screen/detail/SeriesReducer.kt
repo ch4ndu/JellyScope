@@ -24,10 +24,6 @@ internal sealed interface SeriesChange {
         val transform: (EpisodeUi) -> EpisodeUi,
     ) : SeriesChange
 
-    data class NextUpRestored(
-        val episodeId: String,
-    ) : SeriesChange
-
     data class HeaderUpdated(
         val seriesId: String,
         val transform: (SeriesHeaderUi) -> SeriesHeaderUi,
@@ -104,37 +100,17 @@ internal fun reduceSeries(
                 }
                 currentContent.copy(
                     content =
-                        content.copy(
-                            episodesState =
-                                (content.episodesState as? SeasonEpisodesUiState.Content)?.let { episodes ->
-                                    SeasonEpisodesUiState.Content(episodes.episodes.map(updateEpisode))
-                                } ?: content.episodesState,
-                            focusedEpisode = content.focusedEpisode?.let(updateEpisode),
-                            nextUpEpisode = content.nextUpEpisode?.let(updateEpisode),
-                            seriesPlayEpisode = content.seriesPlayEpisode?.let(updateEpisode),
-                        ),
+                        content
+                            .copy(
+                                episodesState =
+                                    (content.episodesState as? SeasonEpisodesUiState.Content)?.let { episodes ->
+                                        SeasonEpisodesUiState.Content(episodes.episodes.map(updateEpisode))
+                                    } ?: content.episodesState,
+                                focusedEpisode = content.focusedEpisode?.let(updateEpisode),
+                                nextUpEpisode = content.nextUpEpisode?.let(updateEpisode),
+                                seriesPlayEpisode = content.seriesPlayEpisode?.let(updateEpisode),
+                            ).withSeriesPlayEpisode(),
                 )
-            }
-        is SeriesChange.NextUpRestored ->
-            with(change) {
-                val currentContent = current as? SeriesUiState.Content ?: return@with current
-                val content = currentContent.content
-                val episode =
-                    (content.episodesState as? SeasonEpisodesUiState.Content)
-                        ?.episodes
-                        ?.firstOrNull { candidate -> candidate.itemId == episodeId }
-                        ?: return@with current
-                if (episode.isWatched) {
-                    current
-                } else {
-                    currentContent.copy(
-                        content =
-                            content.copy(
-                                nextUpEpisode = episode,
-                                seriesPlayEpisode = episode,
-                            ),
-                    )
-                }
             }
         is SeriesChange.HeaderUpdated ->
             with(change) {
@@ -161,14 +137,22 @@ private fun SeriesContentUi.withEpisodesState(
     val refreshedNextUp =
         nextUpEpisode
             ?.let { nextUp -> episodes.firstOrNull { episode -> episode.itemId == nextUp.itemId } ?: nextUp }
-            ?.takeUnless { episode -> episode.isWatched }
+            // A pending watched change can still roll back, even after a season switch.
+            ?.takeUnless { episode -> episode.isWatched && !episode.watchedToggleInFlight }
     return copy(
         selectedSeasonId = seasonId,
         episodesState = episodesState,
         focusedEpisode = focused,
         nextUpEpisode = refreshedNextUp,
+    ).withSeriesPlayEpisode()
+}
+
+private fun SeriesContentUi.withSeriesPlayEpisode(): SeriesContentUi {
+    val episodes = (episodesState as? SeasonEpisodesUiState.Content)?.episodes.orEmpty()
+    val eligibleNextUp = nextUpEpisode?.takeUnless { episode -> episode.isWatched }
+    return copy(
         seriesPlayEpisode =
-            refreshedNextUp
+            eligibleNextUp
                 ?: episodes.nextPlayableEpisode()
                 ?: seriesPlayEpisode.takeIf { episodesState is SeasonEpisodesUiState.Loading },
     )

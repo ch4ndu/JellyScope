@@ -8,6 +8,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
+import java.io.ObjectStreamClass
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
@@ -66,7 +67,8 @@ class TvRouteHistoryTest {
                             playerInitialSubtitleAssetId = "local-asset-7",
                             playerStartTicks = 7L,
                             playerRouteKey = 8,
-                            playerQueueIds = listOf("episode-3", "episode-4"),
+                            playerOfflineDownloadId = "download-9",
+                            playerOfflineRestartFromBeginning = true,
                         ),
                     ),
             )
@@ -82,6 +84,10 @@ class TvRouteHistoryTest {
             }
 
         assertEquals(expected, restored)
+        val snapshotDescriptor = ObjectStreamClass.lookup(TvRouteSnapshot::class.java)
+        assertEquals(3310704469416780909L, snapshotDescriptor.serialVersionUID)
+        assertEquals(null, snapshotDescriptor.getField("playerQueueIds"))
+        assertEquals(-7368125634806129770L, ObjectStreamClass.lookup(TvRouteHistory::class.java).serialVersionUID)
     }
 
     @Test
@@ -101,12 +107,20 @@ class TvRouteHistoryTest {
 
     @Test
     fun topLevelResetClearsNestedHistory() {
+        val homeId = TvRouteEntryId(1)
+        val detailId = TvRouteEntryId(2)
+        val activeId = TvRouteEntryId(3)
         val nestedHistory =
             TvRouteHistory()
-                .push(TvRouteSnapshot(route = TvRoute.Home.name))
-                .push(TvRouteSnapshot(route = TvRoute.Detail.name, detailItemId = "detail-1"))
+                .push(TvRouteSnapshot(route = TvRoute.Home.name, routeEntryId = homeId))
+                .push(TvRouteSnapshot(route = TvRoute.Detail.name, routeEntryId = detailId, detailItemId = "detail-1"))
 
-        assertEquals(emptyList(), nestedHistory.clear().entries)
+        val cleared = nestedHistory.clear()
+        assertEquals(emptyList(), cleared.entries)
+        assertFalse(cleared.retainsEntry(homeId, activeId))
+        assertFalse(cleared.retainsEntry(detailId, activeId))
+        assertTrue(cleared.retainsEntry(activeId, activeId))
+        assertFalse(cleared.retainsEntry(activeId, TvRouteEntryId(4)))
     }
 
     @Test

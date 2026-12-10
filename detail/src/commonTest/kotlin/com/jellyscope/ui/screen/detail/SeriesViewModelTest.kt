@@ -103,6 +103,11 @@ class SeriesViewModelTest {
                 assertEquals("season-1", switched.selectedSeasonId)
                 assertEquals(listOf("season-2", "season-1"), repository.episodeCalls)
                 assertEquals(listOf<Int?>(2, 1), repository.episodeSeasonIndices)
+                viewModel.accept(SeriesIntent.ToggleFocusedEpisodeWatched)
+                assertEquals(
+                    "episode-next",
+                    assertIs<SeriesUiState.Content>(viewModel.state.value).content.seriesPlayEpisode?.itemId,
+                )
 
                 viewModel.accept(SeriesIntent.SelectSeason("season-2"))
                 advanceUntilIdle()
@@ -200,9 +205,11 @@ class SeriesViewModelTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
             Dispatchers.setMain(dispatcher)
             try {
+                val firstEpisode = episode("episode-1", seasonNumber = 2, resumeMinutes = 5)
+                val secondEpisode = episode("episode-2", seasonNumber = 2).copy(indexNumber = 2)
                 val repository =
                     SeriesMediaRepository(
-                        episodesBySeason = mapOf("season-2" to listOf(episode("episode-2", seasonNumber = 2))),
+                        episodesBySeason = mapOf("season-2" to listOf(firstEpisode, secondEpisode)),
                         setPlayedResults = ArrayDeque(listOf(Result.failure(IllegalStateException("failed")))),
                     )
                 val viewModel = repository.seriesViewModel()
@@ -211,6 +218,9 @@ class SeriesViewModelTest {
                 viewModel.accept(SeriesIntent.ToggleFocusedEpisodeWatched)
 
                 val optimistic = assertIs<SeriesUiState.Content>(viewModel.state.value).content
+                assertEquals("episode-2", optimistic.seriesPlayEpisode?.itemId)
+                assertEquals("episode-1", optimistic.focusedEpisode?.itemId)
+                assertEquals(DetailPlayLabel.StartOver, optimistic.focusedEpisode?.playAction?.label)
                 assertEquals(true, optimistic.focusedEpisode?.isWatched)
                 assertEquals(true, optimistic.focusedEpisode?.watchedToggleInFlight)
 
@@ -218,7 +228,9 @@ class SeriesViewModelTest {
 
                 val reverted = assertIs<SeriesUiState.Content>(viewModel.state.value).content
                 assertEquals(false, reverted.focusedEpisode?.isWatched)
-                assertEquals(listOf("episode-2" to true), repository.setPlayedCalls)
+                assertEquals("episode-1", reverted.seriesPlayEpisode?.itemId)
+                assertIs<DetailPlayLabel.Resume>(reverted.seriesPlayEpisode?.playAction?.label)
+                assertEquals(listOf("episode-1" to true), repository.setPlayedCalls)
             } finally {
                 Dispatchers.resetMain()
             }
@@ -378,12 +390,13 @@ class SeriesViewModelTest {
                 val seasonTwo = CompletableDeferred<Result<List<MediaItem>>>()
                 val seasonTwoRetry = CompletableDeferred<Result<List<MediaItem>>>()
                 val seasonOne = CompletableDeferred<Result<List<MediaItem>>>()
+                val seasonTwoResponses = ArrayDeque(listOf(seasonTwo, seasonTwoRetry))
                 val repository =
                     SeriesMediaRepository(
                         episodesBySeason = emptyMap(),
                         deferredEpisodesBySeason =
                             mapOf(
-                                "season-2" to ArrayDeque(listOf(seasonTwo, seasonTwoRetry)),
+                                "season-2" to seasonTwoResponses,
                                 "season-1" to ArrayDeque(listOf(seasonOne)),
                             ),
                     )
@@ -421,14 +434,32 @@ class SeriesViewModelTest {
                 assertIs<SeasonEpisodesUiState.Loading>(retrying.episodesState)
                 assertEquals(listOf("season-2", "season-1", "season-2"), repository.episodeCalls)
 
-                seasonTwoRetry.complete(Result.success(listOf(episode("episode-2", seasonNumber = 2))))
+                seasonTwoRetry.complete(Result.failure(IllegalStateException("initial season load failed")))
                 advanceUntilIdle()
 
+                assertIs<SeasonEpisodesUiState.Error>(
+                    assertIs<SeriesUiState.Content>(viewModel.state.value).content.episodesState,
+                )
+                val first = episode("episode-2", seasonNumber = 2)
+                val second = episode("episode-3", seasonNumber = 2).copy(indexNumber = 2)
+                seasonTwoResponses.add(CompletableDeferred(Result.success(listOf(first, second))))
+                viewModel.accept(SeriesIntent.RetryEpisodes)
+                advanceUntilIdle()
                 val loaded = assertIs<SeriesUiState.Content>(viewModel.state.value).content
-                assertEquals("season-2", loaded.selectedSeasonId)
-                assertEquals(
-                    listOf("episode-2"),
-                    (loaded.episodesState as SeasonEpisodesUiState.Content).episodes.map { episode -> episode.itemId },
+                viewModel.accept(SeriesIntent.FocusEpisode("episode-3"))
+
+                seasonTwoResponses.add(CompletableDeferred(Result.failure(IllegalStateException("refresh failed"))))
+                viewModel.accept(SeriesIntent.Refresh)
+                advanceUntilIdle()
+                assertEquals(loaded, assertIs<SeriesUiState.Content>(viewModel.state.value).content)
+                assertEquals("episode-3", viewModel.focusedEpisodeId.value)
+
+                seasonTwoResponses.add(CompletableDeferred(Result.success(emptyList())))
+                viewModel.accept(SeriesIntent.RetryEpisodes)
+                assertEquals(loaded, assertIs<SeriesUiState.Content>(viewModel.state.value).content)
+                advanceUntilIdle()
+                assertIs<SeasonEpisodesUiState.Empty>(
+                    assertIs<SeriesUiState.Content>(viewModel.state.value).content.episodesState,
                 )
             } finally {
                 Dispatchers.resetMain()
@@ -620,13 +651,15 @@ class SeriesViewModelTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
             Dispatchers.setMain(dispatcher)
             try {
+                val playedResult = CompletableDeferred<Result<Unit>>()
                 val selectable =
                     episode(
                         id = "episode-2",
                         seasonNumber = 2,
+                        resumeMinutes = 5,
                         versions = selectableEpisodeVersions(),
                     )
-                val refreshed = selectable.copy(name = "Fresh server title")
+                val refreshed = selectable.copy(name = "Fresh server title", isFavorite = true)
                 val initial =
                     CompletableDeferred<Result<List<MediaItem>>>().apply {
                         complete(Result.success(listOf(selectable)))
@@ -635,6 +668,8 @@ class SeriesViewModelTest {
                 val repository =
                     SeriesMediaRepository(
                         episodesBySeason = emptyMap(),
+                        nextUp = listOf(selectable),
+                        deferredSetPlayedResult = playedResult,
                         deferredEpisodesBySeason =
                             mapOf(
                                 "season-2" to ArrayDeque(listOf(initial, refresh)),
@@ -645,6 +680,7 @@ class SeriesViewModelTest {
 
                 viewModel.accept(SeriesIntent.Refresh)
                 runCurrent()
+                viewModel.accept(SeriesIntent.ToggleFocusedEpisodeWatched)
                 viewModel.accept(SeriesIntent.SelectEpisodeMediaVersion("episode-2", "source-2"))
                 advanceUntilIdle()
                 assertEquals(
@@ -657,13 +693,95 @@ class SeriesViewModelTest {
                 refresh.complete(Result.success(listOf(refreshed)))
                 advanceUntilIdle()
 
-                val finalEpisode =
+                val mergedContent = assertIs<SeriesUiState.Content>(viewModel.state.value).content
+                val mergedEpisode =
                     assertIs<SeasonEpisodesUiState.Content>(
-                        assertIs<SeriesUiState.Content>(viewModel.state.value).content.episodesState,
+                        mergedContent.episodesState,
                     ).episodes.single()
-                assertEquals("Fresh server title", finalEpisode.title)
-                assertEquals("source-2", finalEpisode.selectedMediaSourceId)
-                assertEquals("source-2", finalEpisode.playAction.mediaSourceId)
+                assertEquals("Fresh server title", mergedEpisode.title)
+                assertEquals("source-2", mergedEpisode.selectedMediaSourceId)
+                assertEquals("source-2", mergedEpisode.playAction.mediaSourceId)
+                assertEquals(true, mergedEpisode.isFavorite)
+                assertEquals(true, mergedEpisode.isWatched)
+                assertEquals(true, mergedEpisode.watchedToggleInFlight)
+                assertEquals(DetailPlayLabel.StartOver, mergedEpisode.playAction.label)
+                assertEquals(null, mergedEpisode.timeLeftText)
+                assertEquals(null, mergedEpisode.progressFraction)
+                assertEquals(null, mergedEpisode.restartAction)
+                assertEquals(mergedEpisode, mergedContent.seriesPlayEpisode)
+
+                playedResult.complete(Result.failure(IllegalStateException("played failed")))
+                advanceUntilIdle()
+                val reverted = assertIs<SeriesUiState.Content>(viewModel.state.value).content
+                val revertedEpisode = assertIs<SeasonEpisodesUiState.Content>(reverted.episodesState).episodes.single()
+                assertEquals(false, revertedEpisode.isWatched)
+                assertEquals(false, revertedEpisode.watchedToggleInFlight)
+                assertEquals(true, revertedEpisode.isFavorite)
+                assertEquals("Fresh server title", revertedEpisode.title)
+                assertIs<DetailPlayLabel.Resume>(revertedEpisode.playAction.label)
+                assertEquals(0.5f, revertedEpisode.progressFraction)
+                assertEquals("source-2", revertedEpisode.restartAction?.mediaSourceId)
+                assertEquals(revertedEpisode, reverted.nextUpEpisode)
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun refreshPreservesWritesPendingAtRequestStartThroughSettlement() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            Dispatchers.setMain(dispatcher)
+            try {
+                val first = episode("episode-1", seasonNumber = 2, resumeMinutes = 5)
+                val second = episode("episode-2", seasonNumber = 2).copy(indexNumber = 2)
+                val initial = CompletableDeferred(Result.success(listOf(first, second)))
+                val overlappingRefresh = CompletableDeferred<Result<List<MediaItem>>>()
+                val playedResult = CompletableDeferred<Result<Unit>>()
+                val favoriteResult = CompletableDeferred<Result<Unit>>()
+                val repository =
+                    SeriesMediaRepository(
+                        episodesBySeason = mapOf("season-2" to listOf(first, second)),
+                        deferredSetPlayedResult = playedResult,
+                        deferredSetFavoriteResult = favoriteResult,
+                        deferredEpisodesBySeason = mapOf("season-2" to ArrayDeque(listOf(initial, overlappingRefresh))),
+                    )
+                val viewModel = repository.seriesViewModel()
+                advanceUntilIdle()
+
+                viewModel.accept(SeriesIntent.ToggleFocusedEpisodeWatched)
+                viewModel.accept(SeriesIntent.ToggleFocusedEpisodeFavorite)
+                runCurrent()
+                viewModel.accept(SeriesIntent.Refresh)
+                runCurrent()
+                playedResult.complete(Result.success(Unit))
+                favoriteResult.complete(Result.success(Unit))
+                runCurrent()
+                overlappingRefresh.complete(Result.success(listOf(first.copy(name = "Fresh title"), second)))
+                advanceUntilIdle()
+
+                val merged = assertIs<SeriesUiState.Content>(viewModel.state.value).content
+                val mergedFirst = assertIs<SeasonEpisodesUiState.Content>(merged.episodesState).episodes.first()
+                assertEquals("Fresh title", mergedFirst.title)
+                assertEquals(true, mergedFirst.isWatched)
+                assertEquals(true, mergedFirst.isFavorite)
+                assertEquals(false, mergedFirst.watchedToggleInFlight)
+                assertEquals(false, mergedFirst.favoriteToggleInFlight)
+                assertEquals("episode-2", merged.seriesPlayEpisode?.itemId)
+                assertEquals(mergedFirst, merged.focusedEpisode)
+
+                viewModel.accept(SeriesIntent.SelectSeason("season-1"))
+                advanceUntilIdle()
+                viewModel.accept(SeriesIntent.SelectSeason("season-2"))
+                assertEquals(merged, assertIs<SeriesUiState.Content>(viewModel.state.value).content)
+
+                viewModel.accept(SeriesIntent.Refresh)
+                advanceUntilIdle()
+                val fresh = assertIs<SeriesUiState.Content>(viewModel.state.value).content
+                assertEquals(false, fresh.focusedEpisode?.isWatched)
+                assertEquals(false, fresh.focusedEpisode?.isFavorite)
+                assertEquals("episode-1", fresh.seriesPlayEpisode?.itemId)
+                assertIs<DetailPlayLabel.Resume>(fresh.seriesPlayEpisode?.playAction?.label)
             } finally {
                 Dispatchers.resetMain()
             }

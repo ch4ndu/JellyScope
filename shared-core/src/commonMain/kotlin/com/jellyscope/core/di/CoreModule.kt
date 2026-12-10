@@ -585,7 +585,7 @@ val coreModule =
         single { SetGridSortAction(gridSortStore = get()) }
         single { SetLibrarySortAction(librarySortStore = get()) }
         single { AddRecentSearchAction(recentSearchStore = get(), sessions = get(), registry = get()) }
-        single { ClearRecentSearchesAction(recentSearchStore = get()) }
+        single { ClearRecentSearchesAction(recentSearchStore = get(), addRecentSearchAction = get()) }
         single { SetItemFavoriteAction(mediaRepository = get()) }
         single { SetItemPlayedAction(mediaRepository = get()) }
         single { ObserveAccountsUseCase(sessionRepository = get()) }

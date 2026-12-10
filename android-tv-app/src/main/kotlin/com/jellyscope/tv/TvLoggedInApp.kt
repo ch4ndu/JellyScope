@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -70,6 +71,7 @@ import com.jellyscope.tv.ui.TvSettingsDetailDialog
 import com.jellyscope.tv.ui.TvSettingsScreen
 import com.jellyscope.tv.ui.focus.LocalTvFocusCoordinator
 import com.jellyscope.tv.ui.focus.TvFocusMemoryState
+import com.jellyscope.tv.ui.focus.TvRouteEntryId
 import com.jellyscope.tv.ui.focus.rememberTvFocusCoordinator
 import com.jellyscope.tv.ui.requestTvFocusWithRetry
 import com.jellyscope.tv.ui.toRailTarget
@@ -131,6 +133,18 @@ internal fun TvLoggedInApp(
     val discoverStateHolder = rememberSaveableStateHolder()
     val requestsStateHolder = rememberSaveableStateHolder()
     val downloadsStateHolder = rememberSaveableStateHolder()
+    val routeStateHolders =
+        remember {
+            listOf(
+                homeStateHolder,
+                gridStateHolder,
+                libraryStateHolder,
+                findStateHolder,
+                discoverStateHolder,
+                requestsStateHolder,
+                downloadsStateHolder,
+            )
+        }
     var route by rememberSaveable { mutableStateOf(TvRoute.Home.name) }
     var routeHistory by rememberSaveable { mutableStateOf(TvRouteHistory()) }
     var externalRoot by rememberSaveable { mutableStateOf(false) }
@@ -164,8 +178,12 @@ internal fun TvLoggedInApp(
     var playerOfflineRestartFromBeginning by rememberSaveable { mutableStateOf(false) }
     var playerStartTicks by rememberSaveable { mutableLongStateOf(0L) }
     var playerRouteKey by rememberSaveable { mutableIntStateOf(0) }
-    var playerQueueIds by rememberSaveable(stateSaver = stringListSaver()) {
-        mutableStateOf(emptyList<String>())
+    // Keep the old queue's positional stateSaver call so restore consumes exactly that slot.
+    rememberSaveable(stateSaver = legacyPlayerQueueDiscardSaver) {
+        mutableStateOf(Unit)
+    }
+    var playerQueues by remember(session.accountIdentity(), boundaryEpoch) {
+        mutableStateOf(emptyMap<TvRouteEntryId, List<String>>())
     }
     var navigationLibraries by remember(session.serverId, session.userId) { mutableStateOf(emptyList<Library>()) }
 
@@ -251,8 +269,23 @@ internal fun TvLoggedInApp(
             playerOfflineRestartFromBeginning = playerOfflineRestartFromBeginning,
             playerStartTicks = playerStartTicks,
             playerRouteKey = playerRouteKey,
-            playerQueueIds = playerQueueIds,
         )
+
+    var reconciledRouteState by remember { mutableStateOf(false) }
+    SideEffect {
+        if (!reconciledRouteState) {
+            val epoch = focusCoordinator.presentationEpoch
+            val retainedKeys =
+                buildSet<Any> {
+                    add(currentRouteSnapshot().presentationStateKey(epoch))
+                    routeHistory.entries.forEach { snapshot -> add(snapshot.presentationStateKey(epoch)) }
+                }
+            routeStateHolders.forEach { holder ->
+                holder.keys.filterNot { stateKey -> stateKey in retainedKeys }.forEach(holder::removeState)
+            }
+            reconciledRouteState = true
+        }
+    }
 
     fun restoreRoute(snapshot: TvRouteSnapshot) {
         detailItemId = snapshot.detailItemId
@@ -278,7 +311,6 @@ internal fun TvLoggedInApp(
         playerOfflineRestartFromBeginning = snapshot.playerOfflineRestartFromBeginning
         playerStartTicks = snapshot.playerStartTicks
         playerRouteKey = snapshot.playerRouteKey
-        playerQueueIds = snapshot.playerQueueIds
         route = snapshot.route
     }
 
@@ -291,6 +323,23 @@ internal fun TvLoggedInApp(
         if (isCurrentSession()) onExternalEntryFinished(deliveryGeneration)
     }
 
+    fun removePresentationState(stateKey: String) {
+        routeStateHolders.forEach { holder -> holder.removeState(stateKey) }
+    }
+
+    fun retireRoute(snapshot: TvRouteSnapshot) {
+        // A reset retires the whole stack before advancing the presentation epoch.
+        removePresentationState(snapshot.presentationStateKey(focusCoordinator.presentationEpoch))
+        if (snapshot.route == TvRoute.Player.name) {
+            playerQueues -= snapshot.routeEntryId
+        }
+    }
+
+    fun clearRouteHistory() {
+        routeHistory.entries.forEach(::retireRoute)
+        routeHistory = routeHistory.clear()
+    }
+
     fun popRoute(fallback: TvRoute = TvRoute.Home) {
         val popped = routeHistory.pop()
         if (popped == null) {
@@ -298,13 +347,14 @@ internal fun TvLoggedInApp(
                 finishExternalEntry()
                 return
             }
+            retireRoute(currentRouteSnapshot())
             externalRoot = false
-            routeHistory = routeHistory.clear()
             focusCoordinator.resetTopLevel()
             playerOfflineDownloadId = null
             route = fallback.name
             return
         }
+        retireRoute(currentRouteSnapshot())
         routeHistory = popped.history
         focusCoordinator.restoreParent(
             routeEntryId = popped.snapshot.routeEntryId,
@@ -315,16 +365,17 @@ internal fun TvLoggedInApp(
     }
 
     fun resetRoute(target: TvRoute) {
+        retireRoute(currentRouteSnapshot())
+        clearRouteHistory()
         externalRoot = false
-        routeHistory = routeHistory.clear()
         focusCoordinator.resetTopLevel()
         playerOfflineDownloadId = null
         route = target.name
     }
 
-    fun pushCurrentRoute() {
+    fun pushCurrentRoute(): TvRouteEntryId {
         routeHistory = routeHistory.push(currentRouteSnapshot())
-        focusCoordinator.allocateChildEntry()
+        return focusCoordinator.allocateChildEntry()
     }
 
     fun openPlayer(
@@ -337,7 +388,7 @@ internal fun TvLoggedInApp(
         offlineDownloadId: DownloadId? = null,
         offlineRestartFromBeginning: Boolean = false,
     ) {
-        pushCurrentRoute()
+        val entryId = pushCurrentRoute()
         playerItemId = itemId
         playerStartTicks = startTicks
         playerMediaSourceId = mediaSourceId
@@ -349,9 +400,20 @@ internal fun TvLoggedInApp(
             initialSubtitleSelection
                 .takeUnless { it is SubtitleSelectionIntent.LocalAsset }
                 ?.wireIndexOrNull()
-        playerQueueIds = queue
+        if (queue.isNotEmpty()) {
+            playerQueues += entryId to queue.toList()
+        }
         playerRouteKey += 1
         route = TvRoute.Player.name
+    }
+
+    fun openShuffledPlayer(
+        origin: TvRouteEntryId,
+        queue: List<String>,
+    ) {
+        if (focusCoordinator.activeRouteEntryId == origin && isCurrentSession()) {
+            queue.firstOrNull()?.let { itemId -> openPlayer(itemId, 0L, null, queue = queue) }
+        }
     }
 
     var contentAutofocusSuppressed by remember { mutableStateOf(false) }
@@ -370,18 +432,6 @@ internal fun TvLoggedInApp(
             } else {
                 contentAutofocusSuppressed = true
             }
-            // Tab switches reset focus and scroll; drill-down BACK restores them.
-            when (target) {
-                TvRoute.Home -> {
-                    homeStateHolder.removeState("home")
-                }
-                TvRoute.Discover -> discoverStateHolder.removeState("discover")
-                TvRoute.Requests -> requestsStateHolder.removeState("requests")
-                TvRoute.Favorites -> libraryStateHolder.removeState("favorites")
-                TvRoute.Find -> findStateHolder.removeState("find")
-                TvRoute.Downloads -> downloadsStateHolder.removeState("downloads")
-                else -> Unit
-            }
         } else if (origin == TvRailSelectionOrigin.Rail) {
             contentAutofocusSuppressed = true
         } else {
@@ -390,8 +440,7 @@ internal fun TvLoggedInApp(
         if (destinationChanged) {
             resetRoute(target)
         } else {
-            routeHistory = routeHistory.clear()
-            route = target.name
+            clearRouteHistory()
         }
     }
 
@@ -426,12 +475,12 @@ internal fun TvLoggedInApp(
     ) {
         when (kind) {
             MediaCardKind.Library -> {
+                resetRoute(TvRoute.Library)
                 libraryParentId = itemId
                 libraryTitle = title
                 libraryCollectionType = collectionType.name
                 libraryFilterGenreId = null
                 libraryFilterStudioId = null
-                resetRoute(TvRoute.Library)
             }
             MediaCardKind.Series -> {
                 pushCurrentRoute()
@@ -473,12 +522,12 @@ internal fun TvLoggedInApp(
         } else {
             contentAutofocusSuppressed = false
         }
+        resetRoute(TvRoute.Library)
         libraryParentId = library.id
         libraryTitle = library.name
         libraryCollectionType = library.collectionType.name
         libraryFilterGenreId = null
         libraryFilterStudioId = null
-        resetRoute(TvRoute.Library)
     }
 
     LaunchedEffect(pendingPlaybackLink, deliveryGeneration) {
@@ -790,11 +839,13 @@ internal fun TvLoggedInApp(
             // by railEnabled to keep the lifetime of routeContent's two call sites.
             val routeTransition =
                 key(railEnabled) {
+                    val entryId = focusCoordinator.activeRouteEntryId
                     updateTransition(
                         targetState =
                             TvRouteRenderKey(
                                 route = route,
-                                entryId = focusCoordinator.activeRouteEntryId,
+                                entryId = entryId,
+                                presentationEpoch = focusCoordinator.presentationEpoch,
                                 detailItemId = detailItemId.takeIf { route == TvRoute.Detail.name }.orEmpty(),
                                 downloadDetailId = downloadDetailId.takeIf { route == TvRoute.DownloadDetail.name }.orEmpty(),
                                 seriesItemId =
@@ -802,6 +853,28 @@ internal fun TvLoggedInApp(
                                         .takeIf { route == TvRoute.Series.name || route == TvRoute.Season.name }
                                         .orEmpty(),
                                 seasonItemId = seasonItemId.takeIf { route == TvRoute.Season.name }.orEmpty(),
+                                gridRow = if (route == TvRoute.Grid.name) gridRow else "",
+                                library =
+                                    when (route) {
+                                        TvRoute.Library.name,
+                                        TvRoute.FilteredLibrary.name,
+                                        TvRoute.Favorites.name,
+                                        ->
+                                            TvLibraryRoutePayload(
+                                                parentId = libraryParentId,
+                                                title = libraryTitle,
+                                                collectionType = libraryCollectionType,
+                                                filterGenreId = libraryFilterGenreId,
+                                                filterStudioId = libraryFilterStudioId,
+                                            )
+                                        else -> null
+                                    },
+                                collection =
+                                    if (route == TvRoute.Collection.name) {
+                                        TvCollectionRoutePayload(collectionItemId, collectionTitle)
+                                    } else {
+                                        null
+                                    },
                                 player =
                                     if (route == TvRoute.Player.name) {
                                         TvPlayerRoutePayload(
@@ -815,7 +888,7 @@ internal fun TvLoggedInApp(
                                                         playerInitialSubtitleAssetId
                                                             ?.let(SubtitleSelectionIntent::LocalAsset)
                                                             ?: SubtitleSelectionIntent.fromWireIndex(playerInitialSubtitleStreamIndex),
-                                                    queue = playerQueueIds.toList(),
+                                                    queue = playerQueues[entryId].orEmpty(),
                                                     offlineDownloadId = playerOfflineDownloadId.toTvOfflineDownloadIdOrNull(),
                                                     offlineRestartFromBeginning = playerOfflineRestartFromBeginning,
                                                 ),
@@ -910,6 +983,14 @@ internal fun TvLoggedInApp(
                     contentKey = { key -> key.contentIdentity() },
                 ) { renderKey ->
                     val animatedRoute = renderKey.route
+                    val presentationStateKey = renderKey.presentationStateKey()
+                    // An outgoing provider can mount during a transition after its entry is retired.
+                    // Remove the key after registration so that disposal cannot save it again.
+                    SideEffect {
+                        if (!routeHistory.retainsEntry(renderKey.entryId, focusCoordinator.activeRouteEntryId)) {
+                            removePresentationState(presentationStateKey)
+                        }
+                    }
                     val entryDetailFocusBridge =
                         remember(focusCoordinator, renderKey.entryId) {
                             TvRouteEntryDetailFocusBridge(focusCoordinator, renderKey.entryId)
@@ -1049,14 +1130,10 @@ internal fun TvLoggedInApp(
                             }
                             animatedRoute == TvRoute.Grid.name -> {
                                 BackHandler { popRoute() }
-                                val row = HomeRow.values().firstOrNull { value -> value.name == gridRow } ?: HomeRow.ContinueWatching
-                                gridStateHolder.SaveableStateProvider(
-                                    tvPresentationStateKey(
-                                        "grid-$gridRow",
-                                        renderKey,
-                                        focusCoordinator.presentationEpoch,
-                                    ),
-                                ) {
+                                val row =
+                                    HomeRow.entries.firstOrNull { value -> value.name == renderKey.gridRow }
+                                        ?: HomeRow.ContinueWatching
+                                gridStateHolder.SaveableStateProvider(presentationStateKey) {
                                     TvGridScreen(
                                         session = session,
                                         row = row,
@@ -1068,16 +1145,7 @@ internal fun TvLoggedInApp(
                                         onSettingsSelected = { resetRoute(TvRoute.Settings) },
                                         onItemSelected = { item -> openTvItem(item) },
                                         onItemPlayDirect = { item -> playTvItemDirect(item) },
-                                        onShuffle = { queue ->
-                                            queue.firstOrNull()?.let { firstItemId ->
-                                                openPlayer(
-                                                    itemId = firstItemId,
-                                                    startTicks = 0L,
-                                                    mediaSourceId = null,
-                                                    queue = queue,
-                                                )
-                                            }
-                                        },
+                                        onShuffle = { queue -> openShuffledPlayer(renderKey.entryId, queue) },
                                         viewModel =
                                             koinViewModel<GridViewModel>(
                                                 viewModelStoreOwner = topLevelViewModelStoreOwner,
@@ -1087,33 +1155,30 @@ internal fun TvLoggedInApp(
                                     )
                                 }
                             }
-                            animatedRoute == TvRoute.Library.name -> {
-                                val key = "library-${libraryParentId.orEmpty()}"
+                            animatedRoute == TvRoute.Library.name && renderKey.library != null -> {
+                                val library = renderKey.library
+                                val key = "library-${library.parentId.orEmpty()}"
                                 val currentLibraryType =
-                                    LibraryCollectionType.entries.firstOrNull { type -> type.name == libraryCollectionType }
+                                    LibraryCollectionType.entries.firstOrNull { type -> type.name == library.collectionType }
                                         ?: LibraryCollectionType.Other
                                 val libraryHubViewModel =
-                                    libraryParentId?.let { parentId ->
+                                    library.parentId?.let { parentId ->
                                         koinViewModel<LibraryHubViewModel>(
                                             viewModelStoreOwner = topLevelViewModelStoreOwner,
                                             key = tvTopLevelViewModelKey(session, "hub-$key"),
                                             parameters = { parametersOf(session, parentId, currentLibraryType) },
                                         )
                                     }
-                                libraryStateHolder.SaveableStateProvider(
-                                    tvPresentationStateKey(key, renderKey, focusCoordinator.presentationEpoch),
-                                ) {
+                                libraryStateHolder.SaveableStateProvider(presentationStateKey) {
                                     TvRouteScope(key = key) {
                                         TvLibraryScreen(
                                             session = session,
                                             parentId = null,
-                                            title = libraryTitle,
+                                            title = library.title,
                                             onBack = { resetRoute(TvRoute.Home) },
                                             onItemSelected = { item -> openTvItem(item) },
                                             onItemPlayDirect = { item -> playTvItemDirect(item) },
-                                            onShuffleQueue = { queue ->
-                                                queue.firstOrNull()?.let { itemId -> openPlayer(itemId, 0L, null, queue = queue) }
-                                            },
+                                            onShuffleQueue = { queue -> openShuffledPlayer(renderKey.entryId, queue) },
                                             collectionType =
                                             currentLibraryType,
                                             hubViewModel = libraryHubViewModel,
@@ -1125,26 +1190,14 @@ internal fun TvLoggedInApp(
                                                 koinViewModel<LibraryBrowseViewModel>(
                                                     viewModelStoreOwner = topLevelViewModelStoreOwner,
                                                     key = tvTopLevelViewModelKey(session, key),
-                                                    parameters = {
-                                                        parametersOf(
-                                                            session,
-                                                            libraryParentId,
-                                                            LibraryCollectionType.entries.firstOrNull { type ->
-                                                                type.name ==
-                                                                    libraryCollectionType
-                                                            }
-                                                                ?: LibraryCollectionType.Other,
-                                                        )
-                                                    },
+                                                    parameters = { parametersOf(session, library.parentId, currentLibraryType) },
                                                 ),
                                         )
                                     }
                                 }
                             }
                             animatedRoute == TvRoute.Requests.name -> {
-                                requestsStateHolder.SaveableStateProvider(
-                                    tvPresentationStateKey("requests", renderKey, focusCoordinator.presentationEpoch),
-                                ) {
+                                requestsStateHolder.SaveableStateProvider(presentationStateKey) {
                                     TvRouteScope(key = "requests") {
                                         TvSeerrScreen(
                                             viewModel = requireNotNull(seerrViewModel),
@@ -1162,9 +1215,7 @@ internal fun TvLoggedInApp(
                                 }
                             }
                             animatedRoute == TvRoute.Find.name -> {
-                                findStateHolder.SaveableStateProvider(
-                                    tvPresentationStateKey("find", renderKey, focusCoordinator.presentationEpoch),
-                                ) {
+                                findStateHolder.SaveableStateProvider(presentationStateKey) {
                                     TvRouteScope(key = "find") {
                                         TvFindScreen(
                                             session = session,
@@ -1184,13 +1235,11 @@ internal fun TvLoggedInApp(
                             animatedRoute == TvRoute.Favorites.name -> {
                                 val favoritesFilters =
                                     LibraryFilterSelection(itemFilters = listOf(LibraryItemFilter.Favorite))
-                                libraryStateHolder.SaveableStateProvider(
-                                    tvPresentationStateKey("favorites", renderKey, focusCoordinator.presentationEpoch),
-                                ) {
+                                libraryStateHolder.SaveableStateProvider(presentationStateKey) {
                                     TvRouteScope(key = "favorites") {
                                         TvLibraryScreen(
                                             session = session,
-                                            parentId = libraryParentId,
+                                            parentId = renderKey.library?.parentId,
                                             title = stringResource(R.string.tv_favorites),
                                             initialFilters = favoritesFilters,
                                             viewModelKey = "library-favorites",
@@ -1210,9 +1259,7 @@ internal fun TvLoggedInApp(
                                 }
                             }
                             animatedRoute == TvRoute.Downloads.name && isTvDownloadsVisible(session) -> {
-                                downloadsStateHolder.SaveableStateProvider(
-                                    tvPresentationStateKey("downloads", renderKey, focusCoordinator.presentationEpoch),
-                                ) {
+                                downloadsStateHolder.SaveableStateProvider(presentationStateKey) {
                                     TvRouteScope(key = "downloads") {
                                         TvDownloadsScreen(
                                             session = session,
@@ -1276,24 +1323,22 @@ internal fun TvLoggedInApp(
                                         offlineDownloadId = options.offlineDownloadId,
                                         offlineRestartFromBeginning = options.offlineRestartFromBeginning,
                                         onBack = {
-                                            onPlaybackStopped()
-                                            popRoute()
-                                            playerQueueIds = emptyList()
-                                            playerOfflineDownloadId = null
+                                            if (focusCoordinator.activeRouteEntryId == renderKey.entryId) {
+                                                onPlaybackStopped()
+                                                popRoute()
+                                            }
                                         },
                                         onOpenPlaybackSettings = {
-                                            onPlaybackStopped()
-                                            playerQueueIds = emptyList()
-                                            playerOfflineDownloadId = null
-                                            resetRoute(TvRoute.Settings)
+                                            if (focusCoordinator.activeRouteEntryId == renderKey.entryId) {
+                                                onPlaybackStopped()
+                                                resetRoute(TvRoute.Settings)
+                                            }
                                         },
                                     )
                                 }
                             }
                             animatedRoute == TvRoute.Discover.name -> {
-                                discoverStateHolder.SaveableStateProvider(
-                                    tvPresentationStateKey("discover", renderKey, focusCoordinator.presentationEpoch),
-                                ) {
+                                discoverStateHolder.SaveableStateProvider(presentationStateKey) {
                                     TvRouteScope(key = "discover") {
                                         TvDiscoverScreen(
                                             session = session,
@@ -1323,22 +1368,21 @@ internal fun TvLoggedInApp(
                                     }
                                 }
                             }
-                            animatedRoute == TvRoute.FilteredLibrary.name -> {
+                            animatedRoute == TvRoute.FilteredLibrary.name && renderKey.library != null -> {
+                                val library = renderKey.library
                                 BackHandler { popRoute(TvRoute.Discover) }
                                 val filters =
                                     LibraryFilterSelection(
-                                        genreIds = libraryFilterGenreId?.let { genreId -> listOf(genreId) }.orEmpty(),
-                                        studioIds = libraryFilterStudioId?.let { studioId -> listOf(studioId) }.orEmpty(),
+                                        genreIds = library.filterGenreId?.let { genreId -> listOf(genreId) }.orEmpty(),
+                                        studioIds = library.filterStudioId?.let { studioId -> listOf(studioId) }.orEmpty(),
                                     )
-                                val key = "library-filter-${libraryFilterGenreId.orEmpty()}-${libraryFilterStudioId.orEmpty()}"
-                                libraryStateHolder.SaveableStateProvider(
-                                    tvPresentationStateKey(key, renderKey, focusCoordinator.presentationEpoch),
-                                ) {
+                                val key = "library-filter-${library.filterGenreId.orEmpty()}-${library.filterStudioId.orEmpty()}"
+                                libraryStateHolder.SaveableStateProvider(presentationStateKey) {
                                     TvRouteScope(key = key) {
                                         TvLibraryScreen(
                                             session = session,
-                                            parentId = libraryParentId,
-                                            title = libraryTitle,
+                                            parentId = library.parentId,
+                                            title = library.title,
                                             initialFilters = filters,
                                             viewModelKey = key,
                                             onBack = { popRoute(TvRoute.Discover) },
@@ -1346,27 +1390,30 @@ internal fun TvLoggedInApp(
                                             onItemPlayDirect = { item -> playTvItemDirect(item) },
                                             onShuffleQueue = {},
                                             collectionType =
-                                                LibraryCollectionType.entries.firstOrNull { type -> type.name == libraryCollectionType }
+                                                LibraryCollectionType.entries.firstOrNull { type -> type.name == library.collectionType }
                                                     ?: LibraryCollectionType.Other,
                                         )
                                     }
                                 }
                             }
-                            animatedRoute == TvRoute.Collection.name -> {
+                            animatedRoute == TvRoute.Collection.name && renderKey.collection != null -> {
+                                val collection = renderKey.collection
                                 BackHandler { popRoute(TvRoute.Discover) }
-                                TvRouteScope(key = "collection-$collectionItemId") {
-                                    TvCollectionScreen(
-                                        session = session,
-                                        collectionId = collectionItemId,
-                                        title = collectionTitle,
-                                        onBack = { popRoute(TvRoute.Discover) },
-                                        onHomeSelected = { resetRoute(TvRoute.Home) },
-                                        onFindSelected = { resetRoute(TvRoute.Find) },
-                                        onFavoritesSelected = { resetRoute(TvRoute.Favorites) },
-                                        onSettingsSelected = { resetRoute(TvRoute.Settings) },
-                                        onItemSelected = { item -> openTvItem(item) },
-                                        onItemPlayDirect = { item -> playTvItemDirect(item) },
-                                    )
+                                gridStateHolder.SaveableStateProvider(presentationStateKey) {
+                                    TvRouteScope(key = "collection-${collection.itemId}") {
+                                        TvCollectionScreen(
+                                            session = session,
+                                            collectionId = collection.itemId,
+                                            title = collection.title,
+                                            onBack = { popRoute(TvRoute.Discover) },
+                                            onHomeSelected = { resetRoute(TvRoute.Home) },
+                                            onFindSelected = { resetRoute(TvRoute.Find) },
+                                            onFavoritesSelected = { resetRoute(TvRoute.Favorites) },
+                                            onSettingsSelected = { resetRoute(TvRoute.Settings) },
+                                            onItemSelected = { item -> openTvItem(item) },
+                                            onItemPlayDirect = { item -> playTvItemDirect(item) },
+                                        )
+                                    }
                                 }
                             }
                             animatedRoute == TvRoute.Person.name -> {
@@ -1395,10 +1442,7 @@ internal fun TvLoggedInApp(
                             }
                             else -> {
                                 // Home owns full-bleed background and saveable row state.
-                                val homePresentationEpoch = focusCoordinator.presentationEpoch
-                                homeStateHolder.SaveableStateProvider(
-                                    tvPresentationStateKey("home", renderKey, homePresentationEpoch),
-                                ) {
+                                homeStateHolder.SaveableStateProvider(presentationStateKey) {
                                     val pendingHomeRestore =
                                         focusCoordinator.readyRestore
                                             ?.takeIf { restore -> restore.routeEntryId == renderKey.entryId }
@@ -1406,7 +1450,7 @@ internal fun TvLoggedInApp(
                                     val entryHomePath =
                                         remember(
                                             renderKey.entryId,
-                                            homePresentationEpoch,
+                                            renderKey.presentationEpoch,
                                             pendingHomeRestore?.token,
                                         ) {
                                             pendingHomeRestore?.path
@@ -1549,3 +1593,5 @@ private enum class TvRailSelectionOrigin {
     Content,
     Rail,
 }
+
+private val legacyPlayerQueueDiscardSaver = Saver<Unit, Any>(save = { null }, restore = { Unit })

@@ -28,7 +28,10 @@ import com.jellyscope.core.domain.model.SessionState
 import com.jellyscope.core.domain.model.TileSizeId
 import com.jellyscope.core.domain.model.accountIdentity
 import com.jellyscope.core.domain.playback.PlayerDeviceSettings
-import kotlinx.coroutines.CancellationException
+import kotlinx.atomicfu.locks.ReentrantLock
+import kotlinx.atomicfu.locks.withLock
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 
 class SetAppThemeAction(
     private val appThemeStore: AppThemeStore,
@@ -135,9 +138,17 @@ class AddRecentSearchAction(
     private val sessions: SessionRepository,
     private val registry: ServerScopedStoreRegistry,
 ) {
-    class CapturedOwner internal constructor(
+    private val historyLock = ReentrantLock()
+    private var currentRevision: HistoryRevision? = null
+
+    data class CapturedOwner internal constructor(
         internal val accountIdentity: AccountIdentity,
         internal val boundaryEpoch: Long,
+    )
+
+    class HistoryRevision internal constructor(
+        internal val owner: CapturedOwner,
+        internal val clearSettled: Deferred<Unit>? = null,
     )
 
     fun capture(accountIdentity: AccountIdentity): CapturedOwner? {
@@ -146,23 +157,97 @@ class AddRecentSearchAction(
         return CapturedOwner(accountIdentity, loggedIn.boundaryEpoch)
     }
 
-    suspend operator fun invoke(
+    fun revisionFor(owner: CapturedOwner?): HistoryRevision? =
+        historyLock.withLock {
+            if (owner == null || !isCurrentOwner(owner)) return@withLock null
+            currentRevision?.takeIf { it.owner == owner }
+                ?: HistoryRevision(owner).also { currentRevision = it }
+        }
+
+    internal fun registerClear(
         owner: CapturedOwner?,
+        settled: Deferred<Unit>,
+    ): HistoryRevision? =
+        historyLock.withLock {
+            if (owner == null || !isCurrentOwner(owner)) return@withLock null
+            HistoryRevision(owner, settled).also { currentRevision = it }
+        }
+
+    suspend fun awaitClear(revision: HistoryRevision): Boolean {
+        if (!historyLock.withLock { isCurrentRevision(revision) }) return false
+        // A pending clear may itself need the registry gate.
+        revision.clearSettled?.await()
+        return historyLock.withLock { isCurrentRevision(revision) }
+    }
+
+    fun publishIfCurrent(
+        revision: HistoryRevision,
+        publish: () -> Unit,
+    ): Boolean =
+        historyLock.withLock {
+            if (!isCurrentRevision(revision)) return@withLock false
+            publish()
+            true
+        }
+
+    suspend operator fun invoke(
+        revision: HistoryRevision,
         query: String,
-    ) {
-        val captured = owner ?: throw CancellationException("Recent search account boundary changed.")
+    ): Boolean {
+        if (!awaitClear(revision)) return false
+        return guardedMutation(revision) { account ->
+            recentSearchStore.add(account.serverId, account.userId, query)
+        }
+    }
+
+    internal suspend fun guardedMutation(
+        revision: HistoryRevision,
+        mutate: suspend (AccountIdentity) -> Unit,
+    ): Boolean {
+        val owner = revision.owner
         val lease =
-            registry.acquireWorkLease(captured.accountIdentity, captured.boundaryEpoch)
-                ?: throw CancellationException("Recent search account boundary changed.")
-        registry.withGuardedLease(lease) {
-            recentSearchStore.add(captured.accountIdentity.serverId, captured.accountIdentity.userId, query)
-        } ?: throw CancellationException("Recent search account boundary changed.")
+            registry.acquireWorkLease(owner.accountIdentity, owner.boundaryEpoch)
+                ?: return false
+        return registry.withGuardedLease(lease) {
+            if (!historyLock.withLock { isCurrentRevision(revision) }) return@withGuardedLease false
+            mutate(owner.accountIdentity)
+            true
+        } ?: false
+    }
+
+    private fun isCurrentRevision(revision: HistoryRevision): Boolean = currentRevision === revision && isCurrentOwner(revision.owner)
+
+    private fun isCurrentOwner(owner: CapturedOwner): Boolean {
+        val loggedIn = sessions.sessionState.value as? SessionState.LoggedIn ?: return false
+        return loggedIn.boundaryEpoch == owner.boundaryEpoch && loggedIn.session.accountIdentity() == owner.accountIdentity
     }
 }
 
 class ClearRecentSearchesAction(
     private val recentSearchStore: RecentSearchStore,
+    private val addRecentSearchAction: AddRecentSearchAction,
 ) {
+    class PendingClear internal constructor(
+        val revision: AddRecentSearchAction.HistoryRevision,
+        private val settled: CompletableDeferred<Unit>,
+    ) {
+        /** Complete from the intent job's completion handler, after any UI publication. */
+        fun settle() {
+            settled.complete(Unit)
+        }
+    }
+
+    fun admit(owner: AddRecentSearchAction.CapturedOwner?): PendingClear? {
+        val settled = CompletableDeferred<Unit>()
+        val revision = addRecentSearchAction.registerClear(owner, settled) ?: return null
+        return PendingClear(revision, settled)
+    }
+
+    suspend operator fun invoke(clear: PendingClear): Boolean =
+        addRecentSearchAction.guardedMutation(clear.revision) { account ->
+            recentSearchStore.clear(account.serverId, account.userId)
+        }
+
     suspend operator fun invoke(serverId: String) = recentSearchStore.clear(serverId)
 
     suspend operator fun invoke(

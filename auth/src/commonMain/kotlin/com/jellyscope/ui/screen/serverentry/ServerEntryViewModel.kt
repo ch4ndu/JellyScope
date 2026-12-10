@@ -52,9 +52,9 @@ class ServerEntryViewModel(
     fun accept(intent: ServerEntryIntent) {
         when (intent) {
             is ServerEntryIntent.UpdateInput -> reduce(ServerEntryChange.InputChanged(intent.input))
-            ServerEntryIntent.Submit -> submit(_state.value.input)
+            ServerEntryIntent.Submit -> submit()
             ServerEntryIntent.ScanAgain -> scanAgain()
-            is ServerEntryIntent.SelectDiscoveredServer -> selectDiscoveredServer(intent.server)
+            is ServerEntryIntent.SelectDiscoveredServer -> submit(intent.server.address)
         }
     }
 
@@ -97,18 +97,16 @@ class ServerEntryViewModel(
             }
     }
 
-    private fun selectDiscoveredServer(server: DiscoveredServerUi) {
-        reduce(ServerEntryChange.InputChanged(server.address))
-        submit(server.address)
-    }
-
-    private fun submit(input: String) {
-        if (_state.value.isValidating) {
+    private fun submit(discoveredAddress: String? = null) {
+        val current = _state.value
+        if (current.isValidating) {
             return
         }
 
+        val input = discoveredAddress ?: current.input
+        // Claim validation on the UI intent path before another callback can submit.
+        reduce(ServerEntryChange.SubmitStarted(input))
         viewModelScope.launch {
-            reduce(ServerEntryChange.SubmitStarted)
             val result = validateServerAction(input)
             result.fold(
                 onSuccess = { serverInfo ->

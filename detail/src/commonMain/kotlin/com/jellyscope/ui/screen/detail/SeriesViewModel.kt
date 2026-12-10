@@ -59,12 +59,19 @@ private data class SeriesEpisodeProjectionResult(
     val resolvedSourceIds: Map<String, String?>,
 )
 
-private data class SeriesEpisodeProjectionRequest(
+private class SeriesEpisodeProjectionRequest(
     val seasonId: String,
-    val generation: Long,
-    val selectedSeasonId: String?,
     val mediaSourceSelectionGenerations: Map<String, Long>,
+    val episodeMutationRevision: Long,
 )
+
+private data class EpisodeMutation<T>(
+    val revision: Long,
+    val value: T,
+    val pending: Boolean,
+) {
+    fun appliesTo(request: SeriesEpisodeProjectionRequest): Boolean = pending || revision > request.episodeMutationRevision
+}
 
 class SeriesViewModel(
     private val session: Session,
@@ -90,6 +97,9 @@ class SeriesViewModel(
     private val selectedMediaSourceIdsByEpisode = mutableMapOf<String, String>()
     private val mediaSourceSelectionGenerations = mutableMapOf<String, Long>()
     private val mediaSourceSelectionJobs = mutableMapOf<String, Job>()
+    private val watchedMutations = mutableMapOf<String, EpisodeMutation<EpisodeWatchedPresentation>>()
+    private val favoriteMutations = mutableMapOf<String, EpisodeMutation<Boolean>>()
+    private var episodeMutationRevision = 0L
     private val _state = MutableStateFlow<SeriesUiState>(SeriesUiState.Loading)
     val state: StateFlow<SeriesUiState> = _state.asStateFlow()
     private val _focusedEpisodeId = MutableStateFlow<String?>(null)
@@ -104,7 +114,7 @@ class SeriesViewModel(
             }.distinctUntilChanged()
     private var highestObservedSettlementSequence = 0L
     private var highestRefreshedSettlementSequence = 0L
-    private val episodesLoadGenerations = mutableMapOf<String, Long>()
+    private var activeEpisodeProjection: SeriesEpisodeProjectionRequest? = null
     private var activeEpisodesLoadJob: Job? = null
     private var topLevelLoadGeneration = 0L
 
@@ -139,7 +149,9 @@ class SeriesViewModel(
     private fun retryEpisodes() {
         val content = (_state.value as? SeriesUiState.Content)?.content ?: return
         val seasonId = content.selectedSeasonId ?: return
-        updateEpisodesState(seasonId, SeasonEpisodesUiState.Loading)
+        if (content.episodesState == SeasonEpisodesUiState.Error) {
+            updateEpisodesState(seasonId, SeasonEpisodesUiState.Loading)
+        }
         loadEpisodesForSeason(seasonId, content.seasonIndexFor(seasonId))
     }
 
@@ -213,6 +225,7 @@ class SeriesViewModel(
             return
         }
 
+        retireEpisodeProjection()
         val cached = episodeCache[seasonId]
         if (cached != null) {
             updateEpisodesState(seasonId, cached.toEpisodesState())
@@ -325,26 +338,29 @@ class SeriesViewModel(
     }
 
     private fun toggleFocusedEpisodeWatched() {
-        val content = (_state.value as? SeriesUiState.Content)?.content ?: return
-        val previous = currentFocusedEpisode() ?: return
-        if (previous.watchedToggleInFlight) return
-        val played = !previous.isWatched
-        val restoreNextUpOnFailure = content.nextUpEpisode?.itemId == previous.itemId
-
-        updateEpisode(previous.itemId) { episode ->
-            episode.withWatched(played).copy(watchedToggleInFlight = true)
-        }
+        val episode = currentFocusedEpisode() ?: return
+        if (episode.watchedToggleInFlight) return
+        val itemId = episode.itemId
+        val previous = EpisodeWatchedPresentation(episode)
+        val optimistic = previous.toggled()
+        updateEpisodeMutation(
+            itemId,
+            watchedMutations,
+            optimistic,
+            pending = true,
+            merge = EpisodeUi::withWatchedPresentation,
+        )
 
         viewModelScope.launch {
-            val result = setItemPlayedAction(itemId = previous.itemId, played = played)
-            if (result.isSuccess) {
-                updateEpisode(previous.itemId) { episode -> episode.copy(watchedToggleInFlight = false) }
-            } else {
-                updateEpisode(previous.itemId) { episode -> episode.withWatchedRollbackFrom(previous) }
-                if (restoreNextUpOnFailure) {
-                    restoreNextUpEpisode(previous.itemId)
-                }
-            }
+            val result = setItemPlayedAction(itemId = itemId, played = optimistic.isWatched)
+            val settled = if (result.isSuccess) optimistic else previous
+            updateEpisodeMutation(
+                itemId,
+                watchedMutations,
+                settled,
+                pending = false,
+                merge = EpisodeUi::withWatchedPresentation,
+            )
         }
     }
 
@@ -377,32 +393,36 @@ class SeriesViewModel(
     }
 
     private fun toggleFocusedEpisodeFavorite() {
-        val previous = currentFocusedEpisode() ?: return
-        if (previous.favoriteToggleInFlight) return
-        val favorite = !previous.isFavorite
-
-        updateEpisode(previous.itemId) { episode ->
-            episode.copy(isFavorite = favorite, favoriteToggleInFlight = true)
-        }
+        val episode = currentFocusedEpisode() ?: return
+        if (episode.favoriteToggleInFlight) return
+        val itemId = episode.itemId
+        val previous = episode.isFavorite
+        val favorite = !previous
+        updateEpisodeMutation(
+            itemId,
+            favoriteMutations,
+            favorite,
+            pending = true,
+            merge = EpisodeUi::withFavoritePresentation,
+        )
 
         viewModelScope.launch {
-            val result = setItemFavoriteAction(itemId = previous.itemId, favorite = favorite)
-            if (result.isSuccess) {
-                updateEpisode(previous.itemId) { episode -> episode.copy(favoriteToggleInFlight = false) }
-            } else {
-                updateEpisode(previous.itemId) { episode ->
-                    episode.copy(
-                        isFavorite = previous.isFavorite,
-                        favoriteToggleInFlight = false,
-                    )
-                }
-            }
+            val result = setItemFavoriteAction(itemId = itemId, favorite = favorite)
+            val settled = if (result.isSuccess) favorite else previous
+            updateEpisodeMutation(
+                itemId,
+                favoriteMutations,
+                settled,
+                pending = false,
+                merge = EpisodeUi::withFavoritePresentation,
+            )
         }
     }
 
     private fun load() {
         val generation = ++topLevelLoadGeneration
         viewModelScope.launch {
+            retireEpisodeProjection()
             _focusedEpisodeId.value = null
             reduce(SeriesChange.Loading)
             clearEpisodeCache()
@@ -537,163 +557,21 @@ class SeriesViewModel(
             return
         }
 
-        // Episode-strip commits are generation-guarded PER SEASON: when loads
-        // for the same season overlap (e.g. an ON_RESUME reveal refresh racing
-        // a settlement-triggered one), only the newest request may publish
-        // episodes or the cache, so an older response finishing last never
-        // reintroduces stale userData. The selected-season identity is part of
-        // the request as well, so a response for a season the user left cannot
-        // mutate cache aliases or source-selection state in the background.
-        val generation = (episodesLoadGenerations[seasonId] ?: 0L) + 1L
-        episodesLoadGenerations[seasonId] = generation
+        retireEpisodeProjection()
         val request =
             SeriesEpisodeProjectionRequest(
                 seasonId = seasonId,
-                generation = generation,
-                selectedSeasonId = currentSelectedSeasonId(),
                 mediaSourceSelectionGenerations = mediaSourceSelectionGenerations.toMap(),
+                episodeMutationRevision = episodeMutationRevision,
             )
+        activeEpisodeProjection = request
         val job =
             viewModelScope.launch {
-                val result =
-                    withContext(workDispatcher) {
-                        getSeasonEpisodesUseCase(
-                            seriesId = seriesId,
-                            seasonId = seasonId,
-                            seasonIndex = seasonIndex,
-                        )
-                    }
-                result.fold(
-                    onSuccess = { episodes ->
-                        val currentContent = (_state.value as? SeriesUiState.Content)?.content ?: return@fold
-                        val seriesTitle =
-                            currentContent.series
-                                .title
-                                .orEmpty()
-                        val selectedSourceIds =
-                            episodes.associate { episode ->
-                                val selectedSourceId =
-                                    episode.versions
-                                        .selectedPlaybackVersion(selectedMediaSourceIdsByEpisode[episode.id])
-                                        ?.id
-                                episode.id to selectedSourceId
-                            }
-                        val memorySnapshot =
-                            playbackSelectionMemory.snapshotFor(
-                                accountIdentity = session.accountIdentity(),
-                                itemIds = episodes.map { episode -> episode.id },
-                            )
-                        val launchSource =
-                            episodes.firstNotNullOfOrNull { episode ->
-                                selectedSourceIds[episode.id]
-                                    ?.takeIf(String::isNotBlank)
-                                    ?.let { sourceId -> episode.id to sourceId }
-                            }
-                        val playbackPreferences =
-                            launchSource
-                                ?.let { (episodeId, sourceId) ->
-                                    withContext(workDispatcher) {
-                                        getPlaybackLaunchContextUseCase(session, episodeId, sourceId)
-                                    }.playbackPreferences
-                                }
-                                ?: PlaybackPreferences().normalized()
-                        val formatterStrings = withContext(workDispatcher) { formatterStringsProvider() }
-                        val storedSelections =
-                            withContext(workDispatcher) {
-                                try {
-                                    getPlaybackSelectionsUseCase?.invoke(
-                                        serverId = session.serverId,
-                                        userId = session.userId,
-                                        itemIds = episodes.map { episode -> episode.id },
-                                    ) ?: emptyMap()
-                                } catch (exception: CancellationException) {
-                                    throw exception
-                                } catch (_: Throwable) {
-                                    emptyMap()
-                                }
-                            }
-                        val storedSubtitleSelections =
-                            withContext(workDispatcher) {
-                                // One query instead of ~1200 serial Room reads (which left the
-                                // strip blank for seconds). Keyed by (itemId, mediaSourceId).
-                                try {
-                                    getSubtitleSelectionsUseCase?.invoke(
-                                        serverId = session.serverId,
-                                        userId = session.userId,
-                                        itemIds = episodes.map { episode -> episode.id },
-                                    ) ?: emptyMap()
-                                } catch (exception: CancellationException) {
-                                    throw exception
-                                } catch (exception: Throwable) {
-                                    // Match the per-episode currentSubtitleSelection behavior it
-                                    // replaced: a subtitle-store read failure degrades to no
-                                    // remembered selections rather than aborting the whole strip
-                                    // projection (which would crash the launch and stick on Loading).
-                                    seriesViewModelLogger.w {
-                                        formatSafeFailureDiagnostic(
-                                            stage = "subtitle-selection",
-                                            event = "unavailable",
-                                            operation = DiagnosticOperation.GetSubtitleSelections,
-                                            throwable = exception,
-                                        )
-                                    }
-                                    emptyMap()
-                                }
-                            }
-                        val projection =
-                            withContext(workDispatcher) {
-                                projectEpisodes(
-                                    episodes = episodes,
-                                    seriesTitle = seriesTitle,
-                                    selectedSourceIds = selectedSourceIds,
-                                    playbackPreferences = playbackPreferences,
-                                    formatterStrings = formatterStrings,
-                                    storedSelections = storedSelections,
-                                    memorySnapshot = memorySnapshot,
-                                    storedSubtitleSelections = storedSubtitleSelections,
-                                )
-                            }
-                        if (isCurrentEpisodeProjection(request)) {
-                            val committedEpisodes =
-                                projection.episodes.map { projectedEpisode ->
-                                    if (isCurrentMediaSourceSelection(request, projectedEpisode.itemId)) {
-                                        projectedEpisode
-                                    } else {
-                                        // A newer source-selection job owns only the source fields.
-                                        // Keep the fresh server projection as the base so watched,
-                                        // progress, title, and other fields still refresh.
-                                        episodeForSelection(projectedEpisode.itemId)
-                                            ?.let(projectedEpisode::withSourceProjectionFrom)
-                                            ?: projectedEpisode
-                                    }
-                                }
-                            projection.resolvedSourceIds.forEach { (itemId, resolvedSourceId) ->
-                                if (!isCurrentMediaSourceSelection(request, itemId)) return@forEach
-                                val requestedSourceId = selectedMediaSourceIdsByEpisode[itemId]
-                                if (resolvedSourceId == null) {
-                                    selectedMediaSourceIdsByEpisode.remove(itemId)
-                                    mediaSourceSelectionJobs.remove(itemId)?.cancel()
-                                    mediaSourceSelectionGenerations[itemId] =
-                                        (mediaSourceSelectionGenerations[itemId] ?: 0L) + 1L
-                                } else if (requestedSourceId != resolvedSourceId) {
-                                    selectedMediaSourceIdsByEpisode[itemId] = resolvedSourceId
-                                    mediaSourceSelectionJobs.remove(itemId)?.cancel()
-                                    mediaSourceSelectionGenerations[itemId] =
-                                        (mediaSourceSelectionGenerations[itemId] ?: 0L) + 1L
-                                }
-                            }
-                            cacheSeasonEpisodes(seasonId, committedEpisodes)
-                            if (currentSelectedSeasonId() == seasonId) {
-                                updateEpisodesState(seasonId, committedEpisodes.toEpisodesState())
-                            }
-                        }
-                    },
-                    onFailure = {
-                        if (isCurrentEpisodeProjection(request)) {
-                            updateEpisodesState(seasonId, SeasonEpisodesUiState.Error)
-                        }
-                    },
-                )
+                try {
+                    fetchSeasonEpisodes(request, seasonIndex)
+                } finally {
+                    if (activeEpisodeProjection === request) retireEpisodeProjection()
+                }
             }
         activeEpisodesLoadJob = job
         job.invokeOnCompletion {
@@ -704,19 +582,182 @@ class SeriesViewModel(
         }
     }
 
-    private fun currentSelectedSeasonId(): String? =
-        (_state.value as? SeriesUiState.Content)
-            ?.content
-            ?.selectedSeasonId
+    private suspend fun fetchSeasonEpisodes(
+        request: SeriesEpisodeProjectionRequest,
+        seasonIndex: Int?,
+    ) {
+        val seasonId = request.seasonId
+        val result =
+            withContext(workDispatcher) {
+                getSeasonEpisodesUseCase(
+                    seriesId = seriesId,
+                    seasonId = seasonId,
+                    seasonIndex = seasonIndex,
+                )
+            }
+        if (!isCurrentEpisodeProjection(request)) return
+
+        result.fold(
+            onSuccess = { episodes ->
+                val currentContent = (_state.value as? SeriesUiState.Content)?.content ?: return@fold
+                val seriesTitle =
+                    currentContent.series
+                        .title
+                        .orEmpty()
+                val selectedSourceIds =
+                    episodes.associate { episode ->
+                        val selectedSourceId =
+                            episode.versions
+                                .selectedPlaybackVersion(selectedMediaSourceIdsByEpisode[episode.id])
+                                ?.id
+                        episode.id to selectedSourceId
+                    }
+                val memorySnapshot =
+                    playbackSelectionMemory.snapshotFor(
+                        accountIdentity = session.accountIdentity(),
+                        itemIds = episodes.map { episode -> episode.id },
+                    )
+                val launchSource =
+                    episodes.firstNotNullOfOrNull { episode ->
+                        selectedSourceIds[episode.id]
+                            ?.takeIf(String::isNotBlank)
+                            ?.let { sourceId -> episode.id to sourceId }
+                    }
+                val playbackPreferences =
+                    launchSource
+                        ?.let { (episodeId, sourceId) ->
+                            withContext(workDispatcher) {
+                                getPlaybackLaunchContextUseCase(session, episodeId, sourceId)
+                            }.playbackPreferences
+                        }
+                        ?: PlaybackPreferences().normalized()
+                val formatterStrings = withContext(workDispatcher) { formatterStringsProvider() }
+                val storedSelections =
+                    withContext(workDispatcher) {
+                        try {
+                            getPlaybackSelectionsUseCase?.invoke(
+                                serverId = session.serverId,
+                                userId = session.userId,
+                                itemIds = episodes.map { episode -> episode.id },
+                            ) ?: emptyMap()
+                        } catch (exception: CancellationException) {
+                            throw exception
+                        } catch (_: Throwable) {
+                            emptyMap()
+                        }
+                    }
+                val storedSubtitleSelections =
+                    withContext(workDispatcher) {
+                        // One query instead of ~1200 serial Room reads (which left the
+                        // strip blank for seconds). Keyed by (itemId, mediaSourceId).
+                        try {
+                            getSubtitleSelectionsUseCase?.invoke(
+                                serverId = session.serverId,
+                                userId = session.userId,
+                                itemIds = episodes.map { episode -> episode.id },
+                            ) ?: emptyMap()
+                        } catch (exception: CancellationException) {
+                            throw exception
+                        } catch (exception: Throwable) {
+                            // Match the per-episode currentSubtitleSelection behavior it
+                            // replaced: a subtitle-store read failure degrades to no
+                            // remembered selections rather than aborting the whole strip
+                            // projection (which would crash the launch and stick on Loading).
+                            seriesViewModelLogger.w {
+                                formatSafeFailureDiagnostic(
+                                    stage = "subtitle-selection",
+                                    event = "unavailable",
+                                    operation = DiagnosticOperation.GetSubtitleSelections,
+                                    throwable = exception,
+                                )
+                            }
+                            emptyMap()
+                        }
+                    }
+                val projection =
+                    withContext(workDispatcher) {
+                        projectEpisodes(
+                            episodes = episodes,
+                            seriesTitle = seriesTitle,
+                            selectedSourceIds = selectedSourceIds,
+                            playbackPreferences = playbackPreferences,
+                            formatterStrings = formatterStrings,
+                            storedSelections = storedSelections,
+                            memorySnapshot = memorySnapshot,
+                            storedSubtitleSelections = storedSubtitleSelections,
+                        )
+                    }
+                if (isCurrentEpisodeProjection(request)) {
+                    val committedEpisodes =
+                        projection.episodes.map { projectedEpisode ->
+                            mergeEpisodeProjection(request, projectedEpisode)
+                        }
+                    projection.resolvedSourceIds.forEach { (itemId, resolvedSourceId) ->
+                        if (!isCurrentMediaSourceSelection(request, itemId)) return@forEach
+                        val requestedSourceId = selectedMediaSourceIdsByEpisode[itemId]
+                        if (resolvedSourceId == null) {
+                            selectedMediaSourceIdsByEpisode.remove(itemId)
+                            mediaSourceSelectionJobs.remove(itemId)?.cancel()
+                            mediaSourceSelectionGenerations[itemId] =
+                                (mediaSourceSelectionGenerations[itemId] ?: 0L) + 1L
+                        } else if (requestedSourceId != resolvedSourceId) {
+                            selectedMediaSourceIdsByEpisode[itemId] = resolvedSourceId
+                            mediaSourceSelectionJobs.remove(itemId)?.cancel()
+                            mediaSourceSelectionGenerations[itemId] =
+                                (mediaSourceSelectionGenerations[itemId] ?: 0L) + 1L
+                        }
+                    }
+                    cacheSeasonEpisodes(seasonId, committedEpisodes)
+                    updateEpisodesState(seasonId, committedEpisodes.toEpisodesState())
+                }
+            },
+            onFailure = {
+                val content = (_state.value as? SeriesUiState.Content)?.content
+                // Invalidation removes the cache entry before a silent refresh.
+                // The visible state still owns the last successful rows and focus.
+                if (isCurrentEpisodeProjection(request) &&
+                    content?.episodesState == SeasonEpisodesUiState.Loading
+                ) {
+                    updateEpisodesState(seasonId, SeasonEpisodesUiState.Error)
+                }
+            },
+        )
+    }
+
+    private fun retireEpisodeProjection() {
+        if (activeEpisodeProjection == null) return
+        activeEpisodeProjection = null
+        // A new request captures the current revision. Only pending writes can outlive this request.
+        watchedMutations.entries.removeAll { !it.value.pending }
+        favoriteMutations.entries.removeAll { !it.value.pending }
+    }
 
     private fun isCurrentEpisodeProjection(request: SeriesEpisodeProjectionRequest): Boolean =
-        request.generation == episodesLoadGenerations[request.seasonId] &&
-            currentSelectedSeasonId() == request.selectedSeasonId
+        activeEpisodeProjection === request &&
+            (_state.value as? SeriesUiState.Content)?.content?.selectedSeasonId == request.seasonId
 
     private fun isCurrentMediaSourceSelection(
         request: SeriesEpisodeProjectionRequest,
         itemId: String,
     ): Boolean = mediaSourceSelectionGenerations[itemId] == request.mediaSourceSelectionGenerations[itemId]
+
+    private fun mergeEpisodeProjection(
+        request: SeriesEpisodeProjectionRequest,
+        projected: EpisodeUi,
+    ): EpisodeUi {
+        val itemId = projected.itemId
+        var merged = projected
+        if (!isCurrentMediaSourceSelection(request, itemId)) {
+            episodeForSelection(itemId)?.let { source -> merged = merged.withSourceProjectionFrom(source) }
+        }
+        watchedMutations[itemId]?.takeIf { it.appliesTo(request) }?.let { watched ->
+            merged = merged.withWatchedPresentation(watched.value, watched.pending)
+        }
+        favoriteMutations[itemId]?.takeIf { it.appliesTo(request) }?.let { favorite ->
+            merged = merged.withFavoritePresentation(favorite.value, favorite.pending)
+        }
+        return merged
+    }
 
     private fun projectEpisodes(
         episodes: List<MediaItem>,
@@ -810,10 +851,20 @@ class SeriesViewModel(
         reduce(SeriesChange.EpisodesUpdated(seasonId, episodesState))
     }
 
-    private fun updateEpisode(
+    private fun <T> updateEpisodeMutation(
         episodeId: String,
-        transform: (EpisodeUi) -> EpisodeUi,
+        mutations: MutableMap<String, EpisodeMutation<T>>,
+        value: T,
+        pending: Boolean,
+        merge: (EpisodeUi, T, Boolean) -> EpisodeUi,
     ) {
+        val revision = ++episodeMutationRevision
+        if (pending || activeEpisodeProjection != null) {
+            mutations[episodeId] = EpisodeMutation(revision, value, pending)
+        } else {
+            mutations.remove(episodeId)
+        }
+        val transform = { current: EpisodeUi -> merge(current, value, pending) }
         episodeCacheLocationsByItemId[episodeId].orEmpty().toList().forEach { seasonId ->
             val episodes = episodeCache[seasonId] ?: return@forEach
             cacheSeasonEpisodes(
@@ -824,10 +875,6 @@ class SeriesViewModel(
             )
         }
         reduce(SeriesChange.EpisodeUpdated(episodeId, transform))
-    }
-
-    private fun restoreNextUpEpisode(episodeId: String) {
-        reduce(SeriesChange.NextUpRestored(episodeId))
     }
 
     private fun updateSeriesHeader(

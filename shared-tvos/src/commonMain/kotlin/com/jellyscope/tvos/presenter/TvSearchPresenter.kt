@@ -31,8 +31,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class TvSearchPresenter(
@@ -53,11 +51,10 @@ class TvSearchPresenter(
     private var generation = 0L
     private var suggestionsGeneration = 0L
     private var recentsGeneration = 0L
-    private val recentsMutationMutex = Mutex()
     private val recentSearchOwner = addRecentSearch.capture(session.accountIdentity())
 
     init {
-        scope.launch { refreshRecents(keepExistingOnFailure = false) }
+        loadRecents(keepExistingOnFailure = false)
     }
 
     private fun reduce(change: TvSearchChange) {
@@ -149,34 +146,33 @@ class TvSearchPresenter(
     }
 
     private fun clearRecents() {
+        val clear = clearRecentSearches.admit(recentSearchOwner) ?: return
         recentsGeneration += 1
-        scope.launch {
-            try {
-                recentsMutationMutex.withLock {
-                    withContext(workDispatcher) {
-                        clearRecentSearches(session.serverId, session.userId)
+        scope
+            .launch {
+                try {
+                    if (withContext(workDispatcher) { clearRecentSearches(clear) }) {
+                        addRecentSearch.publishIfCurrent(clear.revision) {
+                            reduce(TvSearchChange.RecentsCleared)
+                        }
+                    }
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (exception: Throwable) {
+                    searchLogger.w {
+                        formatSafeFailureDiagnostic(
+                            stage = "recent-searches",
+                            event = "clear-failed",
+                            operation = DiagnosticOperation.ClearRecentSearches,
+                            throwable = exception,
+                        )
                     }
                 }
-            } catch (exception: CancellationException) {
-                throw exception
-            } catch (exception: Throwable) {
-                searchLogger.w {
-                    formatSafeFailureDiagnostic(
-                        stage = "recent-searches",
-                        event = "clear-failed",
-                        operation = DiagnosticOperation.ClearRecentSearches,
-                        throwable = exception,
-                    )
-                }
-                return@launch
-            }
-            recentsGeneration += 1
-            reduce(TvSearchChange.RecentsCleared)
-        }
+            }.invokeOnCompletion { clear.settle() }
     }
 
     private fun refresh() {
-        scope.launch { refreshRecents(keepExistingOnFailure = true) }
+        loadRecents(keepExistingOnFailure = true)
         refreshPersonSuggestions()
     }
 
@@ -204,6 +200,7 @@ class TvSearchPresenter(
     }
 
     private fun executeSearch(recentLabel: String?) {
+        val revision = recentLabel?.let { addRecentSearch.revisionFor(recentSearchOwner) }
         searchJob?.cancel()
         generation += 1
         val request = state.value.toRequest()
@@ -211,7 +208,7 @@ class TvSearchPresenter(
         reduce(TvSearchChange.SearchStarted)
         searchJob =
             scope.launch {
-                persistRecent(recentLabel)
+                if (recentLabel != null && revision != null) persistRecent(recentLabel, revision)
                 runSearch(request, currentGeneration)
             }
     }
@@ -303,15 +300,15 @@ class TvSearchPresenter(
         reduce(TvSearchChange.Idle)
     }
 
-    private suspend fun persistRecent(label: String?) {
-        val recent = label?.trim()?.takeIf { value -> value.isNotBlank() } ?: return
+    private suspend fun persistRecent(
+        label: String,
+        revision: AddRecentSearchAction.HistoryRevision,
+    ) {
+        val recent = label.trim().takeIf { value -> value.isNotBlank() } ?: return
         try {
-            recentsMutationMutex.withLock {
-                withContext(workDispatcher) {
-                    addRecentSearch(recentSearchOwner, recent)
-                }
+            if (withContext(workDispatcher) { addRecentSearch(revision, recent) }) {
+                refreshRecents(revision, keepExistingOnFailure = true)
             }
-            refreshRecents(keepExistingOnFailure = true)
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Throwable) {
@@ -326,7 +323,16 @@ class TvSearchPresenter(
         }
     }
 
-    private suspend fun refreshRecents(keepExistingOnFailure: Boolean) {
+    private fun loadRecents(keepExistingOnFailure: Boolean) {
+        val revision = addRecentSearch.revisionFor(recentSearchOwner) ?: return
+        scope.launch { refreshRecents(revision, keepExistingOnFailure) }
+    }
+
+    private suspend fun refreshRecents(
+        revision: AddRecentSearchAction.HistoryRevision,
+        keepExistingOnFailure: Boolean,
+    ) {
+        if (!addRecentSearch.awaitClear(revision)) return
         recentsGeneration += 1
         val currentGeneration = recentsGeneration
         val recents =
@@ -345,10 +351,10 @@ class TvSearchPresenter(
                 }
                 null
             }
-        if (currentGeneration == recentsGeneration && recents != null) {
-            reduce(TvSearchChange.RecentsLoaded(recents))
-        } else if (currentGeneration == recentsGeneration && !keepExistingOnFailure) {
-            reduce(TvSearchChange.RecentsCleared)
+        if (currentGeneration == recentsGeneration && (recents != null || !keepExistingOnFailure)) {
+            addRecentSearch.publishIfCurrent(revision) {
+                reduce(TvSearchChange.RecentsLoaded(recents ?: emptyList()))
+            }
         }
     }
 

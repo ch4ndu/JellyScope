@@ -12,6 +12,7 @@ import com.jellyscope.core.domain.playback.PlaybackStatus
 import com.jellyscope.core.domain.playback.TrickplayInfo
 import com.jellyscope.core.domain.usecase.GetItemDetailUseCase
 import com.jellyscope.core.domain.usecase.GetItemsByIdsUseCase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 
@@ -24,22 +25,27 @@ internal class PlayerQueueProjection(
 ) {
     suspend fun resolveQueueItems(queueIds: List<String>): Map<String, QueueItemUi> =
         withContext(workDispatcher) {
-            val itemsById =
-                queueIds
-                    .chunked(QUEUE_METADATA_BATCH_SIZE)
-                    .flatMap { batch ->
-                        getItemsByIdsUseCase(batch).getOrDefault(emptyList())
-                    }.associateBy { item -> item.id }
-                    .toMutableMap()
+            val itemsById = mutableMapOf<String, MediaItem>()
+            val fallbackCandidates = mutableListOf<String>()
+            for (batch in queueIds.chunked(QUEUE_METADATA_BATCH_SIZE)) {
+                val batchItems =
+                    getItemsByIdsUseCase(batch).getOrElse { failure ->
+                        if (failure is CancellationException) throw failure
+                        null
+                    } ?: continue
+                batchItems.associateByTo(itemsById) { item -> item.id }
+                fallbackCandidates.addAll(batch)
+            }
 
-            queueIds
-                .filterNot { id -> id in itemsById }
-                .forEach { id ->
-                    getItemDetailUseCase(id, includePlaybackFields = false)
-                        .getOrNull()
-                        ?.item
-                        ?.let { item -> itemsById[id] = item }
-                }
+            for (id in fallbackCandidates) {
+                if (id in itemsById) continue
+                val detail =
+                    getItemDetailUseCase(id, includePlaybackFields = false).getOrElse { failure ->
+                        if (failure is CancellationException) throw failure
+                        null
+                    } ?: continue
+                itemsById[id] = detail.item
+            }
 
             itemsById.mapValues { entry -> entry.value.toQueueItemUi() }
         }

@@ -179,6 +179,7 @@ internal fun TvServerEntryContent(
                     TvAmbientDiscoveredServerCard(
                         server = server,
                         onClick = { onDiscoveredServerClick(server) },
+                        enabled = !state.isValidating,
                         modifier =
                             Modifier
                                 .wrapContentWidth()

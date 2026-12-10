@@ -49,6 +49,7 @@ fun DiscoveredServerCard(
     modifier: Modifier = Modifier,
     selected: Boolean = false,
     contentDescription: String? = null,
+    enabled: Boolean = true,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
@@ -74,6 +75,7 @@ fun DiscoveredServerCard(
                 ).clickable(
                     interactionSource = interactionSource,
                     indication = null,
+                    enabled = enabled,
                     role = Role.Button,
                     onClick = onClick,
                 ).then(

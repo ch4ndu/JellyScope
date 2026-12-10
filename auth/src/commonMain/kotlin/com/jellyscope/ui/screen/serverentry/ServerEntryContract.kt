@@ -58,7 +58,9 @@ internal sealed interface ServerEntryChange {
 
     data object ScanFinished : ServerEntryChange
 
-    data object SubmitStarted : ServerEntryChange
+    data class SubmitStarted(
+        val input: String,
+    ) : ServerEntryChange
 
     data object SubmitSucceeded : ServerEntryChange
 
@@ -72,7 +74,8 @@ internal fun reduceServerEntry(
     change: ServerEntryChange,
 ): ServerEntryUiState =
     when (change) {
-        is ServerEntryChange.InputChanged -> current.copy(input = change.input, error = null)
+        is ServerEntryChange.InputChanged ->
+            if (current.isValidating) current else current.copy(input = change.input, error = null)
         ServerEntryChange.ScanStarted -> current.copy(discoveredServers = emptyList(), isScanning = true)
         is ServerEntryChange.ServerFound ->
             if (current.discoveredServers.any { it.id == change.server.id }) {
@@ -84,7 +87,7 @@ internal fun reduceServerEntry(
                 )
             }
         ServerEntryChange.ScanFinished -> current.copy(isScanning = false)
-        ServerEntryChange.SubmitStarted -> current.copy(isValidating = true, error = null)
+        is ServerEntryChange.SubmitStarted -> current.copy(input = change.input, isValidating = true, error = null)
         ServerEntryChange.SubmitSucceeded -> current.copy(isValidating = false)
         is ServerEntryChange.SubmitFailed -> current.copy(isValidating = false, error = change.error)
     }

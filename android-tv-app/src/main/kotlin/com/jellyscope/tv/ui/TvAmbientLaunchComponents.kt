@@ -189,6 +189,7 @@ internal fun TvAmbientSecondaryButton(
 internal fun TvAmbientDiscoveredServerCard(
     server: DiscoveredServerUi,
     onClick: () -> Unit,
+    enabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(TvDimens.panelRadius)
@@ -196,6 +197,8 @@ internal fun TvAmbientDiscoveredServerCard(
     TvFocusableBox(
         onClick = onClick,
         modifier = modifier,
+        enabled = enabled,
+        focusableWhenDisabled = true,
         contentDescription = "${server.name} ${server.address}",
         focusedScale = TvDimens.LAUNCH_FOCUSED_SCALE,
         backgroundColor = AmbientLaunchTokens.cardFill,

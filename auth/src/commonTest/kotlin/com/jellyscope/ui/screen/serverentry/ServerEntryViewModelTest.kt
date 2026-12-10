@@ -13,11 +13,11 @@ import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.usecase.DiscoverServersUseCase
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -27,7 +27,7 @@ import kotlinx.coroutines.test.setMain
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ServerEntryViewModelTest {
@@ -95,25 +95,33 @@ class ServerEntryViewModelTest {
                         authRepository = authRepository,
                         discovery = FakeServerDiscovery { flowOf(discoveredServer) },
                     )
-                val event = async { viewModel.eventFlow.first() }
+                val events = mutableListOf<ServerEntryEvent>()
+                backgroundScope.launch { viewModel.eventFlow.toList(events) }
                 advanceUntilIdle()
 
-                viewModel.accept(
-                    ServerEntryIntent.SelectDiscoveredServer(
-                        DiscoveredServerUi("server-1", "Home Jellyfin", "http://192.168.1.10:8096"),
-                    ),
-                )
-                runCurrent()
+                val firstServer =
+                    viewModel.state.value.discoveredServers
+                        .single()
+                val secondServer = DiscoveredServerUi("server-2", "Other Jellyfin", "http://192.168.1.20:8096")
+                viewModel.accept(ServerEntryIntent.SelectDiscoveredServer(firstServer))
+                viewModel.accept(ServerEntryIntent.SelectDiscoveredServer(secondServer))
+                viewModel.accept(ServerEntryIntent.UpdateInput(secondServer.address))
+                viewModel.accept(ServerEntryIntent.Submit)
 
-                assertEquals("http://192.168.1.10:8096", viewModel.state.value.input)
+                assertEquals(firstServer.address, viewModel.state.value.input)
                 assertTrue(viewModel.state.value.isValidating)
+                assertTrue(authRepository.validateInputs.isEmpty())
+
+                runCurrent()
+                assertEquals(listOf(firstServer.address), authRepository.validateInputs)
 
                 validateResult.complete(Result.success(serverInfo))
-                advanceUntilIdle()
+                runCurrent()
 
-                assertEquals(listOf("http://192.168.1.10:8096"), authRepository.validateInputs)
+                assertEquals(listOf(firstServer.address), authRepository.validateInputs)
+                assertEquals(firstServer.address, viewModel.state.value.input)
                 assertFalse(viewModel.state.value.isValidating)
-                assertIs<ServerEntryEvent.Validated>(event.await())
+                assertEquals(listOf<ServerEntryEvent>(ServerEntryEvent.Validated(serverInfo)), events)
             } finally {
                 Dispatchers.resetMain()
             }
@@ -126,9 +134,10 @@ class ServerEntryViewModelTest {
             Dispatchers.setMain(dispatcher)
             try {
                 val validateResult = CompletableDeferred(Result.failure<ServerInfo>(AuthError.InvalidUrl))
+                val authRepository = FakeAuthRepository(validateResult)
                 val viewModel =
                     serverEntryViewModel(
-                        authRepository = FakeAuthRepository(validateResult),
+                        authRepository = authRepository,
                         discovery =
                             FakeServerDiscovery {
                                 flow {
@@ -144,10 +153,27 @@ class ServerEntryViewModelTest {
                 assertFalse(viewModel.state.value.isScanning)
                 assertEquals(emptyList(), viewModel.state.value.discoveredServers)
 
+                val otherServer = DiscoveredServerUi("server-2", "Other Jellyfin", "http://192.168.1.20:8096")
                 viewModel.accept(ServerEntryIntent.Submit)
+                viewModel.accept(ServerEntryIntent.SelectDiscoveredServer(otherServer))
+                assertEquals("not-a-url", viewModel.state.value.input)
+                assertTrue(viewModel.state.value.isValidating)
                 advanceUntilIdle()
 
+                assertEquals(listOf("not-a-url"), authRepository.validateInputs)
                 assertEquals(ServerEntryError.InvalidUrl, viewModel.state.value.error)
+                assertFalse(viewModel.state.value.isValidating)
+
+                viewModel.accept(ServerEntryIntent.UpdateInput("another-url"))
+                assertEquals("another-url", viewModel.state.value.input)
+                assertNull(viewModel.state.value.error)
+
+                viewModel.accept(ServerEntryIntent.SelectDiscoveredServer(otherServer))
+                assertEquals(otherServer.address, viewModel.state.value.input)
+                assertTrue(viewModel.state.value.isValidating)
+                advanceUntilIdle()
+
+                assertEquals(listOf("not-a-url", otherServer.address), authRepository.validateInputs)
             } finally {
                 Dispatchers.resetMain()
             }

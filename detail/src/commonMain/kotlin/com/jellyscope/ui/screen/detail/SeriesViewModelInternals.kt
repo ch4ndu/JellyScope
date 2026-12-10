@@ -37,32 +37,60 @@ internal fun List<EpisodeUi>.nextPlayableEpisode(): EpisodeUi? =
         ?: firstOrNull { episode -> !episode.isWatched }
         ?: firstOrNull()
 
-internal fun EpisodeUi.withWatched(played: Boolean): EpisodeUi {
-    val updatedPlayAction =
-        if (played) {
-            playAction.copy(label = DetailPlayLabel.StartOver, startPositionTicks = 0L)
-        } else {
-            playAction.copy(label = DetailPlayLabel.Start, startPositionTicks = 0L)
-        }
-    return copy(
-        playAction = updatedPlayAction,
-        restartAction = if (played) null else restartAction,
-        isWatched = played,
-        progressFraction = if (played) null else progressFraction,
+internal data class EpisodeWatchedPresentation(
+    val isWatched: Boolean,
+    val timeLeftText: String?,
+    val playLabel: DetailPlayLabel,
+    val startPositionTicks: Long,
+    val restartAction: DetailPlayAction?,
+    val progressFraction: Float?,
+) {
+    constructor(episode: EpisodeUi) : this(
+        isWatched = episode.isWatched,
+        timeLeftText = episode.timeLeftText,
+        playLabel = episode.playAction.label,
+        startPositionTicks = episode.playAction.startPositionTicks,
+        restartAction = episode.restartAction?.copy(mediaSourceId = null),
+        progressFraction = episode.progressFraction,
     )
+
+    fun toggled(): EpisodeWatchedPresentation {
+        val played = !isWatched
+        return copy(
+            isWatched = played,
+            timeLeftText = null,
+            playLabel = if (played) DetailPlayLabel.StartOver else DetailPlayLabel.Start,
+            startPositionTicks = 0L,
+            restartAction = if (played) null else restartAction,
+            progressFraction = if (played) null else progressFraction,
+        )
+    }
 }
 
-internal fun EpisodeUi.withWatchedRollbackFrom(previous: EpisodeUi): EpisodeUi =
+internal fun EpisodeUi.withWatchedPresentation(
+    presentation: EpisodeWatchedPresentation,
+    pending: Boolean,
+): EpisodeUi =
     copy(
+        timeLeftText = presentation.timeLeftText,
         playAction =
             playAction.copy(
-                label = previous.playAction.label,
-                startPositionTicks = previous.playAction.startPositionTicks,
+                label = presentation.playLabel,
+                startPositionTicks = presentation.startPositionTicks,
             ),
-        restartAction = previous.restartAction?.copy(mediaSourceId = selectedMediaSourceId),
-        isWatched = previous.isWatched,
-        watchedToggleInFlight = false,
-        progressFraction = previous.progressFraction,
+        restartAction = presentation.restartAction?.copy(mediaSourceId = selectedMediaSourceId),
+        isWatched = presentation.isWatched,
+        watchedToggleInFlight = pending,
+        progressFraction = presentation.progressFraction,
+    )
+
+internal fun EpisodeUi.withFavoritePresentation(
+    favorite: Boolean,
+    pending: Boolean,
+): EpisodeUi =
+    copy(
+        isFavorite = favorite,
+        favoriteToggleInFlight = pending,
     )
 
 internal fun EpisodeUi.withSelectedMediaVersion(version: MediaVersionUi): EpisodeUi =

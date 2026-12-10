@@ -247,14 +247,15 @@ class TvSearchPresenterTest {
         store.expectedDispatcher = workDispatcher
         val sessions = FakeTvSessionRepository().apply { update(SessionState.LoggedIn(testSession(), 1L)) }
         val registry = ServerScopedStoreRegistry().apply { transitionToAccount(testSession().accountIdentity(), 1L) }
+        val addRecentSearch = AddRecentSearchAction(store, sessions, registry)
         val presenter =
             TvSearchPresenter(
                 session = testSession(),
                 searchLibrary = SearchLibraryUseCase(repository),
                 findPersons = FindPersonsUseCase(repository),
                 getRecentSearches = GetRecentSearchesUseCase(store),
-                addRecentSearch = AddRecentSearchAction(store, sessions, registry),
-                clearRecentSearches = ClearRecentSearchesAction(store),
+                addRecentSearch = addRecentSearch,
+                clearRecentSearches = ClearRecentSearchesAction(store, addRecentSearch),
                 imageUrlBuilder = JellyfinImageUrlBuilder(),
                 dispatchers =
                     TvosDispatchers(

@@ -460,7 +460,6 @@ internal fun LoggedInNavGraph(
             val title =
                 entry.arguments
                     ?.read { getStringOrNull(Routes.TitleArgument) }
-                    ?.let(Routes::decodeRouteValue)
                     ?.takeIf { value -> value.isNotBlank() }
             LoggedInScreenFrame(contentWindowInsets = loggedInContentInsets) {
                 CollectionScreen(

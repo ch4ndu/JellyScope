@@ -251,11 +251,11 @@ disables developer properties, and runs the iOS release-ready license check.
 Other configurations cannot archive/install; local Release uses the
 non-distribution check.
 
-Native Debug builds use `kotlin.incremental.native=false`. With the pinned Kotlin
-2.4.10/coroutines 1.11.0 toolchain, per-file incremental caches can emit an
-unresolved `BufferedChannel` synthetic accessor. The failure survives a clean
-rebuild of the coroutine cache and appears only when Xcode links the complete
-app; creating the static Kotlin framework can still succeed.
+Native Debug builds use `kotlin.incremental.native=false`. With Kotlin 2.4.10
+and coroutines 1.11.0, per-file incremental caches produced an unresolved
+`BufferedChannel` synthetic accessor. The failure persisted after a clean rebuild
+of the coroutine cache and surfaced when Xcode linked the complete app. A
+framework-only build could still succeed.
 
 Standard linking avoids that failure. This may increase Debug edit/build time;
 optimized Release linking is unaffected. Re-enable native incremental compilation

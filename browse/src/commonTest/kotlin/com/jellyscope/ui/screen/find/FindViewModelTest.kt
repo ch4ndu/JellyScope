@@ -56,19 +56,26 @@ class FindViewModelTest {
                 val sessions = FindSessionRepository()
                 val viewModel = repository.findViewModel(store, registry, sessions, dispatcher)
                 runCurrent()
-                viewModel.accept(FindIntent.SelectRecentSearch("saved"))
+                val token = viewModel.accept(FindIntent.SelectRecentSearch("late"))
                 runCurrent()
                 registry.withBoundaryMutation {
                     installLoggedOut()
                     store.clear(session.serverId)
                     installRestoredAccount(session.accountIdentity(), 3L)
                     sessions.sessionState.value = SessionState.LoggedIn(session, 3L)
-                    response.complete(Result.success(FindResults()))
+                    response.complete(Result.success(FindResults(movies = listOf(mediaItem("result")))))
                     runCurrent()
                     assertEquals(emptyList(), store.stored())
                 }
                 advanceUntilIdle()
                 assertEquals(emptyList(), store.stored())
+                assertEquals(listOf("saved"), viewModel.state.value.recentSearches)
+                assertEquals(token, viewModel.state.value.completedRequestToken)
+                assertEquals(
+                    listOf("result"),
+                    viewModel.state.value.groupedResults.movies
+                        .map { it.id },
+                )
             } finally {
                 Dispatchers.resetMain()
             }
@@ -84,13 +91,16 @@ class FindViewModelTest {
                 token = oldToken,
                 suggestions = listOf(PersonUi("old", "Old person", null)),
                 results = FindResultsUi(),
-                persistedRecents = listOf("old"),
-                recentLabel = "old",
+                recent = FindChange.RecentSearchCommitted("old", persisted = listOf("old")),
             )
         assertEquals(loading, reduceFind(loading, lateSuccess))
         assertEquals(loading, reduceFind(loading, FindChange.SearchFailed(oldToken, emptyList())))
 
-        val accepted = reduceFind(loading, lateSuccess.copy(token = currentToken, persistedRecents = listOf("new")))
+        val accepted =
+            reduceFind(
+                loading,
+                lateSuccess.copy(token = currentToken, recent = FindChange.RecentSearchCommitted("new", persisted = null)),
+            )
         assertFalse(accepted.isSearching)
         assertEquals(currentToken, accepted.completedRequestToken)
         assertEquals(listOf("new"), accepted.recentSearches)
@@ -394,6 +404,48 @@ class FindViewModelTest {
         }
 
     @Test
+    fun contendedClearsKeepOnlyTheLaterCommitAndLetAnOlderSearchPublishHits() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            Dispatchers.setMain(dispatcher)
+            try {
+                val response = CompletableDeferred<Result<FindResults>>()
+                val repository = RecordingMediaRepository(deferredSearchResults = ArrayDeque(listOf(response)))
+                val store = FakeRecentSearchStore(listOf("saved"))
+                val registry = ServerScopedStoreRegistry()
+                val viewModel = repository.findViewModel(store, registry, dispatcher = dispatcher)
+                val lateSearch = viewModel.accept(FindIntent.SelectRecentSearch("older"))
+                runCurrent()
+
+                registry.withBoundaryMutation {
+                    viewModel.accept(FindIntent.CommitRecentSearch)
+                    runCurrent()
+                    viewModel.accept(FindIntent.ClearRecentSearches)
+                    viewModel.accept(FindIntent.ClearRecentSearches)
+                    response.complete(Result.success(FindResults(movies = listOf(mediaItem("result")))))
+                    runCurrent()
+                    assertEquals(lateSearch, viewModel.state.value.completedRequestToken)
+                    assertEquals(
+                        listOf("result"),
+                        viewModel.state.value.groupedResults.movies
+                            .map { it.id },
+                    )
+                    assertEquals(listOf("saved"), viewModel.state.value.recentSearches)
+
+                    viewModel.accept(FindIntent.QueryChanged("later"))
+                    viewModel.accept(FindIntent.CommitRecentSearch)
+                    runCurrent()
+                    assertEquals(listOf("saved"), store.stored())
+                }
+                advanceUntilIdle()
+                assertEquals(listOf("later"), store.stored())
+                assertEquals(listOf("later"), viewModel.state.value.recentSearches)
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+
+    @Test
     fun silentRefreshUpdatesSuggestionsAndRecentsWithoutChangingTheActiveQuery() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
@@ -464,14 +516,15 @@ private suspend fun MediaRepository.findViewModel(
     dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Main,
 ): FindViewModel {
     boundary.transitionToAccount(session.accountIdentity(), 1L)
+    val addRecentSearch = recentSearchStore?.let { AddRecentSearchAction(it, sessions, boundary) }
     return FindViewModel(
         session = session,
         searchLibraryUseCase = SearchLibraryUseCase(this),
         findPersonsUseCase = FindPersonsUseCase(this),
         imageUrlBuilder = JellyfinImageUrlBuilder(),
         getRecentSearchesUseCase = recentSearchStore?.let { GetRecentSearchesUseCase(it) },
-        addRecentSearchAction = recentSearchStore?.let { AddRecentSearchAction(it, sessions, boundary) },
-        clearRecentSearchesAction = recentSearchStore?.let { ClearRecentSearchesAction(it) },
+        addRecentSearchAction = addRecentSearch,
+        clearRecentSearchesAction = recentSearchStore?.let { ClearRecentSearchesAction(it, checkNotNull(addRecentSearch)) },
         workDispatcher = dispatcher,
     )
 }

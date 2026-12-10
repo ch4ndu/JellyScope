@@ -4,7 +4,6 @@ package com.jellyscope.tv
 
 import android.content.Intent
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
@@ -91,10 +90,26 @@ internal data class TvRouteSnapshot(
     val playerInitialSubtitleAssetId: String? = null,
     val playerStartTicks: Long = 0L,
     val playerRouteKey: Int = 0,
-    val playerQueueIds: List<String> = emptyList(),
     val playerOfflineDownloadId: String? = null,
     val playerOfflineRestartFromBeginning: Boolean = false,
-) : Serializable
+) : Serializable {
+    fun presentationStateKey(presentationEpoch: Long): String =
+        tvPresentationStateKey(
+            route,
+            routeEntryId,
+            presentationEpoch,
+            gridRow,
+            libraryParentId,
+            libraryFilterGenreId,
+            libraryFilterStudioId,
+        )
+
+    // Legacy streams carry an extra queue field, which deserialization now discards.
+    private companion object {
+        @Suppress("ktlint:standard:property-naming")
+        private const val serialVersionUID = 3310704469416780909L
+    }
+}
 
 internal fun String?.toTvOfflineDownloadIdOrNull(): DownloadId? =
     this
@@ -107,6 +122,19 @@ internal data class TvPlayerRoutePayload(
     val options: PlayerLaunchOptions,
 )
 
+internal data class TvLibraryRoutePayload(
+    val parentId: String?,
+    val title: String?,
+    val collectionType: String,
+    val filterGenreId: String?,
+    val filterStudioId: String?,
+)
+
+internal data class TvCollectionRoutePayload(
+    val itemId: String,
+    val title: String?,
+)
+
 internal data class TvRouteRenderKey(
     val route: String,
     val entryId: TvRouteEntryId,
@@ -115,7 +143,22 @@ internal data class TvRouteRenderKey(
     val seriesItemId: String = "",
     val seasonItemId: String = "",
     val player: TvPlayerRoutePayload? = null,
+    val presentationEpoch: Long = 0L,
+    val gridRow: String = "",
+    val library: TvLibraryRoutePayload? = null,
+    val collection: TvCollectionRoutePayload? = null,
 ) {
+    fun presentationStateKey(): String =
+        tvPresentationStateKey(
+            route,
+            entryId,
+            presentationEpoch,
+            gridRow,
+            library?.parentId,
+            library?.filterGenreId,
+            library?.filterStudioId,
+        )
+
     /**
      * Identity for AnimatedContent's contentKey. seasonItemId is EXCLUDED — a
      * season tab switch mutates the payload of the SAME route entry and must
@@ -138,15 +181,40 @@ internal fun retainedDetailEntryIds(
             .forEach { snapshot -> add(snapshot.routeEntryId) }
     }
 
-internal fun tvPresentationStateKey(
-    baseKey: String,
-    renderKey: TvRouteRenderKey,
+private fun tvPresentationStateKey(
+    route: String,
+    entryId: TvRouteEntryId,
     presentationEpoch: Long,
-): String = "$baseKey-entry-${renderKey.entryId.value}-presentation-$presentationEpoch"
+    gridRow: String = "",
+    libraryParentId: String? = null,
+    libraryFilterGenreId: String? = null,
+    libraryFilterStudioId: String? = null,
+): String {
+    // Preserve the saved keys of entries retained across activity restoration.
+    val baseKey =
+        when (route) {
+            TvRoute.Home.name -> "home"
+            TvRoute.Grid.name -> "grid-$gridRow"
+            TvRoute.Library.name -> "library-${libraryParentId.orEmpty()}"
+            TvRoute.FilteredLibrary.name -> "library-filter-${libraryFilterGenreId.orEmpty()}-${libraryFilterStudioId.orEmpty()}"
+            TvRoute.Favorites.name -> "favorites"
+            TvRoute.Find.name -> "find"
+            TvRoute.Discover.name -> "discover"
+            TvRoute.Requests.name -> "requests"
+            TvRoute.Downloads.name -> "downloads"
+            else -> route
+        }
+    return "$baseKey-entry-${entryId.value}-presentation-$presentationEpoch"
+}
 
 internal data class TvRouteHistory(
     val entries: List<TvRouteSnapshot> = emptyList(),
 ) : Serializable {
+    fun retainsEntry(
+        entryId: TvRouteEntryId,
+        activeEntryId: TvRouteEntryId,
+    ): Boolean = entryId == activeEntryId || entries.any { snapshot -> snapshot.routeEntryId == entryId }
+
     fun push(snapshot: TvRouteSnapshot): TvRouteHistory = copy(entries = entries + snapshot)
 
     fun clear(): TvRouteHistory = TvRouteHistory()
@@ -157,6 +225,11 @@ internal data class TvRouteHistory(
             snapshot = snapshot,
             history = copy(entries = entries.dropLast(1)),
         )
+    }
+
+    private companion object {
+        @Suppress("ktlint:standard:property-naming")
+        private const val serialVersionUID = -7368125634806129770L
     }
 }
 
@@ -172,12 +245,6 @@ internal class TvTopLevelViewModelStoreOwner : ViewModelStoreOwner {
 internal class TvSeriesSeasonViewModelStoreOwner : ViewModelStoreOwner {
     override val viewModelStore: ViewModelStore = ViewModelStore()
 }
-
-internal fun stringListSaver(): Saver<List<String>, ArrayList<String>> =
-    Saver(
-        save = { value -> ArrayList(value) },
-        restore = { value -> value.toList() },
-    )
 
 internal fun Intent.watchNextPayload(): String? =
     getStringExtra(EXTRA_ACCOUNT_PAYLOAD)

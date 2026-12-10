@@ -19,6 +19,10 @@ import com.jellyscope.core.domain.model.parseFindYear
 import com.jellyscope.core.domain.usecase.FindPersonsUseCase
 import com.jellyscope.core.domain.usecase.GetRecentSearchesUseCase
 import com.jellyscope.core.domain.usecase.SearchLibraryUseCase
+import com.jellyscope.core.util.DiagnosticOperation
+import com.jellyscope.core.util.DiagnosticTag
+import com.jellyscope.core.util.diagnosticLogger
+import com.jellyscope.core.util.formatSafeFailureDiagnostic
 import com.jellyscope.ui.component.toMediaCardUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -30,6 +34,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class FindViewModel(
@@ -47,11 +53,14 @@ class FindViewModel(
 
     // Retained work must never adopt a later login epoch for the same account.
     private val recentSearchOwner = addRecentSearchAction?.capture(session.accountIdentity())
+    private val recentSearchWriteMutex = Mutex()
     private var debounceJob: Job? = null
     private var searchJob: Job? = null
     private var recentSearchesJob: Job? = null
     private var personSuggestionsRefreshJob: Job? = null
-    private var recentSearchesGeneration = 0
+    private var recentSearchesGeneration = 0L
+    private var publishedRecentSearchesGeneration = 0L
+    private var inMemoryClearGeneration = 0
     private var personSuggestionsRefreshGeneration = 0
     private var requestSequence = 0L
 
@@ -133,24 +142,30 @@ class FindViewModel(
     }
 
     private fun clearRecentSearches() {
-        recentSearchesGeneration += 1
         val clearRecentSearches = clearRecentSearchesAction
         if (clearRecentSearches == null) {
+            inMemoryClearGeneration += 1
             reduce(FindChange.RecentSearchesCleared)
             return
         }
-        viewModelScope.launch {
-            try {
-                withContext(workDispatcher) {
-                    clearRecentSearches(session.serverId, session.userId)
+        val clear = clearRecentSearches.admit(recentSearchOwner) ?: return
+        viewModelScope
+            .launch {
+                val cleared =
+                    try {
+                        withContext(workDispatcher) { clearRecentSearches(clear) }
+                    } catch (exception: CancellationException) {
+                        throw exception
+                    } catch (exception: Throwable) {
+                        logRecentSearchFailure(DiagnosticOperation.ClearRecentSearches, exception)
+                        false
+                    }
+                if (cleared) {
+                    addRecentSearchAction?.publishIfCurrent(clear.revision) {
+                        reduce(FindChange.RecentSearchesCleared)
+                    }
                 }
-                reduce(FindChange.RecentSearchesCleared)
-            } catch (exception: CancellationException) {
-                throw exception
-            } catch (_: Throwable) {
-                // Keep the visible history when persistence could not be cleared.
-            }
-        }
+            }.invokeOnCompletion { clear.settle() }
     }
 
     private fun retry() {
@@ -165,11 +180,7 @@ class FindViewModel(
 
     private fun commitRecentSearch() {
         val recentLabel = state.value.recentLabel() ?: return
-        recentSearchesGeneration += 1
-        viewModelScope.launch {
-            val persistedRecentSearches = persistedRecentSearchesAfter(recentLabel)
-            reduce(FindChange.RecentSearchCommitted(recentLabel, persistedRecentSearches))
-        }
+        enqueueRecentSearch(recentLabel, captureHistory())
     }
 
     // Tab re-entry refreshes ancillary search data only. It never cancels or
@@ -207,6 +218,7 @@ class FindViewModel(
             return requestToken
         }
         val query = queryState.toFindQuery()
+        val history = addRecent?.let { captureHistory() }
 
         searchJob?.cancel()
         reduce(FindChange.SearchStarted(requestToken))
@@ -224,11 +236,11 @@ class FindViewModel(
                 val mappedSuggestions = withContext(workDispatcher) { suggestions.map { person -> person.toUi() } }
                 searchResult.fold(
                     onSuccess = { results ->
-                        val persistedRecentSearches = persistedRecentSearchesAfter(addRecent)
                         val mappedResults = withContext(workDispatcher) { results.toUi() }
-                        reduce(
-                            FindChange.SearchSucceeded(requestToken, mappedSuggestions, mappedResults, persistedRecentSearches, addRecent),
-                        )
+                        if (state.value.activeRequestToken != requestToken) return@fold
+
+                        reduce(FindChange.SearchSucceeded(requestToken, mappedSuggestions, mappedResults))
+                        if (addRecent != null && history != null) enqueueRecentSearch(addRecent, history)
                     },
                     onFailure = {
                         reduce(FindChange.SearchFailed(requestToken, mappedSuggestions))
@@ -246,21 +258,19 @@ class FindViewModel(
     private fun loadRecentSearches(keepExistingOnFailure: Boolean = false) {
         val getRecentSearches = getRecentSearchesUseCase ?: return
         if (recentSearchesJob?.isActive == true) return
-        val generation = ++recentSearchesGeneration
+        val history = captureHistory()
         recentSearchesJob =
             viewModelScope.launch {
-                val searches =
-                    try {
-                        withContext(workDispatcher) {
-                            getRecentSearches(session.serverId, session.userId)
-                        }
-                    } catch (exception: CancellationException) {
-                        throw exception
-                    } catch (exception: Throwable) {
-                        null
+                if (addRecentSearchAction != null) {
+                    val revision = history.revision ?: return@launch
+                    if (!addRecentSearchAction.awaitClear(revision)) return@launch
+                }
+                val generation = ++recentSearchesGeneration
+                val searches = readRecentSearches(getRecentSearches)
+                if (searches != null || !keepExistingOnFailure) {
+                    publishHistory(history, generation) {
+                        reduce(FindChange.RecentSearchesLoaded(searches ?: emptyList()))
                     }
-                if (generation == recentSearchesGeneration && (searches != null || !keepExistingOnFailure)) {
-                    reduce(FindChange.RecentSearchesLoaded(searches ?: emptyList()))
                 }
             }
     }
@@ -283,21 +293,105 @@ class FindViewModel(
             }
     }
 
-    private suspend fun persistedRecentSearchesAfter(search: String?): List<String>? {
-        val label = search?.trim()?.takeIf { it.isNotBlank() } ?: return null
-        val addRecentSearch = addRecentSearchAction ?: return null
-        val getRecentSearches = getRecentSearchesUseCase ?: return null
-        return try {
-            withContext(workDispatcher) {
-                addRecentSearch(recentSearchOwner, label)
-                getRecentSearches(session.serverId, session.userId)
+    private data class HistorySnapshot(
+        val inMemoryClearGeneration: Int,
+        val revision: AddRecentSearchAction.HistoryRevision?,
+    )
+
+    private fun captureHistory(): HistorySnapshot =
+        HistorySnapshot(inMemoryClearGeneration, addRecentSearchAction?.revisionFor(recentSearchOwner))
+
+    private fun publishHistory(
+        history: HistorySnapshot,
+        generation: Long,
+        publish: () -> Unit,
+    ): Boolean {
+        if (history.inMemoryClearGeneration != inMemoryClearGeneration) return false
+        if (generation < publishedRecentSearchesGeneration) return false
+        val publishCurrent = {
+            publishedRecentSearchesGeneration = generation
+            publish()
+        }
+        val addRecentSearch = addRecentSearchAction
+        if (addRecentSearch == null) {
+            publishCurrent()
+            return true
+        }
+        val revision = history.revision ?: return false
+        return addRecentSearch.publishIfCurrent(revision, publishCurrent)
+    }
+
+    private data class RecentSearchPublication(
+        val generation: Long,
+        val change: FindChange.RecentSearchCommitted,
+    )
+
+    private fun enqueueRecentSearch(
+        search: String,
+        history: HistorySnapshot,
+    ) {
+        viewModelScope.launch {
+            val recent = persistRecent(search, history) ?: return@launch
+            publishHistory(history, recent.generation) {
+                reduce(recent.change)
             }
+        }
+    }
+
+    private fun publishRecentLabel(
+        history: HistorySnapshot,
+        change: FindChange.RecentSearchCommitted,
+    ): Long? {
+        val generation = recentSearchesGeneration + 1
+        val published =
+            publishHistory(history, generation) {
+                recentSearchesGeneration = generation
+                reduce(change)
+            }
+        return generation.takeIf { published }
+    }
+
+    private suspend fun persistRecent(
+        search: String,
+        history: HistorySnapshot,
+    ): RecentSearchPublication? {
+        val label = search.trim().takeIf { it.isNotBlank() } ?: return null
+        val fallback = FindChange.RecentSearchCommitted(label, persisted = null)
+        val addRecentSearch = addRecentSearchAction
+        val getRecentSearches = getRecentSearchesUseCase
+        if (addRecentSearch == null || getRecentSearches == null) {
+            return RecentSearchPublication(++recentSearchesGeneration, fallback)
+        }
+        val revision = history.revision ?: return null
+        // Keep each write and its label publication ordered across the return to Main.
+        val generation =
+            recentSearchWriteMutex.withLock {
+                try {
+                    if (!withContext(workDispatcher) { addRecentSearch(revision, label) }) return null
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (exception: Throwable) {
+                    logRecentSearchFailure(DiagnosticOperation.AddRecentSearch, exception)
+                    publishRecentLabel(history, fallback)
+                    return null
+                }
+                publishRecentLabel(history, fallback) ?: return null
+            }
+
+        // A slow reread must let later writes proceed. Its generation still guards replacement.
+        val searches = readRecentSearches(getRecentSearches) ?: return null
+        return RecentSearchPublication(generation, fallback.copy(persisted = searches))
+    }
+
+    private suspend fun readRecentSearches(getRecentSearches: GetRecentSearchesUseCase): List<String>? =
+        try {
+            withContext(workDispatcher) { getRecentSearches(session.serverId, session.userId) }
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Throwable) {
+            logRecentSearchFailure(DiagnosticOperation.GetRecentSearches, exception)
             null
         }
-    }
 
     private fun FindUiState.hasActiveFindQuery(): Boolean =
         queryText.isNotBlank() ||
@@ -345,3 +439,19 @@ class FindViewModel(
 }
 
 private const val SEARCH_DEBOUNCE_MILLIS = 400L
+
+private val findHistoryLogger = diagnosticLogger(DiagnosticTag.MediaRepository)
+
+private fun logRecentSearchFailure(
+    operation: DiagnosticOperation,
+    exception: Throwable,
+) {
+    findHistoryLogger.w {
+        formatSafeFailureDiagnostic(
+            stage = "find-recent-searches",
+            event = "failed",
+            operation = operation,
+            throwable = exception,
+        )
+    }
+}

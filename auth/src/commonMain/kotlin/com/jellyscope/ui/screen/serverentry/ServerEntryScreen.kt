@@ -191,6 +191,7 @@ private fun CompactServerEntryContent(
                     DiscoveredServers(
                         servers = state.discoveredServers,
                         isScanning = state.isScanning,
+                        enabled = !state.isValidating,
                         onServerClick = onDiscoveredServerClick,
                     )
                 }
@@ -266,6 +267,7 @@ private fun ExpandedServerEntryContent(
                 DiscoveredServers(
                     servers = state.discoveredServers,
                     isScanning = state.isScanning,
+                    enabled = !state.isValidating,
                     onServerClick = onDiscoveredServerClick,
                 )
             }
@@ -378,6 +380,7 @@ private fun ValidateServerButton(
 private fun DiscoveredServers(
     servers: List<DiscoveredServerUi>,
     isScanning: Boolean,
+    enabled: Boolean,
     onServerClick: (DiscoveredServerUi) -> Unit,
 ) {
     // The region is always present (fixed-height box below) so re-scanning never
@@ -430,6 +433,7 @@ private fun DiscoveredServers(
                             name = server.name,
                             address = server.address,
                             onClick = { onServerClick(server) },
+                            enabled = enabled,
                             contentDescription =
                                 stringResource(
                                     Res.string.server_entry_discovered_connect_cd,
