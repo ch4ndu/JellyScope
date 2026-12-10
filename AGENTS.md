@@ -26,21 +26,15 @@ Read the current implementation and only the guides relevant to the task.
 
 ## Required Gates
 
-TRIP planning and implementation use the installed
-[`trip-explorer-workflow`](.agents/skills/trip-explorer-workflow/SKILL.md),
-maintained from the upstream `trip-explorer-workflow` package. The legacy
-`TRIP-*` suite and its `codex-*` helpers are retired. Release actions require
-explicit authorization and follow [`RELEASE.md`](docs/RELEASE.md).
+Use the installed upstream [TRIP Explorer Workflow](.agents/skills/trip-explorer-workflow/SKILL.md)
+for TRIP planning and implementation. The legacy `TRIP-*` suite and its
+`codex-*` helpers are retired. [Release actions](docs/RELEASE.md) require
+explicit authorization.
 
-All implementation follows the [development workflow](docs/engineering/workflow.md),
-including its scope-expansion and delegation approval rules, single integration
-responsibility, selective-test policy, and limits on Git/release authority.
-Keep changes proportional to the request; follow its evidence requirements for
-scope expansion and its stopping rule.
-Completion requires its [final candidate verification](docs/engineering/workflow.md#7-verify-the-final-candidate)
-and [documentation update rule](docs/engineering/workflow.md#8-maintain-documentation),
-including its [concise writing guidance](docs/engineering/workflow.md#concise-useful-documentation).
+Follow the [development workflow](docs/engineering/workflow.md) for scope-expansion
+evidence, delegation approval, integration ownership, selective tests, Git
+authority and when to stop.
 
-Documentation additions must justify a useful task, contract, rationale, external
-constraint or evidence boundary, update the existing owner, and avoid code-derived
-README narration. Follow the mandatory [documentation policy](docs/engineering/workflow.md#8-maintain-documentation).
+Before handoff, [verify the final candidate](docs/engineering/workflow.md#7-verify-the-final-candidate)
+and apply the [documentation policy](docs/engineering/workflow.md#8-maintain-documentation)
+and its [concise writing rules](docs/engineering/workflow.md#concise-useful-documentation).

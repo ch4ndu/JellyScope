@@ -16,6 +16,8 @@ the stored session for that account and preserves its downloads. Do not use
 refresh permission: those actions remove the affected downloaded media after
 confirmation.
 
+### Set the storage allocation
+
 Before the first download, set an allocation:
 
 1. Open **Downloads** and choose **Manage allocated size** on touch layouts or
@@ -25,6 +27,8 @@ Before the first download, set an allocation:
 3. On Android 13 or newer, JellyScope asks for notification permission when a
    download is confirmed while that permission is missing. Denying it hides
    download notifications; it does not cancel or prevent the download itself.
+
+### Download a movie or episode
 
 To download a movie or a specific episode:
 
@@ -41,6 +45,8 @@ To download a movie or a specific episode:
    failed item offers **Retry**. The bulk **Resume** action resumes paused
    items; it does not silently retry failures.
 
+## Play a saved copy
+
 A completed item offers **Play offline**, or **Resume** after local progress, in
 the touch Downloads screen; Android TV labels the action **Play**.
 Its detail page offers **Play offline**. These actions use the saved copy. The
@@ -55,6 +61,8 @@ On iPhone, iPad, and Apple TV, offline playback requires VLCKit for that session
 This does not change any saved online player preference.
 If VLCKit is unavailable, the offline session reports an error instead of
 silently switching to AVPlayer.
+
+## Resume a transfer
 
 If allocation is full, increase it or delete completed downloads, then resume
 the paused item. Opening **Downloads** wakes eligible queued work on Android,
@@ -74,6 +82,8 @@ state, and opening **Downloads** wakes eligible queued work; an explicit pause
 still requires **Resume**. On Apple TV, choose **Resume Queued Downloads**;
 opening or refreshing the screen is passive, transfers run only while the app
 is active, and tvOS may reclaim saved copies.
+
+## Switch or remove an account
 
 Switching accounts preserves downloads. On phone, tablet and desktop layouts,
 **Remove account** and the global **Sign out** flow show the affected download

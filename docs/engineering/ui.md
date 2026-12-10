@@ -1,479 +1,446 @@
 # UI And Compose Rules
 
+Use this guide for Compose layout, shared screens, and player rendering.
+
 ## Edge Insets: contentPadding, Not Margins
 
-Apply screen-edge insets as `contentPadding` on `LazyColumn`, `LazyRow`, and
-`LazyVerticalGrid`, including any reserve for focused-item scaling. The
-scrollable must fill the physical edge so content can scroll beneath the inset
-and rest inside it. An outer `Modifier.padding()` clips the scrolling viewport
-and is prohibited for this purpose. Non-scrolling content may use matching
-padding.
+Give `LazyColumn`, `LazyRow`, and `LazyVerticalGrid` edge `contentPadding`,
+including focus-scale reserve, so content fills and scrolls under the inset
+without clipping the viewport with outer `Modifier.padding()`. Static content
+may use matching padding.
+
+<a id="why"></a>
 
 ## Focus Geometry
 
-In D-pad `FocusableBox`, interaction, focus and semantics precede the animated
-visual layer. Relocation uses stable unscaled bounds while artwork, border and
-glow zoom together. Accessibility highlights and pointer hit regions on D-pad
-surfaces follow the logical control bounds, which can be smaller than the zoomed
-visual. Moving relocation bounds during zoom can retarget scrolling mid-animation.
-Touch/desktop keep their indication inside the shape clip.
+Put interaction, focus, and semantics before the animated layer in D-pad
+`FocusableBox`. Use stable unscaled bounds for relocation, accessibility, and
+pointer hits so zoom cannot retarget scrolling. Scale art, border, and glow
+together. Clip touch and desktop indication to the control shape.
 
 ## Theme And Resources
 
-- The app is dark-only with Ocean, Midnight, and Ember palettes. Full-screen
-  roots use `LocalAppBackgroundBrush`; shared UI reads
-  `MaterialTheme.colorScheme`, and TV chrome reads `LocalJellyfinPalette` from
-  `JellyScopeTheme`. `SafeAreaContent` paints the brush behind system bars.
-  Theme pickers use `themeSwatchColors`: Compact shared Settings uses a modal
-  bottom sheet, wider shared Settings uses a dialog, and Android TV uses a
-  D-pad-focusable list.
-- Ocean uses the navy `JellyfinBackgroundBrush` (`#12293D` to `#081420`), cyan
-  accent (`#22B8D4`), navy surfaces, white primary text, and blue-gray secondary
-  text. Midnight is charcoal/violet; Ember is black/white/orange. Do not add
-  screen-local colors.
-- Seerr availability symbols use shared semantic colors across all themes: solid
-  green for available, half orange for partial, white outline for absent and a
-  question mark for unknown. Pair symbols with accessible labels; detail views
-  also explain them in text. Focus and selection remain separate indicators.
-- Android TV Material components opt into the TV-module adapter only around
-  migrated components. It maps `LocalJellyfinPalette` to TV Material roles; do
-  not wrap the whole TV app in another Material theme or accept stock TV colors.
-- Supported TV browse heroes and detail/series/season surfaces may use an
-  artwork-derived ambient gradient. Shared touch/pointer Home keeps the selected
-  theme background and makes no separate ambient-artwork request. Shared detail
-  extraction runs off Main and caches colors by account, item, and selected
-  artwork URL, including poster fallback. Android reuses the successful display
-  request and its exact loader for a separate software decode capped at 96 pixels
-  per dimension with `Scale.FIT`; it preserves authentication and encoded-source
-  cache identity without copying the displayed bitmap. Non-Android extraction
-  keeps its decoded Skia sampling. Owner/source replacement cancels extraction,
-  rejects stale callbacks, and uses the selected theme brush until a current
-  color is available; extraction failure also falls back to that brush.
-- A screen does not replace the app's full-bleed background. The player may use
-  black, and logged-in Settings may layer `SettingsBackdrop` over the theme
-  brush with the active palette and shared launch artwork.
-- Keep colors, typography, shapes, and reusable dimensions in theme files. Use
-  `TvDimens` or shared dimensions for reused or tunable geometry, including
-  screen padding, cards, heroes, rails, widths, and heights. Inline `dp` is for
-  genuine one-off hairlines, preview containers, or local breathing room.
-- Android TV geometry targets 1080p at 320 dpi: about 16 dp screen margins, a
-  narrow app-owned drawer, about 116 dp poster cards, 26-28 sp headlines, and
-  14 sp body text. Retune `TvDimens`, except for dimensions owned by TV Material.
-- Consume media-tile sizes through `tileScaled()` and `LocalTileScale`, never
-  raw card constants. Shared surfaces resolve scale from `WindowWidthTier` and
-  `TileSizeId`; TV uses `tvTileScaleFor`. Overscan, focus chrome, spacing, and
-  other non-tile geometry remain unscaled.
-- Localize all visible text through shared multiplatform resources or owning
-  platform resources. Settings glyphs use the shared lazy code-native vector set
-  derived from canonical SVGs; do not add runtime parsing, bitmap copies, Material
-  substitutes or another TV mapping.
-- Ported vectors under `ui-foundation/src/commonMain/composeResources/` must replace
-  `@android:` values with literals, such as `#00000000`; the multiplatform
-  parser may otherwise degrade at runtime without a build failure.
+- Use the dark Ocean, Midnight, and Ember palettes from `JellyScopeTheme`.
+  Shared UI reads `MaterialTheme.colorScheme`; TV chrome reads
+  `LocalJellyfinPalette`. Full-screen roots and `SafeAreaContent` paint
+  `LocalAppBackgroundBrush` through the system bars.
+- Ocean uses `JellyfinBackgroundBrush` (`#12293D` to `#081420`), cyan
+  `#22B8D4`, navy surfaces, white primary text, and blue-gray secondary text.
+  Midnight uses charcoal/violet, Ember black/white/orange. Keep colors,
+  typography, shapes, and reusable dimensions in the theme.
+- Wrap only migrated components in the TV Material adapter. Their TV Material
+  colors come from `LocalJellyfinPalette`.
+- Keep the app background full-bleed. The player may use black. Logged-in
+  Settings may layer `SettingsBackdrop` with the active palette and launch art.
+- Put shared and TV geometry in their dimension tokens. Reserve inline `dp`
+  for local spacing, one-off hairlines, and preview containers. Tune app-owned
+  `TvDimens` for 1080p at 320 dpi, with about 16 dp margins, a narrow drawer,
+  about 116 dp posters, 26–28 sp headlines, and 14 sp body.
+- Size media tiles with `tileScaled()` and `LocalTileScale`. Shared uses
+  `WindowWidthTier` and `TileSizeId`; TV uses `tvTileScaleFor`. Keep overscan,
+  focus chrome, spacing, and other non-tile geometry unscaled.
+- Localize visible text in shared or owning platform resources. Reuse the
+  shared lazy code-native Settings vectors from canonical SVGs. Avoid runtime
+  parsing, bitmap copies, Material substitutes, and parallel TV mappings.
+- Replace `@android:` values in ported vectors under
+  `ui-foundation/src/commonMain/composeResources/` with literals such as
+  `#00000000`. A successful build can miss runtime parser degradation.
+
+### Ambient artwork
+
+- Use ambient gradients on supported TV browse heroes and Detail, Series, or
+  Season. Shared touch/pointer Home uses the theme without an artwork request
+  for ambient color.
+- Extract Shared Detail color off Main. Cache by account, item, and selected
+  artwork URL, including poster fallback. On owner or source change, cancel
+  extraction and reject stale callbacks. Use the theme brush while waiting or
+  after failure.
+- Android reuses the successful display request and exact loader for a separate
+  software decode at `Scale.FIT`, capped at 96 pixels per dimension. Keep
+  authentication and encoded-cache identity without copying the display bitmap.
+  Other platforms sample decoded Skia images.
 
 ### Logged-out Ambient launch exception
 
-Unauthenticated server entry and login use `AmbientLaunchTokens` and bundled
-launch artwork, independent of `LocalJellyfinPalette` and
-`LocalAppBackgroundBrush`. `AmbientLaunchScaffold` paints the full-bleed area;
-only interactive content receives safe-area or overscan padding. Shared and TV
-logged-out roots install this scaffold. This exception does not extend to
-logged-in screens.
-
-When discovery is unavailable, both logged-out layouts omit discovery and Scan
-again. Expanded layout shows the manual-entry heading; Compact shows no heading.
+Use bundled art and `AmbientLaunchTokens` for shared and TV server entry and
+login, independent of the logged-in palette and brush. Paint full-bleed with
+`AmbientLaunchScaffold` and inset only interactive content. When discovery is
+unavailable, hide it and Scan again. Show the manual-entry heading only on Expanded.
 
 ### Logged-in Android TV Settings backdrop exception
 
-The TV shell's drawer underlay paints one static `launch_backdrop_landscape`
-layer across the physical bounds. `LocalAppBackgroundBrush` is the fallback,
-followed by the image, a uniform dim, and palette-derived readability scrims.
-`TvSettingsScreen` stays transparent; the collapsed rail exposes the backdrop,
-while the expanded drawer remains opaque.
-
-`rememberSettingsBackdropImage` decodes once per process off Main. Re-entry
-reuses the bitmap, and the brush remains visible until decode completes. The
-backdrop never uses `AmbientLaunchTokens`, server artwork,
-`AmbientColorExtractor`, or focused-setting state. Theme changes update its
-brush and scrims without resetting Settings scroll or focus.
+In the full-screen drawer underlay, layer the theme brush, one static
+`launch_backdrop_landscape`, uniform dim, and palette scrims. Settings and
+the collapsed rail expose the same backdrop. The expanded drawer is opaque.
+Decode with `rememberSettingsBackdropImage` once per process off Main, using the brush
+until ready. Reuse the bitmap on re-entry. Keep launch tokens, server artwork,
+ambient extraction, and focused-setting state out of the backdrop. Update the
+brush and scrims on theme changes without resetting scroll or focus.
 
 ## Product Layout
 
-- Favor useful media browsing. Artwork, progress, watched state, availability,
-  and selected-item metadata should be visible before opening Detail when data
-  exists. Avoid nested cards, unrelated decoration, and hidden core media state.
-- Shared shells enable edge-to-edge. Shared `SafeAreaContent` consumes safe
-  drawing insets; Android TV uses `TvSafeAreaContent` for fixed overscan.
-  Full-bleed hero and player content applies safe drawing to interactive
-  elements. Native tvOS owns SwiftUI/AVKit layout; see
-  [Platform Strategy](architecture.md#platform-strategy). Every platform keeps
-  controls clear of system bars, cutouts, and home indicators.
-- Normal Android mobile playback hides system bars for the whole player route,
-  including loading and errors. Kids playback uses its actual fullscreen flag;
-  toggles, resume, and PiP exit apply that current flag, and disposal restores
-  captured window state. iOS sends the same actual flag through its per-window
-  SwiftUI status-bar/home-indicator bridge and clears it on disposal. Loading,
-  errors, and visible controls never decide fullscreen; system gestures retain
-  native behavior.
-- Soft-keyboard platforms (`softKeyboardDismissal`: Android mobile, iOS) must
-  offer keyboard dismissal; iPhone keyboards have no hide key. In Find, the
-  logged-out forms and Add account, earlier fields use IME Next and the last
-  field's Go/Search submits after `rememberSoftKeyboardDismissal()`. Add account
-  Go does nothing until every field is filled, and its server URL prefills from
-  the first account (else the current server).
-- The logged-in shell, the logged-out scaffold and the Add account dialog apply
-  `dismissKeyboardOnTap()`. While a `keepKeyboardOnTap()` field is focused, any
-  tap outside it clears focus, including buttons and the navigation rail, but
-  drags and cancelled touches do not. Unmarked fields opt out and keep focus.
-- Desktop keeps click focus unchanged, and Enter runs the IME action. Find and
-  logged-out fields apply `clearFocusOnEscape()`; on desktop the first Escape
-  leaves the field and only the next one navigates back.
-- Text must fit across phone, TV, and desktop. Mobile controls require content
-  descriptions, screen-reader labels, scalable text, contrast, and suitable
-  touch targets. Avoid tiny and hover-only controls.
-- Diagnostic save/upload consent text must render in full at larger font scales and
-  in longer translations. Shared Settings places supporting copy in its owning
-  row and merged spoken label; TV places it below the dialog title. Buffer size,
-  preference errors, and save/upload results remain status. Never expose a stored
-  secret as a row value or accessibility label; show only whether it is stored,
-  and keep editing masked.
-- Series hides static Audio text beneath Start Now but retains the picker.
-  Season changes reload only episodes, preserving the header, overview, scroll
-  and tab focus; they do not repeat initial focus setup.
-- Movie, concrete-episode, series, and season Detail show Version only for at
-  least two valid, distinct sources. Use the nonblank server name or localized
-  `Version N` in stable server order. Shared touch uses `TouchTrackDropdown`;
-  TV follows the [D-pad contract](tv-ux-behaviors.md). Selection updates the
-  marker and every visible source-owned field together. Zero or one source adds
-  no disabled control.
-- Movie and concrete-episode subtitle pickers include OpenSubtitles search after
-  Off, Jellyfin tracks, and installed assets. Results expose release name,
-  language, format, hearing-impaired/forced flags, trusted status, rating,
-  downloads, availability, progress, errors, and quota/reset data so visible
-  facts match ranking. Installation selects the durable local asset for Play.
-  Its acknowledgement applies only while owner, account, item, source, and
-  explicit selection revision still match, even after dismissal and reopen.
-  Dismissal remains available during installation. Detail supports switching,
-  replacement, deletion, and sync retry; the player lists installed assets but
-  never starts search.
-- <a name="related-shelves"></a>Related Detail content renders at most four
-  repository-projected groups (`RELATED_GROUP_DISPLAY_LIMIT`) in Cast-first,
-  priority-gated order and hides empty groups. Focus and scroll follow rendered
-  order. Episode keeps Next Up then Similar; Series keeps its flattened Related
-  shelf. [API and caching](api-and-caching.md#related-shelves) owns source order;
-  [TV UX](tv-screen-behavior.md#related-shelf-focus) owns D-pad behavior.
-- UI adapts its structure instead of stretching the phone layout. Shared shells
-  resolve `WindowWidthTier` once from actual width: Compact below 600 dp,
-  Medium 600-839, Expanded 840-1239, and XLarge 1240+. Compact uses bottom
-  navigation. Medium and Expanded use the shared screens, persistent rail,
-  capped content width, adaptive padding, and wider heroes. XLarge uses the full
-  remaining width and shared TV-style composition without D-pad behavior; Home
-  starts with shelves and omits the touch featured carousel.
-- Shared Settings uses one to four equal staggered columns after subtracting
-  horizontal padding, with a 320 dp minimum and the shared gap. It fills the
-  available pane. Detail, Series, and Season use shared adaptive TV-style bodies.
-  Person stays stacked on Compact and uses a portrait-or-initial beside bounded
-  name/overview from Medium upward, aligned to adaptive horizontal padding.
-- Shared UI reads explicit platform capability locals for input, fullscreen,
-  resize, and transport behavior; common composables do not infer the platform
-  through OS checks. Normal Android mobile playback sizes the native video
-  viewport directly from current bounds, without an app-added resize animation.
-  iOS keeps its centered 500 ms viewport animation while controls adopt the new
-  safe layout. PiP and TV/desktop geometry remain direct, and the selected resize
-  mode is preserved.
-  Kids playback is explicitly enabled on Android mobile and
-  iOS, with a watch-page-only fullscreen control. Other iOS defaults and normal
-  mobile/desktop controls retain their existing policy.
-- Desktop popups, menus, and dialogs use the merged Compose canvas. Do not
-  restore platform-window layers or per-surface window workarounds. Explicit
-  document export uses the native OS save picker; it is not a Compose overlay.
-- Shared Settings switch rows omit redundant visible On/Off supporting values,
-  retaining explanatory descriptions, the spoken value, and one toggle target.
-  Non-switch rows retain their selected/effective values.
-- External-link chips make the browser handoff visible with a decorative icon
-  inside the centered label/touch target; wider touch layouts center the group.
-  Preserve Compact placement and D-pad exclusion. Shared Settings retains Back
-  and title without a self-navigation shortcut; other screens retain Settings.
-- The adaptive rail reuses the bottom-bar destination model. On Medium+ it is
-  persistent, toggles between icons-only and icons-with-titles, consumes real
-  layout width, and does not auto-collapse on navigation, scrim tap, pointer
-  exit, or Back. Rail width consumes start-side safe drawing before content
-  padding is calculated, preventing duplicate landscape-cutout insets.
+- Show available artwork, progress, watched state, availability, and selection
+  metadata before Detail. Avoid nested cards and unrelated decoration.
+- Fit text on phone, TV, and desktop. Support mobile labels and descriptions,
+  scalable text, contrast, and usable touch targets. Keep actions available
+  without hover.
 
-### Kids watch page
+## Adaptive layout and navigation
+
+- Shared shells use edge-to-edge with `SafeAreaContent`. Android TV uses
+  `TvSafeAreaContent` for fixed overscan. Keep full-bleed hero and player
+  controls clear of system bars, cutouts, and home indicators. See
+  [native tvOS layout](tvos-ui.md#native-tvos-screens) and
+  [platform strategy](architecture.md#platform-strategy).
+- Resolve `WindowWidthTier` once from actual width.
+
+  | Tier | Shared layout |
+  | --- | --- |
+  | Compact, below 600 dp | Bottom bar |
+  | Medium, 600–839 dp and Expanded, 840–1239 dp | Persistent rail, capped content, adaptive padding, wider heroes |
+  | XLarge, 1240 dp and above | Persistent rail, full remaining width, and TV-style composition without D-pad behavior. Home starts with shelves and skips the touch featured carousel. |
+
+- Reuse bottom-bar destinations on the rail. Toggle icons-only and
+  icons-with-titles. Reserve the rail width and consume the start safe inset
+  once so content padding cannot double the landscape cutout. Keep its state
+  on navigation, scrim tap, pointer exit, and Back.
+- Use adaptive TV-style bodies for Detail, Series, and Season where specified in
+  [TV Layout](#tv-layout). Stack Person on Compact. From Medium, put the portrait
+  or initial beside bounded name and overview at the adaptive inset.
+
+## Keyboard and pointer input
+
+- Use capability locals for input, fullscreen, resize, and transport. Keep OS
+  checks out of common composables.
+- Offer `softKeyboardDismissal` on Android mobile and iOS. The iPhone keyboard
+  has no dedicated hide key. In Find, logged-out forms, and Add account, use
+  IME Next before the last field. Go/Search submits
+  after `rememberSoftKeyboardDismissal()`. Add account requires every field
+  and prefills the first account's server URL, falling back to the current server.
+- Apply `dismissKeyboardOnTap()` in the logged-in shell, logged-out scaffold,
+  and Add account. An outside tap clears a focused `keepKeyboardOnTap()` field,
+  including taps on buttons and the rail. Drags, cancelled touches, and
+  unmarked fields keep focus.
+- Desktop preserves click focus and uses Enter for the IME action. In Find and
+  logged-out fields, `clearFocusOnEscape()` clears focus on the first Escape,
+  leaving Back for the next Escape.
+- Keep desktop popups, menus, and dialogs in the merged Compose canvas. Use
+  the native OS save picker for document export.
+
+## Settings layout and accessibility
+
+- Fill shared Settings with one to four equal staggered columns after
+  horizontal padding, using a 320 dp minimum and the shared gap.
+- Use `themeSwatchColors` in the Compact modal sheet, wider dialog, and
+  D-pad-focusable TV list.
+- Show switch descriptions and spoken state with one toggle target. Omit
+  visible On/Off values on switches and retain values on other rows.
+- Fit consent text at larger font scales and in longer translations.
+  Include it in the shared row and merged spoken label, or below the TV dialog
+  title. Keep buffer size, preference errors, and save/upload results as status.
+- Show only whether a secret is stored in row text and speech. Mask edits.
+- Classify rows with a pure exhaustive `when` and give click semantics to
+  actionable rows only. Settings has Back and title. Other screens keep the
+  Settings shortcut.
+
+## Detail actions and related shelves
+
+- Keep the Series Audio picker and omit static Audio text beneath Start Now.
+  Reload episodes alone when changing season. Preserve header, overview, scroll,
+  and tab focus without repeating initial focus setup.
+- Show Version on movie, concrete-episode, series, and season Detail only with
+  at least two distinct valid sources. Use nonblank server names or localized
+  `Version N` in stable server order. Use `TouchTrackDropdown` on touch and
+  [TV focus behavior](tv-screen-behavior.md#detail--series-screens) on D-pad.
+  Update the marker and source-owned fields together.
+- Give external-link chips a decorative browser-handoff icon inside the centered
+  label and touch target. Center the group on wider touch layouts, preserve
+  Compact placement, and omit it on D-pad.
+- Silent refresh retains overlapping Favorite/Watched changes, including
+  completed writes, while updating unrelated metadata.
+
+### Detail subtitle picker
+
+See [picker rows and actions](player-interactions.md#choose-a-backend-or-track)
+and [dismissal and late selection after install](subtitles.md#install-and-apply-a-local-asset).
+
+### Related shelves
+
+Render up to four projected non-empty groups (`RELATED_GROUP_DISPLAY_LIMIT`).
+Follow [Cast-first data order and priorities](api-and-caching.md#related-shelves)
+for rendering, focus, and scroll. Keep Episode's Next Up then Similar and
+Series' flattened Related shelf. Follow [TV shelf focus](tv-screen-behavior.md#related-shelf-focus).
+
+## Library views and actions
+
+- Persist the content-sized library dropdown per server/user. If the saved
+  library is unavailable, select and persist the first available one.
+- Movies and shows default to Recommended and offer Library. Other types
+  offer Library alone. Discover owns Genres/Collections. Create and load each
+  inner owner on selection, retain scroll, and leave 16 dp below the Detail-style pills.
+- Movies offer Shuffle All and Bitrate, shows Last Episode Added. Shuffle
+  respects filters, reports empty/failure in a passive snackbar, and retries
+  on another press. Jellyfin provides no timestamp for date-favorited sorting.
+- Shared Library omits the TV grid hero. `Remember last library view` defaults
+  on and restores per server/user/library on next entry.
+- Overlay the shared grid/list end-edge scrollbar with a 48 dp interaction
+  lane, 96 by 8 dp thumb, hidden track, proportional item/row progress, drag,
+  jump, and accessibility actions. Keep it positional and omit it on TV.
+
+## Browse refresh and pagination
+
+- Silently refresh server-backed roots on re-entry. Retain content and
+  deduplicate work. `OnResumeEffect` follows the current lifecycle owner,
+  invokes the latest callback on `ON_RESUME`, and removes its observer.
+  New loads or filters invalidate older refreshes.
+- On later page errors, Library, Collection, and Person keep cards and offset.
+  Stop automatic paging from viewport, focus, and restore until Retry, which
+  reuses the failed offset. Keep first-page error behavior.
+- Count consumed Library rows separately from unique cards, including
+  discarded rows. Advance through at most three consecutive full pages
+  without new cards, then offer Retry at the next offset. Keep failure on re-entry.
+
+## Seerr Requests
+
+- Follow Library header, inner navigation, and card geometry. Hide Requests'
+  top-level chrome in detail. Use an adaptive artwork-led detail and explicit
+  multi-season selection, with standard Cast and Similar ribbons.
+- Use shared semantic symbols in every theme. Solid green means available,
+  half orange partial, white outline absent, and question mark unknown.
+  Label symbols for accessibility and explain them in detail text. Keep focus
+  and selection distinct, including season checkmarks.
+- On TV, use Jellyfin's expanded backdrop and left fade at every width. Keep
+  availability explanations white. Left on the first season retains focus.
+  See the [Seerr user guide](../user/seerr.md).
+
+## Image sizing and quality
+
+- Decode cards near draw size with scaled tokens, density, shared buckets, and
+  the canonical cap. Match request and decode geometry.
+- Default to High on all platforms. Bound small Compose cards and avatars by
+  tokens and Detail hero logos by layout. Keep explicit poster/wide targets
+  and canonical 1280×720 hero art.
+- Medium uses 75% of measured bounds per dimension and Low uses 60% (20% below
+  Medium), capped at High. Apply reduced targets to downloaded art too. Use one
+  `MeasuredAsyncImage` request with a layout-aware resolver in Compose and
+  measured pixel ImageIO downsampling on native tvOS.
+- Lower existing Jellyfin `maxWidth` to the reduced decode width when smaller.
+  Follow the [size-qualified memory and encoded disk cache rules](api-and-caching.md#cache).
+  Match TV Home prefetch to quality and measured hero bounds. Preserve trickplay
+  sprites. Verify visual and performance acceptance on a physical device.
+
+## Kids watch page
 
 See [Kids viewing](kids-viewing.md#kids-watch-page).
 
-### Downloads navigation and presentation
+## Downloads navigation and presentation
 
-- Downloads is the fifth shared destination after Home, Library, Discover, and
-  Find when the effective session permission allows downloads. Compact Android
-  and iOS use the bottom bar; Medium+ shared layouts use the rail. TV behavior
-  is defined in [TV Downloads](tv-screen-behavior.md#downloads).
-- Movie and concrete-episode Detail show Download only with permission. The
-  dialog starts at Original and lists only valid Fixed choices and track
-  confirmations from the [download contract](downloads.md#downloads-and-offline).
-  Review validates the selection and shows the server estimate; Start queues it.
-  Preview/enqueue errors replace the dialog content with a reason-specific
-  failure. Allocation stays in Settings and Downloads. Normal Play remains
-  remote; completed Detail Download, Play in offline details, and artifact-qualified
-  Kids download cards are explicit entrances to offline playback.
-- The account-scoped library-style grid keys cards/actions by `DownloadId`.
-  Selecting a card opens offline details with saved metadata, artwork, local
-  resume progress and valid actions. Back restores the grid item and scroll;
-  deleted or inaccessible items exit safely. The grid preserves
-  Completed, Downloading/Finalizing, Queued, Paused/Blocked, and Failed states.
-  Queued rows offer Cancel and advance through one transfer slot; other states
-  expose only valid Play/Resume/Restart, Pause, Retry, Cancel, or Delete actions.
-  Delete requires confirmation and stays disabled while the artifact is leased;
-  stale requests return `ArtifactInUse`. Any paused row adds a Resume-all
-  interruption notice. Bottom content padding clears either system navigation
-  or the Compact bottom bar, and horizontal padding follows adaptive safe area.
-- Downloads reuse standard asset cards and each platform's normal detail layout.
-  Completed cards show playback progress. Actions wrap on narrow windows; missing
-  backdrops use saved primary artwork, and missing logos reserve no space.
-  Artwork fallbacks never contact the server.
-- Settings and Downloads expose device allocation, physical bytes, reservations,
-  safe remaining capacity, over-allocation, current-account bytes, and one
-  anonymous aggregate for other accounts. They never expose another account's
-  identity or titles, promise cleanup, or show raw byte/bit units. Allocation is
-  edited in whole GB. On TV, the custom action is labelled "Custom allocation…";
-  its input guidance explains the whole-number constraint. Manage opens
-  Downloads. The section is absent without permission.
-- Usage refreshes immediately and through one conflated worker that completes
-  each I/O call and permits a trailing request after 500 ms; continuous
-  checkpoints must not require quiet time. One sequential collector computes
-  sections on the injected work dispatcher and publishes records and sections
-  atomically without replacing command state.
+- With effective session permission, show Downloads after Find in the Compact
+  Android/iOS bottom bar or wider shared rail. Follow the [TV drawer rule](tv-screen-behavior.md#downloads) on TV.
+- Show Download on permitted movie and concrete-episode Detail. Start the dialog
+  at Original and show valid Fixed rungs and track confirmations under the
+  [download contract](downloads.md#admission-quality-and-artifacts). Review
+  validates and shows the server estimate. Start queues. Replace failed preview
+  or enqueue content with the specific reason.
+- Open offline playback from completed Detail Download, offline details Play,
+  or artifact-qualified Kids cards. Normal Play stays remote. See
+  [offline admission and removal](downloads.md#offline-playback-progress-and-removal).
+- Key account cards and actions by `DownloadId`. Use standard cards and normal
+  platform detail layouts with saved metadata/artwork, local progress, and
+  allowed actions. Show playback progress on completed cards. Restore card and
+  scroll on Back. Exit safely on deletion or lost access. Wrap narrow actions and
+  omit empty logo space. Use
+  [saved artwork fallbacks](downloads.md#saved-metadata-and-artwork).
+- Clear system navigation or the Compact bar with bottom content padding and
+  follow the adaptive horizontal safe area.
+- Distinguish Completed, Downloading/Finalizing, Queued, Paused/Blocked, and
+  Failed. A Queued row only offers Cancel and advances through one transfer slot.
+  Other rows expose valid Play/Resume/Restart, Pause, Retry, Cancel, or Delete.
+  Confirm Delete, disable it during a lease, and surface `ArtifactInUse` on stale
+  requests. Show a Resume-all interruption notice when any row is paused.
+- With permission, Settings and Downloads show allocation, physical and reserved
+  bytes, safe free capacity, over-allocation, current-account usage, and one
+  anonymous aggregate for other accounts. Hide their identities and titles,
+  avoid raw byte/bit units and cleanup promises. Edit allocation in
+  whole GB. Label TV's action “Custom allocation…” and explain whole numbers.
+  Manage opens Downloads.
+- Refresh usage immediately and through one conflated worker with a 500 ms
+  trailing request. Complete each I/O call without waiting for quiet. Compute
+  sections sequentially on the injected work dispatcher and publish records
+  and sections atomically while retaining command state.
+
+## Player layout and fullscreen
+
+- Android mobile hides bars for the entire normal player route, including
+  loading and errors. Kids uses its actual fullscreen flag on toggle, resume,
+  and PiP exit. Restore the captured window state on disposal.
+- On iOS, forward that flag through the per-window SwiftUI status-bar and
+  home-indicator bridge and clear it on disposal. Base fullscreen on the
+  actual state, independent of loading, errors, and controls. Keep native gestures.
+- Size normal Android video directly from its bounds. iOS centers its 500 ms
+  viewport animation and lays out controls at the new safe bounds. PiP, TV,
+  and desktop resize directly. Preserve the selected resize mode.
+- Expose Kids fullscreen control only on its Android mobile and iOS watch
+  page. Retain other iOS defaults and normal mobile/desktop control policy.
+
+## Mobile subtitle clearance
+
+- Normal Android mobile adds 160 dp (144 dp of controls plus a 16 dp gap)
+  and the safe bottom inset while controls or pickers need clearance.
+  Android TV uses its own geometry.
+- Kids measures the bottom overlay inside video bounds. Clamp to the surface
+  and count safe insets once. Both Android mobile paths add zero when hidden
+  or in PiP. iOS/JVM accept the input without changing native placement.
+- Apply user size to the renderer's local-text base.
+
+  | Renderer | Base |
+  | --- | --- |
+  | Mobile Media3 | 16 sp |
+  | Android TV Media3 | Existing fractional base |
+  | Android mpv | 41.25 native scaled pixels |
+  | Desktop mpv | 28.5 native scaled pixels |
+
+  See [subtitle styling](subtitles.md#quality-tracks-and-subtitles) for authored
+  ASS and Android TV appearance controls.
+
+## Desktop player controls
+
+- Use TV-style transport only at Expanded/XLarge with desktop capability.
+  Compact uses the shared horizontal strip.
+- Reserve measured group widths. Center Play/Pause while it fits, shift it
+  clear of the sides, and scroll overflow horizontally without overlap.
+- Keep separate resting/active seek and volume thumb sizes in `Dimensions`.
+
+<a id="player-overlay-layers"></a>
+
+## Player overlay rendering
+
+Shared Compose and TV use `PlayerOverlayLayer` from back to front.
+
+| Layer | Surfaces |
+| --- | --- |
+| Video | Native video |
+| Debug | Debug only |
+| Chrome | Controls, metadata, Skip, Up Next |
+| Popup | Passive banners, notices, status glyphs |
+| Modal | Pickers, menus, fatal errors, mandatory mpv recovery |
+
+- Shared PlayerScreen hosts [mandatory mpv recovery](playback-runtime.md#mandatory-mpv-recovery)
+  for normal and Kids playback. TV owns its
+  [D-pad modal](tv-screen-behavior.md#mandatory-mpv-playback-recovery).
+- Show title, year, and series/episode metadata in the top bar. Leave codec
+  and version to debug. With device-wide player clock on (default), end the
+  bar with `rememberPlayerClockText()` in platform short style at minute
+  boundaries. Desktop follows JVM locale, which may miss macOS's 24-hour
+  setting. Kids omits the clock.
+- Show Queue only with a playlist. Library Shuffle All's movie queue qualifies.
+  Show Quality only with rungs. Reserve disabled
+  styling for temporary unavailability. See [controls](player-interactions.md#controls-overlay)
+  and [backend and track pickers](player-interactions.md#choose-a-backend-or-track).
 
 ### Player playback notices
 
-- Playback warnings are beta, off by default, and were disabled for existing
-  installs by a data migration. Server-scoped `playbackWarningsEnabled`
-  suppresses advisory health and actionable recovery notices from the next
-  playback start. Automatic bounded recovery still runs, and fatal unplayable
-  errors remain visible.
-- Notices use translucent black/white debug-overlay chrome. Existing
-  audio/subtitle/fallback and timed kept-playback banners keep their theme.
-  Failed target planning is distinct from successful construction fallback.
-- The shared Player backend picker appears for eligible remote content whenever
-  policy has a non-current concrete target, including an all-unavailable list.
-  It omits Auto, disables current/unavailable rows, is absent offline, and is
-  disabled while switching. Labels come from resources. The picker closes after
-  replacement or failure before teardown.
-- The Compact buffering spinner and stroke are twice the normal size through
-  player-specific tokens; shared non-player progress tokens do not change.
-- Health and recovery notices are durable player state. They persist until
-  dismissal, replacement, session/item end, or an explicit lifecycle rule.
-  Shared Compose anchors them at the bottom, using safe insets with hidden
-  controls and measured control reserve while visible. Width and wrapping stay
-  readable; Compact puts text and wrapping actions on separate rows.
-- `PlaybackActionNotice` defines allowed semantic actions. UI forwards them to
-  the ViewModel/presenter and never infers replans, mutates policy, or persists
-  settings. The closed set is Auto, Keep current quality, Try higher, Choose
-  lower quality, Try Original, retry, Settings, close, and dismiss. Successful
-  automatic quality recovery offers exactly Keep current quality, Try higher,
-  Choose lower quality, and Dismiss; Choose lower opens the active quality
-  picker. Settings appears only when explicitly allowed. PiP hides the
-  interactive surface and defers stream-changing actions. Dismiss remains
-  available wherever a notice is shown.
-- `LocalInputDiagnosticsSink` is an optional no-op-by-default platform seam. It
-  accepts closed enums and numeric coordinates, never localized labels. Observe
-  `PressInteraction` through `InteractionSource`, outside the pointer chain.
-  Release/Cancel have no coordinate. Compare coordinates only after normalizing
-  both spaces to the same window origin and unit.
-- Debug is independent of notices. `playerDebugSections` is the sole shared/TV
-  projection for row ordering, labels, emphasis and unavailable values. Show
-  playback/backend/method/server reasons, track/render facts, startup/rebuffer/audio
-  evidence, runtime decode/buffer/bandwidth and policy/cap origin. Without playback
-  info, show only Unavailable and live Status. Never expose credentials, URLs,
-  identities, paths or raw native errors. Richer modeled facts stay outside the panel.
-  mpv distinguishes codec description, observed engine path, unknown decoder
-  component and native decoded size; neither configured hardware preference nor
-  surface dimensions establish these facts. Renderer target reports HDR, SDR,
-  SDR with HDR input observed, or Unknown, without physical-display confirmation.
-  [Diagnostics](diagnostics.md#renderer-color-evidence) owns evidence limits.
-- Keep notice/action lists stable across playback and diagnostics ticks. Read
-  live values at leaves and drive placement from narrow stable projections.
+- Dispatch supplied `PlaybackActionNotice` events through the ViewModel or
+  presenter. Follow [runtime recovery admission](playback-runtime.md#error-and-audio-recovery)
+  and [action policy](playback-runtime.md#credit-a-recovery-and-offer-actions).
+  **Choose lower quality** opens the current player's quality picker. Show
+  Settings only when supplied and keep Dismiss available. Hide interactive
+  notices in PiP while runtime defers interactive recovery replans. Keep policy and
+  persistence out of rendering.
+- Beta playback warnings default off, including existing installs after
+  migration. Server-scoped `playbackWarningsEnabled` applies at next start
+  to advisory and actionable recovery notices. Bounded automatic recovery and
+  fatal errors remain active.
+- Use translucent black/white notice chrome. Keep existing audio, subtitle,
+  fallback, and timed kept-playback banner styling. Distinguish failed
+  planning from successful construction fallback.
+- Keep health and recovery notices until dismissal, replacement, item/session
+  end, or explicit lifecycle removal. Anchor them above safe insets when controls
+  are hidden and above measured controls when visible. Bound their width and
+  wrap actions. On Compact, give text and actions separate rows.
+  Keep lists and placement inputs stable across playback and diagnostic ticks.
+  Read live values at leaves.
+- Double the Compact buffering spinner and stroke with player-specific tokens.
+
+### Debug rows
+
+- Desktop card uses 60% width and 60% height. Compact removes the 320 dp cap
+  and fills player width. Wrap values without ellipsis and show bitrate in Mbps.
+- Keep debug independent of notices. Use `playerDebugSections` as the sole
+  shared/TV projection for ordering, labels, emphasis, and unavailable values.
+  Render playback method/backend and server reasons, tracks/rendering,
+  startup/rebuffer/audio, decode/buffer/bandwidth, and policy/cap origin.
+  With no playback info, show only Unavailable and live Status. Keep richer
+  facts out of the panel and follow [debug privacy](diagnostics.md#debug-overlay).
+- Separate mpv codec description, observed engine path, unknown decoder
+  component, and native decoded size. Use observed facts instead of configured
+  hardware preference or surface dimensions. Label the target HDR, SDR,
+  SDR with HDR input observed, or Unknown. These labels describe the renderer,
+  while physical display remains unverified. Follow the
+  [renderer evidence limits](diagnostics.md#renderer-color-evidence).
+
+### Input diagnostics
+
+Use optional, no-op-by-default `LocalInputDiagnosticsSink` with closed enums and
+numeric coordinates. Observe `PressInteraction` through `InteractionSource`
+outside the pointer chain. Release/Cancel have no coordinate. Normalize both
+spaces to the same window origin and unit before comparing.
 
 ## TV Layout
 
-- Android TV geometry, focus, remote input, drawer behavior, and screen details
-  are owned by [TV UX](tv-ux-behaviors.md). TV surfaces support D-pad, Back,
-  Select, and Play/Pause with an unmistakable focus treatment.
-- Android TV and non-Compact shared Detail/Series/Season use one common adaptive
-  implementation selected by `LocalDetailInteractionMode`. `Dpad` owns focus
-  requesters/groups, no-auto-scroll outer sections, Mario shelves, and season
-  tab routing. `Touch` owns tap/click, desktop scroll input, a visible hero Back
-  button, and tap-to-select episode metadata. Compact Detail/Series keep phone
-  bodies with inline season chips and no Season route.
-- Desktop controls may use the TV-style transport arrangement only with the
-  desktop capability enabled at Expanded/XLarge. Compact uses the horizontal
-  shared strip.
-- Hide controls that cannot act: Queue without a playlist and Quality without
-  rungs. A Library Shuffle All movie queue is a playlist. Disabled styling is
-  reserved for a temporarily unavailable action.
-- Local-text subtitles use independent renderer bases, with the user size
-  preference applied separately: mobile Media3 uses 16 sp, Android mpv 41.25
-  native scaled pixels, and desktop mpv 28.5 native scaled pixels. Android TV
-  Media3 retains its fractional base. Mobile Android raises subtitles by 160 dp
-  plus the safe bottom inset while controls/pickers need clearance, returning
-  to zero extra inset when hidden or in PiP. The reserve includes a 16 dp gap
-  above the existing 144 dp controls estimate; TV retains its own geometry.
-  Kids instead supplies the measured bottom control overlay within its video
-  bounds, clamped to the surface without adding safe insets twice. Hidden
-  controls and PiP supply zero extra clearance. iOS/JVM accept this surface
-  input without changing their native subtitle placement. The
-  [subtitle styling contract](subtitles.md#quality-tracks-and-subtitles) owns
-  mpv's authored-ASS override tradeoff and Android TV appearance controls.
-- The player top bar shows title and year plus series/episode metadata; codec and
-  media-version facts stay in debug UI. When the device-wide player clock is on
-  (default), the bar ends with the wall-clock time from
-  `rememberPlayerClockText()`, a leaf that refreshes at minute boundaries in the
-  platform short time style. Desktop follows the JVM locale, so macOS's separate
-  24-hour toggle may not be reflected. Kids controls have no clock.
-- The debug card uses 60% by 60% on desktop. Compact removes the 320 dp cap and
-  fills player width. Values wrap without ellipsis; bitrate uses Mbps.
-- <a name="player-overlay-layers"></a>Shared Compose and TV players use
-  `PlayerOverlayLayer` in video -> debug -> chrome -> popup -> modal order.
-  Debug alone uses its layer; controls, metadata, Skip, and Up Next use chrome;
-  passive banners, notices, and status glyphs use popup; pickers, menus, and fatal
-  errors use modal.
-- The [mandatory mpv recovery](playback-runtime.md#mandatory-mpv-recovery)
-  uses the modal layer. Shared PlayerScreen hosts it for normal and Kids
-  playback; Android TV owns its D-pad dialog styling and
-  [focus/transport contract](tv-screen-behavior.md#mandatory-mpv-playback-recovery).
-- Seek and desktop volume sliders retain distinct thumb sizing; `Dimensions`
-  owns their rest/active geometry.
-- Desktop player controls reserve the measured width of each group. Play/Pause
-  stays centered where space permits and moves clear of either side when needed;
-  overflow scrolls horizontally without overlapping controls.
-- Shared Compose and TV Favorite/Watched actions share an outlined button with
-  coral active icon. Native tvOS owns SwiftUI buttons.
-- Key-input tests assert focus and do not substitute pointer clicks.
-- TV Settings layout, glyphs, theme and focus follow the
-  [Settings contract](tv-screen-behavior.md#settings-and-authentication).
+- Follow [TV UX](tv-ux-behaviors.md) for geometry, drawer, focus, and remote
+  behavior. Keep focus visible and support D-pad, Back, Select, and Play/Pause.
+  See [TV Settings](tv-screen-behavior.md#settings-and-authentication).
+- Android TV and non-Compact shared Detail, Series, and Season use
+  `LocalDetailInteractionMode`. `Dpad` owns focus requesters/groups, outer
+  sections without auto-scroll, Mario shelves, and season routing. `Touch`
+  owns tap/click, desktop scroll, visible hero Back, and tap-to-select episode
+  metadata. Compact Detail/Series keep inline season chips and omit the Season route.
+- Use outlined Favorite/Watched buttons with coral active icons in shared
+  Compose and TV. Native tvOS owns its SwiftUI buttons.
+- Assert focus in key-input tests and drive them with keys.
 
 ## Composable Architecture
 
-- Split state collection/effects from plain immutable content and callbacks
-  where practical. Screen files own entry points and orchestration; place
-  reusable chrome, rows, pickers, heroes, and widgets in accurately named
-  sibling files or an established shared package.
-- Settings row classification uses a pure exhaustive `when`; rows without
-  actions expose no click semantics.
-- Keep cohesive production UI files near 500 lines when a split clarifies
-  ownership. Do not split a cohesive component or create forwarding wrappers
-  solely to hit the target. Search existing `component/`, `screen/`, and
-  `theme/` packages before adding reusable UI.
+Separate state/effects from plain immutable content and callbacks where
+practical. Keep orchestration in screen entry points and reusable parts in
+named siblings or shared packages. Search `component/`, `screen/`, and
+`theme/` first. Apply the [cohesion review trigger](architecture.md#source-layout-target)
+around 500 lines. Split only when ownership becomes clearer.
 
 ## State And Performance
 
-- Filtering, sorting, grouping, search ranking, row packing, and display
-  projection belong in domain/ViewModels. Precompute display rows; collect
-  mode-specific flows only in the active branch.
-- Library, Collection, and Person keep loaded cards and offset after a page
-  error. Automatic viewport/focus/restore paging stops at the error latch;
-  deliberate Retry clears it and retries the failed offset. Initial failures
-  retain their first-page behavior. Library tracks consumed server rows separately
-  from unique displayed cards, including rows discarded by mapping. Full pages
-  with no new cards advance automatically for at most three consecutive pages,
-  then expose Retry at the next offset; re-entry preserves a latched failure.
-- Silent Detail refreshes preserve Favorite/Watched mutations that overlap the
-  read, including completed mutations, without discarding unrelated metadata.
-- Library actions are collection-aware. Movies expose Shuffle All and Bitrate;
-  shows expose Last Episode Added. Shuffle respects filters and reports
-  empty/failure through a passive snackbar; repeating it retries. Do not add
-  client-side date-favorited sorting because Jellyfin exposes no timestamp.
-- Requests follows Library header, inner navigation and media-card geometry.
-  Seerr detail replaces browse chrome with an adaptive artwork-led body and
-  explicit multi-season selection. Cast and Similar follow standard ribbons;
-  selected-season checkmarks remain distinct from remote focus. TV detail uses
-  Jellyfin’s expanded backdrop and left fade regardless of the window-tier default;
-  availability explanations stay white. Left on the first season retains focus. User controls
-  and limits belong to the [Seerr guide](../user/seerr.md).
-- Library is a two-level hub. A content-sized top-bar dropdown selects and
-  persists a library per server/user, falling back to and re-persisting the
-  first available library. Movies/shows default to Recommended and also expose
-  Library; other types expose Library only. Discover owns Genres/Collections.
-  Each inner view retains its scroll state and creates/loads its owner only when
-  selected. The Detail-style pill selector reserves a 16 dp content gap.
-- Server-backed tab roots silently refresh on re-entry while preserving visible
-  content and deduplicating in-flight work. `OnResumeEffect` observes the
-  current lifecycle owner, invokes the latest callback on actual `ON_RESUME`,
-  and removes its observer. New browse loads/filters invalidate stale refresh
-  results.
-- Shared Library has no TV grid hero. `Remember last library view`, enabled by
-  default, persists per server/user/library and applies on next entry. Grid/list
-  modes use an end-edge overlay scrollbar: 48 dp interaction lane, 96 by 8 dp
-  thumb, no visible track, proportional lazy item/row progress, drag/jump input,
-  and accessibility actions. Content draws beneath it. It is not an alphabetical
-  index; TV does not use it.
-- Card images decode near draw size from scaled tile tokens and density,
-  quantized to shared buckets and capped at the canonical maximum. Card image
-  descriptors keep request and decode geometry aligned.
-- Image quality is an app-wide appearance preference on all supported apps.
-  High is the default. Compose small cards and avatars use bounded token-derived
-  decode targets; Detail hero logos use their constrained layout bounds.
-  Existing explicit poster/wide-card targets and canonical 1280×720 hero artwork
-  remain unchanged. Medium uses 75% of measured layout
-  bounds in each dimension; Low uses 60% (20% below Medium). Each reduced
-  dimension is capped at High's target, so on large screens Medium or Low can
-  equal High but never exceed it. Reduced targets also apply to downloaded
-  artwork. Compose uses `MeasuredAsyncImage` (one request per image; the size
-  resolver awaits layout); native tvOS uses measured pixels and ImageIO
-  downsampling. An existing Jellyfin `maxWidth` is lowered to the reduced decode
-  width, never raised. Decoded memory variants remain size-qualified; encoded
-  disk bytes may be shared for the same account and effective image URL, as
-  defined in [the cache contract](api-and-caching.md#cache). Android TV Home
-  backdrop prefetch uses the same quality and measured hero bounds. Trickplay
-  sprite sheets preserve their geometry. Visual/performance acceptance remains
-  a physical-device check.
-- Collect state at the lowest practical scope. Use narrow `LaunchedEffect`
-  keys, `snapshotFlow` for hot state, and `derivedStateOf` around composition
-  reads of `layoutInfo`.
-- Move hot scroll/animation/gesture reads into layout/draw lambdas such as
-  `offset`, `graphicsLayer`, `drawBehind`, or `drawWithCache`. Prefer a leaf
-  provider over passing every-frame values through parents. A conditional read
-  that is false removes the subscription; effects may read the latest value in
-  their untracked body.
-- Player position is collected only by leaves that draw it. Controls receive a
-  distinct boolean projection. TV focus identity follows the same rule and is
-  read only where needed, including entry-only reads while focus is elsewhere.
-  Keep the seek-position mirror in a `LaunchedEffect` inside the seek section;
-  writing it during composition can regress seek release on iOS.
-- Suppress inactivity timeout for the full `isScrollInProgress` interval; do not
-  signal keep-alive from each frame or rely on start/stop pulses that can expire
-  during a long drag.
-- Cache repeated draw geometry and batch it into one operation. Remove shapes
-  that map to an already-used pixel; seek chapter ticks follow this rule.
-- Coalesce continuous gestures inside their handler. Volume publishes on a
-  bounded cadence and immediately on completion; keys/remotes bypass
-  coalescing so repeated absolute steps do not plateau. During a slider drag,
-  retain the local value instead of adopting lagging published volume. Mute
-  toggles and programmatic changes also bypass gesture coalescing.
-- Lazy keys are stable and unique within one list. Duplicate IDs in one list
-  require a section or position qualifier; identical IDs in separate lists do
-  not. Cross-list focus/selection/scroll identity uses `(container, item)`.
-  Do not alter already-unique keys, which resets remembered state and placement
-  animation.
-- Use lazy content types for materially different row shapes. Emit repeated
-  content as keyed lazy items instead of a single item containing a loop when
-  virtualization matters.
+- Project filtering, sorting, grouping, ranking, and display rows in domain or
+  ViewModels. Collect at the lowest practical scope and only in active branches.
+- Use narrow `LaunchedEffect` keys, `snapshotFlow` for hot state, and
+  `derivedStateOf` for composition reads of `layoutInfo`.
+- Read placement and drawing values in layout/draw lambdas such as `offset`,
+  `graphicsLayer`, `drawBehind`, and `drawWithCache`. Pass leaf providers.
+  A false branch drops its subscription. Effects can read the latest value untracked.
+- Collect position at drawing leaves and give controls a distinct Boolean.
+  Read TV focus identity only where needed, including entry-only reads.
+  Mirror seek position in a seek-local `LaunchedEffect` to preserve iOS seek release.
+- Suspend auto-hide throughout `isScrollInProgress`. Per-frame keep-alives
+  waste work, and start/end pulses can expire mid-drag. Cache and batch repeated
+  draw geometry, deduplicating same-pixel shapes such as chapter ticks.
+- Coalesce gestures in their handler. Publish volume on a bounded cadence and
+  at completion. Keep the drag-local value until release. Apply each key or
+  remote step immediately so repeated presses advance the volume. Mute and
+  programmatic updates also bypass coalescing.
+- Keep unique, stable lazy keys. Qualify duplicates within one list by section
+  or position and use `(container, item)` across lists for focus, selection,
+  and scroll. Preserve existing unique keys and their state and animation.
+- Use content types for different row shapes. Emit repeated content as keyed
+  lazy items where virtualization matters. See [Compose audit](compose-performance-audit.md).
 
 ## Previews
 
-- Preview plain content with sample data and no network, database, DI, player,
-  or platform service. Use null image URLs or local assets unless image loading
-  is the subject.
-- IDE previews live in Android source sets: shared previews in
-  `shared-ui/src/androidMain`, TV previews in the TV app.
-- Add/update previews for materially changed screens or reusable visuals across
-  relevant Compact, landscape, Medium, Expanded, XLarge, and TV dimensions.
+Preview plain content with sample data, null image URLs or local assets, and
+no live dependencies. Use other images only when previewing loading itself.
+Keep shared previews in `shared-ui/src/androidMain` and TV previews in the TV app.
+Update previews for material visual changes at relevant Compact, landscape,
+Medium, Expanded, XLarge, and TV sizes.
 
 ## Native tvOS screens
 
 See [native tvOS UI](tvos-ui.md#native-tvos-screens).
-
-<a id="why"></a>
-See the layout, input, resource and performance rules above.

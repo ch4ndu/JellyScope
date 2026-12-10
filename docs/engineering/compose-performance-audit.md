@@ -1,7 +1,6 @@
 # Compose Performance And Correctness Audit
 
-Use with [`ui.md`](ui.md) and the relevant feature guide. Static audits do not
-run profiling or benchmarks unless measurement is explicitly authorized.
+Use [UI rules](ui.md) and the feature contract. Profile or benchmark only with explicit authorization.
 
 Use the report format and evidence levels from `docs/engineering/audit.md`. Use visible,
 searchable labels: `[RECOMPOSITION]`, `[STABILITY]`, `[HOT_STATE_READ]`,
@@ -102,12 +101,9 @@ searchable labels: `[RECOMPOSITION]`, `[STABILITY]`, `[HOT_STATE_READ]`,
   accidental full-resolution loading in lists, grids, queues, or TV ribbons.
 - Verify image and ambient-color work is cancellable, cached to the correct item
   and server owner, and performed off Main when it decodes or samples pixels.
-- A pass that samples pixels to produce a summary — palette, ambient color,
-  blur, thumbnail, dominant color — must decode to the smallest dimensions the
-  result needs, never the source's. Size the bitmap by its output, not its
-  input: running off Main does not make a full-resolution software copy
-  acceptable, and full-screen sources are the worst case precisely because no
-  list or grid rule constrains them.
+- Decode a palette, ambient color, blur, thumbnail, or dominant-color source
+  at the smallest size the output needs. Apply that limit to full-screen
+  artwork too, even when sampling off Main.
 
 ## Threads, Resources, And Build Configuration
 
@@ -125,7 +121,7 @@ searchable labels: `[RECOMPOSITION]`, `[STABILITY]`, `[HOT_STATE_READ]`,
 
 <a id="why"></a>
 
-Primary references:
+Compose references
 
 - [Compose performance best practices](https://developer.android.com/develop/ui/compose/performance/bestpractices)
 - [Compose stability and strong skipping](https://developer.android.com/develop/ui/compose/performance/stability/strongskipping)

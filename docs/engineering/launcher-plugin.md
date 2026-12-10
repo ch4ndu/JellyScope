@@ -13,30 +13,27 @@ compatibility limits are owned by the [installation guide](../launcher/README.md
 
 ## Dashboard editing
 
-The dashboard uses an elevated user session for both editor requests.
-`GET /Launcher/Libraries` returns the administrator's visible libraries, the full
-layout and its stored status. `POST /Launcher/Configuration` saves the edited
-layout only if its `baseStatus` and `baseRevision` still match the stored snapshot.
-A successful save returns the canonical layout and revision for the next edit.
-On HTTP 409 the open editor keeps the draft through page shows and library
-refreshes. **Reload saved layout** discards it and loads the current version.
+Use an elevated user session for both editor requests. `GET /Launcher/Libraries`
+returns visible libraries, the full layout and stored status.
+`POST /Launcher/Configuration` saves only when `baseStatus` and `baseRevision`
+match the stored snapshot. A save returns canonical layout and revision.
+HTTP 409 keeps the draft across page shows and library refreshes.
+**Reload saved layout** discards it and loads the current layout.
 
-Semantically invalid stored settings produce safe defaults and an admin warning.
-Saving that recovery draft explicitly replaces the invalid settings. Malformed
-XML is different: Jellyfin's base plugin loader resets and overwrites it with
-defaults before this plugin can observe the failure. The plugin cannot report
-that lost history. Failed updates restore the previous in-memory configuration
-reference and report failure; persistence uses the host's standard XML mechanism,
-not an additional crash journal. Own-controller reads return detached snapshots;
-the host's generic configuration GET returns its base configuration object.
+Semantic invalidity shows safe defaults and an admin warning. Saving the
+recovery draft replaces invalid settings. Malformed XML is overwritten with
+defaults by Jellyfin's base loader before the plugin can observe or report it.
+Failed updates restore the previous in-memory reference and report failure.
+Persistence uses the host's XML mechanism without a crash journal. Plugin
+controller reads return detached snapshots. The generic host GET returns its
+base configuration object.
 
 ## Wire schema
 
-`GET /Launcher/Configuration` requires an authenticated, non-API-key user session.
-It accepts no user-ID override. The plugin routes send `Cache-Control: no-store`
-and require real user sessions. The launcher owns its account-scoped last-good
-cache. The custom routes use camelCase. The generic host configuration API
-continues to use PascalCase.
+`GET /Launcher/Configuration` requires a real user session without an API key
+or user-ID override. Custom routes require real user sessions and send
+`Cache-Control: no-store` with camelCase JSON. The generic host API uses PascalCase.
+The launcher owns account-scoped last-good caching.
 
 | Field | Contract |
 | --- | --- |
@@ -72,6 +69,8 @@ is invalid. Moving a row changes the canonical revision but not its media-query
 identity, so compatible cards remain cached. Revisions may change across plugin
 versions as canonical fields expand; they are not stable cross-version IDs.
 
+### Upgrade the launcher before the plugin
+
 Plugin 0.3.0 accepts valid stored schema 1/2/3 and emits canonical schema 3,
 preserving administrator rows and titles. The editor saves schema 3. Schema 1
 permits the original five queries; schema 2 adds typed Recently Added; schema 3
@@ -80,6 +79,8 @@ Snapshot container version 2 is unchanged. Unknown future schemas are unsupporte
 Install the updated launcher first: schema-1/2 clients reject schema 3 and retain
 cached/default layouts. An older client cannot decode a schema-3 cache and falls
 back to defaults.
+
+### Build row queries and project access
 
 `latestMovies`, `latestEpisodes` and `latestSeries` use recursive `/Items` requests
 with exactly Movie, Episode or Series, DateCreated descending, the configured
@@ -103,18 +104,14 @@ projected content. Media requests still execute with the signed-in user's token.
 
 ## Launcher behavior and remaining qualification
 
-The launcher bounds configuration responses to 64 KiB, validates the complete
-layout, and preserves a validated last-good layout on failure. Without one it
-uses its four local defaults. A valid empty layout stays empty. Current user
-views are intersected again on the client, including when using cached settings.
-Rows removed by that projection require a successful configuration fetch to return.
-Configuration-endpoint authorization failures alone do not sign the user out.
-
-Future authorized qualification should cover admin add/reorder/disable/save,
-restricted-user projection, plugin absence/offline/invalid-schema fallback,
-logout/account switching, and TV focus across row changes. Live server behavior,
-browser rendering, installation, and device geometry/focus are not established by
-host build or source review.
+See [layout adoption](launcher.md#validate-layout-adoption) for client validation,
+fallback and endpoint authorization. See
+[launcher verification](launcher-verification.md#verification-checklist) for
+authorized device and server checks. Exercise admin add/reorder/disable/save,
+restricted-user projection, plugin absence, offline or invalid schema, account
+switch/logout and TV focus across row changes. Host and source checks leave
+live server behavior, browser rendering, installation and device geometry/focus
+unqualified.
 
 Owned source uses MPL-2.0. The separately built artifact follows the repository's
 [licensing and distribution policy](../operations/licensing-and-distribution.md).

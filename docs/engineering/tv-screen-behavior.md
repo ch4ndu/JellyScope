@@ -1,7 +1,8 @@
 # Android TV Screen Behavior
 
-Engineering contract. See the [documentation map](../README.md) for related
-owners and the [user guides](../USAGE.md) for usage instructions.
+See the [documentation map](../README.md) and [user guides](../USAGE.md).
+
+<a id="why"></a>
 
 ## Detail / series screens
 
@@ -30,9 +31,6 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   an in-flight write, while click is gated.
 - Episode metadata starts with series and S/E label in Detail, Home hero, and the
   player top bar.
-- Related groups use the shared [data order and cap](api-and-caching.md#related-shelves)
-  and [UI presentation](ui.md#related-shelves). TV creates a stable focus/scroll
-  group for each rendered non-empty shelf.
 - When available, Detail may show clear-logo title, italic tagline, studio,
   Trailer, IMDb/TMDb, and resume progress. External-link chips stay
   compact/desktop-only. Person cards keep poster width with a 3:4 portrait.
@@ -40,6 +38,13 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   fixed height. Hero title uses at most two lines and overview three. The
   Detail/Series list uses `heroTopInset`; entry and the rising edge of any action
   row focus animate to item zero so the complete hero remains visible.
+
+### Related shelf focus
+
+Give each rendered non-empty Related shelf a stable D-pad focus and scroll group.
+Traverse them in render order and use the Detail-family dead zone for horizontal
+visibility. Follow the [shared order and four-shelf cap](api-and-caching.md#related-shelves)
+and [UI layout](ui.md#related-shelves).
 
 ## Season screen
 
@@ -60,12 +65,12 @@ owners and the [user guides](../USAGE.md) for usage instructions.
 - Controls auto-hide after five seconds of idle playback; every key press resets
   the timer. Reveal focus is Play/Pause, except Left/Right seek reveals the scrub
   bar and picker return restores its opener.
-- Root media-key handling works in every overlay, picker, loading, buffering, and
-  error state. Rewind/Fast-forward seek; Play starts; Pause pauses; Play/Pause
-  toggles; Next advances queue; Previous restarts after five seconds or selects
-  the prior item; Stop follows stop-and-back. Dedicated media keys are consumed
-  before other branches and never activate segment Skip. Remote Play on a
-  playable browse tile starts it at resume position; non-playable tiles ignore it.
+- Consume dedicated media keys at the root in every player state, including
+  pickers and loading/error. Rewind/Fast-forward seek. Play and Pause set
+  playback, Play/Pause toggles, and Next advances. Previous seeks to zero at or
+  past five seconds. Below that threshold it can select the prior item. Stop follows
+  stop-and-back. These keys never activate Skip. Browse Play starts a playable
+  tile at its resume position. Other tiles ignore Play.
 - Pickers own normal navigation while root transport keys remain active. Closing
   track, quality, Chapters, Speed, Subtitle Style, Resize, or backend menus restores
   an attached opener, otherwise Play/Pause.
@@ -80,22 +85,21 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   plan truth until replacement; stale confirmations remain pending. Exact late
   confirmation may activate. Local activation failure shows a token-keyed,
   passive six-second server-rendered fallback banner without focus or scrim.
-- Health/recovery notices persist bottom-center above either overscan or visible
-  controls. They do not alter focus when they appear. Every advertised action is
-  reachable after deliberate entry. Removing a focused notice first reveals
-  controls and, after a short delay rather than `withFrameNanos`, safely focuses
-  Play/Pause, falling back to the player root while a modal is open; an unfocused
-  notice acts immediately. Re-arm auto-hide afterward. PiP defers interactive
-  replans.
+- Keep health and recovery notices bottom-center above overscan or visible
+  controls. Leave focus in place and keep every action reachable. When a
+  focused notice is removed, reveal controls and return focus to Play/Pause
+  (the root if a modal is open) after a short delay. One `withFrameNanos` is
+  insufficient. An invoked action waits for that handoff if focused and runs
+  immediately otherwise. Re-arm auto-hide afterward. PiP defers
+  interactive recovery replans.
 - Recovery actions and stream-change authority follow
-  [quality policy](playback-policy.md#quality-semantics). TV makes
-  each advertised action D-pad-reachable and dispatches semantic ViewModel
-  events, never controller calls. Apple TV presentation belongs to
-  [native tvOS screens](tvos-ui.md#native-tvos-screens).
+  [runtime policy](playback-runtime.md#error-and-audio-recovery). Send the
+  supplied semantic events to the ViewModel. See [quality semantics](playback-policy.md#quality-semantics)
+  and [native tvOS presentation](tvos-ui.md#native-tvos-screens).
 - TV follows the shared
   [player overlay-layer order](ui.md#player-overlay-layers); each TV surface
   selects the layer assigned by that UI contract.
-- The seek bar shows buffering, thickens with a thumb when focused, and routes
+- <a id="player-trickplay-preview"></a>The seek bar shows buffering, thickens with a thumb when focused, and routes
   Down to Play/Pause. Trickplay starts only for a pending seek, not focus/current
   position. Show a frame only after the current sprite tile loads. Draw the full
   sheet with uniform aspect-fit scaling, centered and clipped to the selected
@@ -108,9 +112,8 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   so a focused Skip keeps its focus node.
 - Debug toggles a persistent, non-modal, non-focusable top band. It has no scrim,
   close row, or Back behavior and stays above transport controls. It renders only
-  shared `playerDebugSections` in two columns, including transcode reasons and
-  subtitle rows. No playback info yields Unavailable plus Status. Display refresh
-  matching remains TV runtime policy outside the shared projection.
+  shared [debug rows](ui.md#debug-rows) in two columns. Keep refresh matching
+  out of the projection.
 - Back closes the innermost local menu, picker, or Up Next before the main overlay.
   Back hides the main overlay in every playback state; the next Back exits.
 - Loading/Buffering use a white arc without text or scrim. `AdaptiveSpinner` uses
@@ -159,10 +162,10 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   subtitles support both signs. Media3 subtitle is positive-only with negative
   controls hidden and an explanation. Persist the applied post-clamp value per
   key/source when the latest adjustment flushes.
-- The remote Player backend modal uses policy order, traps focus, disables current
-  and unavailable rows, focuses the first selectable row, supplies Close when
-  none is selectable, omits Auto, and restores its opener after Back or planning
-  failure. New `PlayerPicker` values update every exhaustive branch.
+- Trap focus in the remote backend modal. Follow policy order, omit Auto and
+  disable current/unavailable rows. Focus the first selectable row or Close if
+  none. Back and planning failure restore the opener. Update every exhaustive
+  branch when adding a `PlayerPicker` value.
 
 ## Grid (View All) screens
 
@@ -321,15 +324,15 @@ Transfer and storage semantics belong to
   actual focus. A pure grid resolver moves exactly one column horizontally,
   sends Left from column zero to rail, and consumes other outer boundaries.
   Row-aware and horizontal Mario policies own scrolling; geometric search does not.
-- Preference updates preserve the live Settings scroll position when content
-  height changes, subject to normal bounds clamping. Initial scroll fractions
-  position inspection previews only.
-- One centered window-backed dialog is the only reachable focus tree while open.
-  It focuses the current enabled choice or primary action, consumes boundaries,
-  applies Select once, and cancels on Back without writing. A non-focusable
-  `Back to cancel` footer replaces Close/Cancel buttons. Disposal restores the
-  exact opener. Unavailable capability choices remain focusable with explanation;
-  missing capability is Unknown. Text-only dialogs focus their content fallback.
+- <a id="settings-scroll-preservation"></a>Preference updates preserve the live Settings scroll position when content
+  height or label measurements change. Clamp to current bounds. Apply initial
+  scroll fractions only when positioning inspection previews.
+- Trap focus in one centered window-backed dialog. Focus the current enabled
+  choice, primary action, or text-only content fallback. Consume boundaries,
+  apply Select once, and cancel without writing on Back. Use a non-focusable
+  `Back to cancel` footer in place of Close/Cancel. Restore the exact opener on
+  disposal. Keep unavailable choices focusable with explanations. Show missing
+  capability as Unknown.
 - Switch Users lists accounts and marks active, or instructs adding an account.
   Add account opens credentials with the first account's server URL prefilled;
   Logout is the only sign-out surface. Account, clear-subtitle, and refresh
@@ -340,12 +343,12 @@ Transfer and storage semantics belong to
   display focus to the following field without opening its IME; the last
   field's Go focuses the submit action, then submits. Password fields use the
   password keyboard; server URLs use the URL keyboard.
-- The device-global OpenSubtitles key is masked and survives Jellyfin logout.
-  Clear downloaded subtitles is separate from watch state.
-- Settings choices use their shared policy/resource owners. Backend order and
-  availability follow [Android policy](playback-runtime.md#backend-selection),
-  without Auto and applying next session. In-player quality additionally exposes
-  Use playback default and its inherited source. Read-only tiles open details.
+- Mask the device-global OpenSubtitles key and retain it across Jellyfin logout.
+  Clear downloaded subtitles independently of watch state.
+- Follow shared settings and resources. [Android backend policy](playback-runtime.md#backend-selection)
+  owns order and availability. Omit Auto and apply changes next session.
+  In-player quality also offers Use playback default with its inherited source.
+  Read-only tiles open details.
 - Settings chrome is palette-driven: cyan focus/selection and error for
   destructive confirmations. Focus zoom follows the preference (1.1 or 1.0).
   Theme glow matches launch/login at 4 dp spread and 14% accent opacity; theme
@@ -354,15 +357,14 @@ Transfer and storage semantics belong to
 
 ## Watch Next
 
-- WorkManager reconciles Fire TV Watch Next by Jellyfin item ID off Main without
-  blocking startup; program clicks deep-link through `onNewIntent`.
-- Passive reconciliation preserves engagement timestamps. Only new inserts
-  receive their constructed timestamp, so periodic sync does not reorder unchanged
-  programs as fresh activity.
-- Hiding a program in Home suppresses it for that Jellyfin account across syncs
-  and account switches. Erasing the account's data also clears its dismissals.
-- Poster files can be opened by JellyScope and the current default Android Home
-  app. Changing the default Home app changes who can open a poster URI.
+- Reconcile Fire TV Watch Next by Jellyfin item ID in WorkManager off Main
+  without blocking startup. Handle clicks through `onNewIntent`.
+- On passive sync, stamp only new inserts so unchanged programs keep their
+  engagement time and are not promoted as new activity.
+- Persist Home dismissals per Jellyfin account across sync and switches. Clear
+  them when erasing that account's data.
+- JellyScope and the current default Android Home app may open poster files.
+  Changing the default changes access.
 
 ## Mandatory mpv playback recovery
 
@@ -372,17 +374,6 @@ Switch, Continue, Stop order. Transport keys cannot resume playback beneath it;
 normal player Back navigation is available once Switch closes the dialog and
 starts planning. Preserve the shared action and failure semantics.
 
-<a id="why"></a>
 <a id="home-media-card-geometry"></a>
-Home shape is row-owned; see [tiles](tv-ux-behaviors.md#tiles-and-cross-cutting-rules).
 
-<a id="player-trickplay-preview"></a>
-See [Player](#player) for target-qualified preview visibility and cropping.
-
-<a id="related-shelf-focus"></a>
-See [Detail / series](#detail--series-screens): data/UI own shelf identity and
-order; TV owns focus and scrolling.
-
-<a id="settings-scroll-preservation"></a>
-See [Settings](#settings-and-authentication) for ribbon memory and live scroll
-preservation. Remeasured labels must not reapply preview scroll fractions.
+See [Home card shapes](tv-ux-behaviors.md#tiles-and-cross-cutting-rules).

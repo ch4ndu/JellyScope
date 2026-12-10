@@ -1,79 +1,57 @@
 # Desktop Playback
 
-Engineering contract. See the [documentation map](../README.md) for related
-owners and the [user guides](../USAGE.md) for usage instructions.
-
 ## Desktop recovery and system integration
 
-- Desktop mpv completion readiness is bound to the current prepare generation
-  and replacement playlist entry. Every prepare increments the generation and
-  disarms completion in one lifecycle-locked transition before `loadfile`; only
-  matching `START_FILE` and `FILE_LOADED` events arm EOF for a resolved entry.
-  Each poll revalidates its generation-tagged readiness observation under the
-  same lock before setting `loaded`, applying selections, or publishing playback
-  state. Stop, release, load failure, engine replacement, and prepare
-  supersession invalidate readiness. If mpv cannot expose the replacement entry
-  ID, the controller stays disarmed until it observes an explicit
-  `eof-reached=false`; an unavailable/null read is not evidence that the stale
-  latch cleared. It then permits a later EOF and emits one sanitized fallback
-  diagnostic containing only the allowlisted reason and candidate count.
+### Confirm desktop playback state
 
-- Desktop VLC publishes audio/subtitle activation through the **shared**
-  `AudioActivationConfirmation`/`SubtitleActivationConfirmation` kernels, as mpv
-  does. Its VLC-specific retry loop (10 x 250 ms) still *drives* selection —
-  elementary streams exist only during playback — but the state transitions and
-  the single non-extending three-second deadline belong to the kernels, so
-  repeated `TracksChanged` cannot restart the deadline and an exhausted attempt
-  cannot overwrite a newer `Active` (exhaustion publishes through the kernels'
-  still-pending guard). Mapping diagnostics use the allowlisted fixed grammar
-  rather than free-form lines. A slave-attached plan target still auto-confirms
-  on the `Playing` event, and `stop()`/`release()` clear both confirmations so an
-  armed deadline cannot fire over a stopped session.
-- Desktop playback probes use one JVM `DesktopPlaybackProbe` gate and typed
-  Kermit sink across mpv, LibVLC, native surfaces, hierarchy, and input/window
-  sources. The gate is enabled dynamically by **Collect diagnostic logs** or
-  forced on by the compatible `jellyscope.desktop.playbackProbeLog=true` JVM
-  property; changing Settings takes effect without restarting, while the
-  OpenGL presentation force remains CLI-only. Event sources stay installed for
-  their application/window lifetime and gate each callback before emission.
-  Records contain only closed enums, booleans, bounded numbers/lists, and
-  normalized technical tokens—never track labels or media identity. The
-  dedicated `JellyScopePlaybackProbe` scrubber schema requires the exact fields
-  for each event and rejects unknown, duplicate, malformed, credential-like,
-  path/URL, or free-form values before the bounded safe-history store.
-- Desktop native events and poll publications are drained by ONE serialized
-  consumer (an unlimited `Channel` on the state scope). libvlc's callback thread
-  only `trySend`s, so it never blocks and its arrival order is preserved, and
-  the end-of-stream evidence plus the seek pin therefore have a single writer.
-- mpv teardown is asynchronous on EVERY presentation, including the software
-  path used by Windows and Linux, so closing the player never runs
-  `mpv_terminate_destroy` on the caller thread. Native commands hold a
-  refcounted engine lease taken atomically with the context read; teardown nulls
-  the context under the same lock and waits (bounded) for outstanding leases
-  before freeing. A lease that outlives the wait defers destruction until the
-  count reaches zero — the native surface stays open and detach callbacks stay
-  queued until that real destroy completes, then report `Terminated`. Render API
-  quarantine handles an undrained render executor; the Metal path also
-  retains resources when native destruction throws and its completion is unknown.
-  Moving `sub-add`
-  off the lifecycle lock removes the app-side stall; `mpv_command` is still
-  serialized inside libmpv, so a slow sidecar fetch can delay a concurrent
-  native command.
-- mpv `END_FILE reason=ERROR` for the current playlist entry surfaces as
-  `Failed` (handled BEFORE the pending-subtitle early return; stale entries,
-  STOP, and REDIRECT never fail playback). Outside the Metal path,
-  classification is native-code first —
-  `MPV_ERROR_LOADING_FAILED (-13)` → Network (feeds the shared one-shot retry),
-  `NOTHING_TO_PLAY (-16)`/`UNKNOWN_FORMAT (-17)`/ `UNSUPPORTED (-18)` →
-  UnsupportedMedia — then the keyword classifier over `mpv_error_string`. This
-  engages the shared recovery ladder and network retry on desktop. Typed terminal
-  recovery remains eligible independently of health guidance; desktop uses the
-  common Actionable health policy with installed evidence and quality gates. Android's
-  alternate-backend replacement branch applies only to Android.
-  The Metal path instead projects `Unknown` errors, including failure to
-  identify the replacement playlist entry after an accepted load. Admitted online
-  failures still enter the shared recovery policy; this does not select another
-  native presentation path. Its startup error path does not require `FILE_LOADED`.
+- Advance mpv's generation and disarm completion under the lifecycle lock
+  before `loadfile`. Matching `START_FILE` and `FILE_LOADED` events arm the
+  resolved replacement entry. Under the same lock, revalidate the observed
+  generation before setting `loaded`, applying tracks or publishing state.
+  Stop, release, load failure, engine replacement and supersession invalidate it.
+- If the replacement entry ID is unavailable, require explicit
+  `eof-reached=false` before allowing a later EOF. Null proves nothing.
+  Emit one safe fallback record with allowlisted reason and candidate count.
+- Desktop VLC uses the shared `AudioActivationConfirmation` and
+  `SubtitleActivationConfirmation` kernels. Its native
+  retry loop drives selection up to ten times at 250 ms intervals because
+  elementary streams exist only during playback. Keep one non-extending
+  three-second deadline. Repeated `TracksChanged` cannot restart it, and
+  exhaustion can publish only while still pending and cannot overwrite a newer
+  `Active`. Log track mapping with the allowlisted fixed grammar. A slave-attached
+  plan target confirms on Playing. Stop and release clear both targets.
+- Serialize desktop native events and poll publications through one consumer
+  on the state scope. Use an unlimited `Channel` and non-blocking callback
+  `trySend` to preserve native arrival order and one writer for seek and EOF
+  evidence. See [safe probe capture](diagnostics.md#desktop-playback-probes).
+
+### Retire an mpv engine
+
+- Run `mpv_terminate_destroy` asynchronously for every surface, including
+  Windows/Linux software. Take a refcounted lease atomically with the context
+  read. Null the context under the same lock before waiting for leases.
+- If the bounded wait expires, destroy when the final lease closes. Keep the
+  surface and detach callbacks until actual destruction, then report
+  `Terminated`. Quarantine an undrained Render API executor. On Metal, keep
+  resources when destruction throws and completion is unknown.
+- Run `sub-add` outside the lifecycle lock. libmpv still serializes
+  `mpv_command`, so a slow sidecar fetch can delay another native command.
+
+### Classify mpv errors and initialize tracks
+
+- Fail the current entry on `END_FILE reason=ERROR` before returning for
+  pending subtitles. Ignore stale entries, STOP and REDIRECT for failure.
+  Outside Metal, map `MPV_ERROR_LOADING_FAILED (-13)` to Network and
+  `NOTHING_TO_PLAY (-16)`/`UNKNOWN_FORMAT (-17)`/`UNSUPPORTED (-18)` to
+  UnsupportedMedia before the `mpv_error_string` keyword classifier.
+- Metal reports Unknown, including failure to identify the replacement entry
+  after load acceptance. Its startup errors can precede `FILE_LOADED`.
+  Online typed failures enter [shared recovery](playback-runtime.md#error-and-audio-recovery)
+  independently of health guidance. Network can trigger the one-shot retry.
+  Metal keeps its presentation path. Android alone uses alternate-backend
+  replacement. Desktop uses Actionable health guidance with the installed
+  evidence and quality gates.
+
 - Buffering derivation includes `core-idle` (gated on loaded/not-paused/not-
   completed) alongside `paused-for-cache` and `seeking`.
 - `track-auto-selection=no` is a required init option: mpv never auto-picks
@@ -87,37 +65,29 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   Settings caption under the HDR picker (`isDesktopHdrToneMapNoticeVisible()`)
   explains mpv's software tone mapping and LibVLC's server HDR-to-SDR
   conversion; neither necessarily matches native HDR presentation.
-- `DesktopDisplaySleep` (jvmMain, JNA → IOKit `IOPMAssertionCreateWithName`
-  PreventUserIdleDisplaySleep) holds one idempotent assertion while status is
-  Playing or Buffering, released on pause/stop and always on dispose; no-op off
-  macOS. mpv cannot inhibit sleep itself (`vo=libmpv` has no window).
-- In-app volume/mute (desktop only): `PlayerVolumeController` side-interface
-  (commonMain contract, implemented by **both** desktop controllers —
-  `MpvPlayerController` and `DesktopLibVlcPlayerController`; clamped 0-100).
-  `Content.volumeControl` is null on platforms without the interface, hiding the
-  desktop-style controls (mute button + adjacent slider in the desktop
-  control cluster) and making ArrowUp/ArrowDown/M keys unconsumed.
-- **Desktop volume persistence — the write bound lives in the store, not the
-  controller.** `setVolume`/`setMuted` publish to `_volumeState` and submit to
-  `DesktopPlayerVolumeStore` immediately on both backends, with no controller-side
-  timer. `JvmFileVolumeStore` passes changed values and failed-write retries to its
-  single `SerializedLatestValueWriter`, which restarts a **500 ms trailing
-  debounce** on an injectable **monotonic** clock for each submission it receives.
-  - `submit` suppresses a state equal to `latestState`, preventing held input at
-    the 0/100 clamp from starving the quiet window. A failed write revokes that
-    suppression for one retry; suppression is never based on the last persisted
-    value.
-  - There is exactly one writer and no flush, drain, direct write, or close-path
-    drain. This preserves serialized ordering.
-  - App state is the only volume truth and flows app → engine, including when an
-    engine is newly attached. Native poll readback must never publish `volume` or
-    `mute` into `_volumeState` because it can overwrite newer user intent.
-  - The accepted loss is a change made within 500 ms of quitting the app on
-    either desktop backend. Closing the player while the app stays open persists
-    normally via the in-process `latestState`.
 
-  This is a documented controller-owned persistence exception to the
-  UseCase/Action write rule; the writer runs `NonCancellable` on IO.
+### Keep display, volume and media keys in sync
+
+- On macOS, `DesktopDisplaySleep` owns one idempotent IOKit
+  `IOPMAssertionCreateWithName` PreventUserIdleDisplaySleep assertion while
+  Playing or Buffering. Release on pause, stop or disposal. Other platforms
+  no-op. `vo=libmpv` has no window and cannot inhibit display sleep.
+- Both desktop controllers implement `PlayerVolumeController` with a 0–100
+  clamp. Without that interface, `Content.volumeControl` is null, the
+  mute button and adjacent slider stay hidden, and ArrowUp/ArrowDown/M
+  remain unconsumed. See [controls](player-interactions.md#controls-overlay).
+- Publish volume/mute immediately and submit to `DesktopPlayerVolumeStore`.
+  Its `JvmFileVolumeStore` uses one `SerializedLatestValueWriter` on
+  NonCancellable IO with a 500 ms trailing debounce on a monotonic clock.
+  Controllers use no second timer. This is a controller-owned persistence
+  exception to the UseCase/Action rule.
+- Suppress equal submissions against `latestState`, including held input
+  at the clamp. One failed-write retry bypasses suppression. Keep all writes
+  serialized without direct write, flush or close-path drain. App state owns
+  volume including on engine attach. Poll readback cannot overwrite it.
+- The accepted loss window is 500 ms before exiting either backend's app.
+  Closing only the player leaves in-process persistence running.
+
 - macOS Now Playing loads MediaPlayer before Objective-C lookup and uses exported
   framework key objects, never equal-valued replacement strings. Preserve typed
   per-signature dispatch and main-queue publication (`dispatch_get_main_queue`
@@ -128,22 +98,26 @@ owners and the [user guides](../USAGE.md) for usage instructions.
 
 ## Desktop player presentation
 
-- The frame-ready, double-buffered software Render API bridge remains
-  the Windows/Linux presentation and the automatic macOS compatibility
-  fallback. It is not a high-resolution acceptance path.
-- macOS mpv uses an app-owned IOSurface Render API surface by default. A private
-  CGL context renders into a three-buffer IOSurface swapchain, and the render
-  executor publishes each completed surface through a disabled-actions
-  `CATransaction` on an app-owned sublayer. The host falls back to the
-  generation-scoped `NSOpenGLView` surface when IOSurface construction or its
-  FBO self-check fails, then to the software bridge when the engine cannot
-  initialize. The IOSurface route requests `videotoolbox-copy`; OpenGL and
-  non-macOS routes retain mpv's `auto-safe` policy. Neither native path supplies
-  `wid` or `gpu-context=macvk`.
-- The app-owned IOSurface removes the shared-context presentation bottleneck,
-  but libmpv's OpenGL-only Render API still has a high-resolution and pointer-
-  movement limitation on macOS. Keep this limitation explicit until a replacement
-  demonstrates continuous embedded presentation under sustained pointer input.
+<a id="why"></a>
+<a id="desktop-playback-embedding"></a>
+
+### Choose the macOS mpv presentation path
+
+- Standard defaults to an app-owned `NSView` and IOSurface scoped to the
+  current attachment generation. A private CGL context renders into three
+  buffers and the render executor publishes
+  completed surfaces through disabled-actions `CATransaction` on the app
+  sublayer. IOSurface requests `videotoolbox-copy`.
+- IOSurface construction or FBO self-check failure falls back to a
+  generation-scoped `NSOpenGLView`. Engine init failure falls back to the
+  frame-ready, double-buffered software bridge before item load. Windows and
+  Linux use that bridge normally. OpenGL and non-macOS use `auto-safe`. The native Standard routes supply
+  neither `wid` nor `gpu-context=macvk`.
+- IOSurface removes shared-context overhead. At high resolutions the OpenGL-only
+  Render API can still drop output during sustained pointer movement. Retire this
+  limit only after a replacement shows continuous embedded video under that input.
+  The software bridge has no high-resolution acceptance claim.
+
 - Metal uses a separate source-built
   runtime with MPVKit's caller-owned-layer patch and an app-owned `CAMetalLayer`. It supplies that layer as `wid`
   to the patched `gpu-next`/Vulkan/`moltenvk` output, with `hwdec=no` for software decoding. It creates no Render API context or OpenGL
@@ -173,28 +147,27 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   disable the Metal option. Explicit debug overrides never persist and disable
   the selector; a Metal override conflicting with forced OpenGL fails startup.
   Standard/IOSurface remains a temporary comparison option pending acceptance.
-- Settings → Playback → Default player exposes independent macOS `mpv` and
-  `LibVLC` choices for the next playback session. LibVLC is selectable
-  only when file-based discovery finds a usable VLC layout. The first discovery
-  freezes the selected runtime, or its absence, for Settings, profiles and engine
-  creation without loading native code. A later VLC installation needs an app
-  restart; removing the selected runtime causes initialization failure rather
-  than switching to another installation.
-  VLC 3 version validation remains at engine creation; an incompatible runtime
-  follows the existing backend-fallback notice. Its native AppKit child surface
-  does not share mpv surface contracts or the mpv OpenGL limitation, so it may
-  be worth trying when continuous pointer movement degrades mpv. The Standard
-  [compatibility envelope](playback-policy.md#1-product-policy-and-invariants) bounds LibVLC's independent
-  very-high-resolution input risk; Unrestricted permits a deliberate unchanged
-  attempt, so LibVLC is still not a universal fallback.
-- `DesktopVlcRuntimeDiscovery` checks for `lib/libvlc.dylib`,
-  `lib/libvlccore.dylib`, and a `plugins/` directory. The bundled root is
-  preferred; development runs may use `/Applications/VLC.app`, and engine
-  creation validates VLC 3 compatibility. [BUILD.md](../BUILD.md#desktop-jvm)
-  owns fetch/cache/offline behavior, the [release runbook](../RELEASE.md#manual-macos-stages)
-  owns packaging, signing, and verification, and
-  [licensing and distribution](../operations/licensing-and-distribution.md#desktop)
-  owns provenance and source obligations.
+
+### Select and discover macOS LibVLC
+
+- Settings → Playback → Default player offers independent `mpv` and
+  `LibVLC` choices for the next session. LibVLC requires file-based discovery
+  of `lib/libvlc.dylib`, `lib/libvlccore.dylib` and `plugins/`. Prefer the
+  bundled root. Development can use `/Applications/VLC.app`.
+- Freeze discovery, including absence, for Settings, profiles and engine
+  creation without loading native code. Restart after a later install.
+  Removing the selected runtime fails initialization. Validate VLC 3 at
+  engine creation and use the existing backend-fallback notice on incompatibility.
+- LibVLC's AppKit child surface avoids mpv's pointer-movement limitation
+  but can independently lose output at unsustainable resolutions. Respect
+  the [compatibility envelope](playback-policy.md#1-product-policy-and-invariants).
+  Unrestricted permits a deliberate unchanged attempt.
+- See [fetch, cache and offline use](../BUILD.md#desktop-jvm),
+  [packaging and signing](../RELEASE.md#manual-macos-stages), and
+  [provenance and source obligations](../operations/licensing-and-distribution.md#desktop).
+
+### Admit video and audio on LibVLC resume
+
 - Desktop player hosts and native video surfaces start black. For a non-zero
   LibVLC start, the controller supplies a per-media `:start-time` input option
   before playback and retains its bounded post-start seek as a compatibility
@@ -207,37 +180,31 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   position retained for recovery; genuine buffering remains buffering. A new
   seek before admission resets the target and its evidence. Admission restores
   the user's mute state, and later real picture evidence may confirm output.
-- The shared controls render only in the full-player parent Compose scene above
-  either native surface; there is no desktop controls window or synchronization
-  lifecycle. Very-high-resolution desktop playback limits are backend-specific:
-  mpv can accumulate output drops under continuous system pointer movement even
-  with IOSurface presentation, while LibVLC can independently lose output
-  pictures on streams beyond sustainable client capacity. Neither backend has a
-  universal very-high-resolution acceptance claim.
+- Use the [Compose overlay contract](ui.md#player-overlay-layers). Only the
+  full-player parent scene renders controls above native surfaces. No separate
+  controls window or synchronized window lifecycle.
 
-- Optional development launch flags make this baseline repeatable for a stored
-  authenticated session. `jellyscope.desktop.initialPlaybackItemId` opens the
-  normal player route. `jellyscope.desktop.initialDetailItemId`, or the
-  `jellyscope.desktop.deepLink` property containing the canonical
-  `jellyscope://details/<itemId>` URI, opens the normal item-detail route; an
-  explicit detail target wins if both a detail and player target are supplied.
-  Packaged macOS apps also register `jellyscope` and handle that URI while the
-  app is running through the platform open-URI callback.
-  The legacy `jellyscope.desktop.playbackProbeLog=true` launch property is the
-  force-on compatibility input for the same Settings-backed typed probe above;
-  it does not restore the former stdout/free-form path. The Compose `hotRun` task
-  must receive the same macOS interop/layer module-open arguments as normal
-  desktop launch plus the development native-library path; otherwise the
-  AppKit surface cannot attach and VLC remains pre-play with black video and
-  suppressed audio. Native bridge or JVM-argument changes still require a fresh
-  Hot Reload process because class reload cannot retrofit process launch
-  options. `jellyscope.desktop.forceMpvOpenGlSurface=true` is a development-only
-  presentation force that skips the macOS IOSurface attempt and exercises the
-  mpv OpenGL surface; it has no planning, credential, backend-policy, or
-  default-navigation effect. None of these flags changes planning, credentials,
-  backend policy, or default navigation.
+### Reproduce desktop launches
 
-## Desktop
+- For a stored authenticated session, `jellyscope.desktop.initialPlaybackItemId`
+  opens playback. `jellyscope.desktop.initialDetailItemId` or
+  `jellyscope.desktop.deepLink` with `jellyscope://details/<itemId>` opens
+  details. An explicit detail target wins over the player target. Packaged
+  macOS apps register `jellyscope` and handle it through the running app's
+  open-URI callback.
+- `jellyscope.desktop.playbackProbeLog=true` forces the
+  [typed diagnostics probe](diagnostics.md#desktop-playback-probes).
+  `jellyscope.desktop.forceMpvOpenGlSurface=true` skips IOSurface for the macOS
+  OpenGL path and is development only. These flags leave planning, credentials,
+  backend policy and default navigation unchanged.
+- Pass normal macOS interop/layer module-open arguments and the development
+  native-library path to `hotRun`. Without them AppKit cannot attach and VLC
+  stays pre-play with black video and suppressed audio. Restart Hot Reload
+  after native bridge or JVM argument changes.
+
+<a id="desktop"></a>
+
+## Qualify desktop capability claims
 
 Desktop defaults to mpv and offers LibVLC when its runtime is available. mpv and
 LibVLC use separately owned immutable declarations and capability snapshots.
@@ -290,56 +257,40 @@ separate integration.
 Desktop sets `LC_NUMERIC=C` before using the loaded libmpv interface, and
 release shrinking preserves runtime-loaded providers and native entry points.
 
-Desktop mpv exposes a JVM-only presentation capability. The primary macOS path
-uses a generation-scoped app-owned `NSView`, CGL context, and three-buffer
-IOSurface swapchain; it falls back to app-owned OpenGL, then two-buffer Skia
-software rendering before item load. Core owns libmpv callbacks/context and one
-render executor. Initialization and release serialize under `engineLock`, joins
-stay outside it, and detach completes only after callbacks and context stop. No
-default path supplies `wid` or lets mpv create or focus a window. The development
-Metal route uses the patched runtime's caller-owned layer form of `wid`; it
-does not use a window identifier. Its layer and AWT peer survive initialization,
-in-flight command leases and actual native destruction. An unknown destruction
-outcome retains the resources until process exit. Native teardown does not
-depend on a Render API context being present.
+Keep the JVM-only mpv surface, native handles, callbacks, Skia types and
+generations out of common contracts. Core owns the context, callbacks and render
+executor. Serialize initialization and release under `engineLock`, join
+outside it and complete detach after callbacks and context stop.
+Standard never supplies `wid` or lets mpv create or focus a window.
+Metal passes its caller-owned layer as `wid`. Keep that layer and AWT peer
+alive through init, command leases and real destruction. Retain them until
+process exit if destruction is uncertain. Teardown works without Render API.
 
-Software fallback renders into two UI-owned BGRA buffers off Main, publishes a
-complete front buffer on Main, and waits one frame before reusing the prior
-buffer.
+The software path renders into two UI-owned BGRA buffers off Main, publishes a
+complete front buffer on Main, and waits one frame before reuse. Compose owns
+input and controls. A clear cutout exposes the native view and the peer rejects
+hit testing. Desktop LibVLC owns its own AppKit surface. Use the
+[presentation rules](#desktop-player-presentation) for backend limits and
+runtime checks. Package success establishes no runtime acceptance.
 
-Compose owns controls and input. A clear cutout exposes the native view below
-Compose; the peer view rejects hit testing. Desktop LibVLC remains an independent
-controller/AppKit surface, never an mpv render target. Native handles, callbacks,
-Skia types, and generations stay out of common contracts. Backend-specific
-presentation limits and runtime checks are owned by
-[desktop presentation](#desktop-player-presentation); package success
-does not establish real playback behavior.
+### Apply desktop subtitles and timing
 
-- **[desktop]** Subtitle vertical placement is backend-specific. Without bottom
-  chrome, mpv uses its native `34` scaled-pixel `sub-margin-y`; controls or a
-  bottom picker add `146` for a total of `180`, while PiP stays at `34`. This
-  live setter does not reprepare or change selection/style. Desktop LibVLC keeps
-  native placement because VLC 3.0.24 exposes only a construction-time integer
-  margin before video dimensions exist; do not restore one fixed pixel override
-  without per-media geometry. Android placement is owned by
-  [UI](ui.md#tv-layout), and iOS ignores this surface input. mpv retains the
-  shared [ASS override policy](subtitles.md#quality-tracks-and-subtitles), so
-  these margins do not promise preservation of authored subtitle placement.
-
-- **[desktop]** mpv uses the independent base and user size preference defined in
-  the [subtitle presentation policy](ui.md#tv-layout). It resolves non-external `track-list`
-  entries to actual selector ids, confirms embedded selection by `aid`/`sid`,
-  and confirms external selection by request-specific track title.
-
-- **[desktop]** `loadfile replace` acceptance is not subtitle readiness.
-  External/local `sub-add` waits for the matching lifetime-unique playlist
-  entry's start-file then file-loaded events. One background event consumer
-  correlates playlist ID plus prepare generation; newer prepare, stop/release,
-  matching end/load failure, or queue overflow invalidates pending work.
-
-- **[desktop]** Every mpv `loadfile` explicitly sets its resume offset; a
-  zero-start item first resets the persistent `start` option to `none`, and a
-  failed reset aborts the load rather than inheriting stale state.
+- mpv uses scaled `sub-margin-y` `34` without bottom chrome and in PiP.
+  Controls or bottom picker add `146` (total `180`). Set live without
+  reprepare or selection/style changes. VLC 3.0.24 has a construction-time
+  integer margin before dimensions exist. Keep native placement until per-media
+  geometry is available. See [Android placement and subtitle sizing](ui.md#tv-layout)
+  and [ASS overrides](subtitles.md#quality-tracks-and-subtitles). iOS ignores the
+  surface input. The mpv margins do not guarantee authored ASS placement.
+- Preserve the independent base and user size. Resolve non-external
+  `track-list` rows to selector IDs. Confirm embedded selection with
+  `aid`/`sid` and external selection with the request-specific title.
+- After `loadfile replace`, wait for matching start-file and file-loaded events
+  before external/local `sub-add`. One background consumer correlates lifetime-unique playlist ID
+  and prepare generation. Prepare, stop/release, matching end/load failure and
+  queue overflow invalidate pending work.
+- Set a resume offset for every `loadfile`. For zero start, reset persistent
+  `start` to `none` first. Abort on failed reset.
 
 Desktop LibVLC timing remains an adapter integration gap: native delay APIs
 exist but the JNA bridge does not bind them. No timing control may claim an
@@ -347,9 +298,5 @@ applied value merely because a command was queued. Runtime changes require
 restart to avoid mixing native graphs; promotion needs visible cadence/resize
 observations and separate distribution readiness.
 
-- **[desktop]** Content scale opens a Fit/Crop picker; Crop maps to mpv
-  fill/crop.
-
-<a id="why"></a>
-<a id="desktop-playback-embedding"></a>
-See presentation and lifetime rules above.
+Content scale opens a Fit/Crop picker. Crop maps to mpv fill/crop.
+See [shared controls](player-interactions.md#controls-overlay).

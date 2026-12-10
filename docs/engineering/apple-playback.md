@@ -1,143 +1,105 @@
 # Apple Playback Backends
 
-Engineering contract. See the [documentation map](../README.md) for related
-owners and the [user guides](../USAGE.md) for usage instructions.
+<a id="ios-recovery"></a>
 
-## iOS recovery
+## Apple transport and audio session
 
-- AVPlayer dispatches the first ready-item seek immediately and retains only
-  the newest queued target while one native seek is active. Targets clamp to
-  a known positive duration; iOS Now Playing clamps before its ViewModel
-  callback so immediate progress reporting uses the same bounded target.
-  Explicit seeks disable automatic wait-to-minimize-stalling and use a small
-  tolerance; `prepare()` restores the native waiting default.
-- Initial and explicit seek work belongs to the installed prepare generation.
-  Completion, interruption, or a ten-second dispatch deadline releases the
-  target hold to the native clock; the existing state poll observes the
-  monotonic deadline, so scheduling latency still applies. Sidecar loading
-  does not consume that deadline. Replacement, stop, release, and terminal
-  handling invalidate queued and active work before native cancellation.
-- Play, audio activation, polling, and seek completion share one native
-  playback-release guard: current play intent, matching ready item, open audio
-  gate, and no unresolved initial, queued, or active seek. Pause keeps the
-  latest seek target but prevents resume. Paused seeks publish `Paused`,
-  including their immediate progress report. Native `Playing` takes precedence
-  over predictive buffer flags and stale stall notifications; native waiting
-  or stalled zero-rate playback under play intent remains buffering/recovery.
-  Shared Play/Pause toggle uses durable intent during Loading/Buffering;
-  Playing pauses, and Idle/Paused/Failed/Completed plays. iOS Now Playing uses
-  that same callback.
-- The iOS player keeps `UIApplication.idleTimerDisabled = true` while player
-  content is composed (parity with Android's `keepScreenOn`), restoring it on
-  dispose. Without it the device auto-locks mid-playback, which backgrounds the
-  app and closes the non-PiP player.
-- `PlaybackAudioSession` (appleMain, shared by the AVPlayer and VLCKit
-  controllers) owns the Apple audio-session lifecycle: category `.playback` +
-  movie mode, off-main activation on every `prepare()`, and a short delayed
-  `setActive(false, NotifyOthersOnDeactivation)` on release gated to the
-  controller that actually activated (the eager AVPlayer controller released by
-  a backend swap never activated and must not deactivate). All session mutations
-  run on one serialized executor so a stale delayed deactivation can never land
-  after a newer activation. System interruptions (call/Siri/alarm) capture the
-  current play intent once and use an internal pause that preserves that capture
-  while clearing active play intent. A later public Pause or output-loss pause
-  revokes the capture. Repeated begin callbacks cannot restore revoked intent;
-  interruption end consumes it once and resumes only when iOS also reports
-  `shouldResume`. Replacement and release reset it. Its interruption and route
-  observers exist only while a current activation owner exists and deliver to
-  that captured owner on the main queue. An `oldDeviceUnavailable` route change
-  pauses through the normal controller path without recording interruption
-  intent; wired/USB/Bluetooth reconnection therefore never auto-resumes it.
+### Release AVPlayer seeks and startup
+
+- Dispatch the first ready-item seek immediately. Keep only the newest queued
+  target while a seek runs. Clamp to a known positive duration, including in
+  iOS Now Playing before its reporting callback. Explicit seeks disable
+  automatic wait-to-minimize-stalling and use a small tolerance. Prepare
+  restores the native waiting default.
+- Bind initial, queued and active seeks to the installed generation.
+  Completion, interruption or a ten-second dispatch deadline returns position
+  to the native clock. The existing poll checks the monotonic deadline, subject
+  to scheduling latency. Sidecar loading does not consume it. Replacement,
+  stop, release and terminal handling invalidate work before cancellation.
+- Release native playback only with current play intent, the matching ready
+  item, an open audio gate and no unresolved seek. Apply that guard from Play,
+  audio activation, polling and seek completion. Pause keeps the target,
+  prevents resume and reports `Paused` even on immediate seek reporting.
+- Native Playing overrides predictive buffer flags and stale stall
+  notifications. Native waiting or stalled zero rate with play intent remains
+  buffering/recovery. The shared Play/Pause toggle uses durable intent during
+  Loading/Buffering. Playing pauses. Idle/Paused/Failed/Completed plays. Now
+  Playing uses that same [player control](player-interactions.md#controls-overlay).
+
+### Keep the display and audio session active
+
+- Hold `UIApplication.idleTimerDisabled = true` while iOS player content is
+  composed and restore it on disposal. Auto-lock can otherwise close non-PiP
+  playback when the app backgrounds.
+- `PlaybackAudioSession` serves AVPlayer and VLCKit across Apple targets.
+  Set category `.playback` and movie mode. Activate off Main on every
+  prepare. Serialize all mutations, including delayed release
+  `setActive(false, NotifyOthersOnDeactivation)`. Only the actual activation
+  owner can deactivate, and newer activation invalidates the delayed work.
+- Keep interruption and route observers only while activated. Deliver to the
+  captured owner on Main. Interruption begin captures intent once and pauses
+  internally while clearing active intent. Public Pause or output loss revokes
+  that capture. Repeated begin cannot restore it. End consumes it once and
+  resumes only with `shouldResume`. Replacement and release clear it.
+  `oldDeviceUnavailable` uses normal pause, so reconnection cannot auto-resume.
+
+### Confirm VLCKit tracks, seeks and completion
+
 - Unified VLCKit 4 drives buffering from its typed progress callback and maps
   audio/text tracks from typed ordered lists with stable native IDs. Jellyfin
   identity remains ordinal/language/readback based; external subtitle IDs are
   excluded from embedded candidates, and requested activation is confirmed only
   by selected-track readback.
-- The VLCKit controller resolves terminal events through the **shared**
-  `VlcEndOfStreamEvidence`/`resolveVlcTerminalStatus` kernel, the same one the
-  Android and desktop VLC backends use (see [VLC terminal policy](playback-runtime.md#vlc-terminal-policy)). Unified
-  VLCKit 4 reports both natural completion and interruption as sticky `Stopped`.
-  The iOS controller classifies that edge as completion only when play intent is
-  still active, playback **provably progressed** beyond the prepare/resume/seek
-  baseline, and the max of native and last-published position is within 2 s of a
-  known duration. Otherwise an active session becomes `Paused` at its honest
-  last position; an explicit stop publishes no replacement status. Unknown
-  duration is deliberately insufficient completion evidence, so a stopped live
-  or unknown-length stream never auto-advances or marks watched. The
-  `VlcTerminalEventLatch` admits the sticky stopped transition once and is
-  re-seeded to the player's initial stopped level on every teardown. Failure
-  classification retains its separate, looser native-output latch.
-- VLCKit tears its native session down **off the main thread**. `stop()` joins
-  libvlc's input/decoder threads and destroys the vout through the main queue, so
-  running it on Main — with the drawable still attached — can stall for seconds
-  on a live HLS/transcode input or deadlock against the vout's own main-queue
-  work. The drawable is detached first, then the stop is handed to the IO
-  dispatcher; the generation bump, delegate detach, and field clearing stay
-  synchronous so late callbacks from the old session are already rejected. This
-  matches the Android LibVLC controller's teardown policy.
-- VLCKit publishes the requested target until transport settles: arrival near
-  an explicit target (or at/beyond a fresh-session resume target), then a later
-  clock advance under play intent; paused seeks settle on arrival. The
-  synthetic buffering hold then ends and the timeline follows native time,
-  even when displayed-picture statistics are unavailable. Genuine native
-  buffering remains authoritative. Arrival itself never proves playback
-  progress for natural-end classification; later native progression can.
-  Transport settlement also occurs on the existing twenty-second timeout and
-  survives Pause without re-pinning the old target.
-  Presentation readiness remains separate: `Ready`/`Presented` requires the
-  existing clock and picture evidence, and the bounded picture timeout retains
-  its diagnostic and PiP-admission rules. Transport settlement alone never
-  claims a displayed frame. Each transition has a generation-
-  local sequence and one timeout observation, so stale callbacks cannot clear a
-  newer hold or trigger its recovery. Without the pending hold the next native
-  time callback republishes the pre-seek clock and the bar travels target → old
-  → target. Ordinary in-player seeks remain uncoalesced; decoder work and
-  coalescing remain separate concerns. Transition boundaries emit bounded,
-  scrubber-allowlisted facts for the native clock/state, buffering boundary,
-  video-output presence, decoded/displayed/lost picture counters, published
-  timeline, progress latch, and terminal classification. They use the existing
-  Kermit writers: diagnostic collection controls in-app retention/upload and
-  verbose system logging controls the raw release platform sink. The internal
-  PiP content latch is deliberately separate from shared health capability: a
-  Ready transition admits it normally, and a counter-zero timeout admits it
-  only when VLCKit reports an active native video output. Neither case promotes
-  the unreliable counter into shared first-output health evidence. PiP does not report this
-  transition-pinned UI position to AVKit: its playback-time contract reads a
-  separately cached native VLC clock so the advertised time range describes the
-  sample-buffer stream that AVKit is actually presenting. VLCKit PiP skips bound
-  the relative request against that native clock and the canonical content
-  duration, then use VLCKit's completion-capable `jumpWithOffset`. An accepted
-  jump publishes a prepare-scoped host-seek snapshot before the resulting state
-  update for [shared health exclusion](playback-runtime.md#playback-health-and-guidance).
-  Generation-qualified PiP Play/Pause also publish a separate command snapshot
-  before dispatch when they start a playback attempt or clear play intent;
-  shared health consumes it under that same lifecycle contract. It is owner
-  admission, not proof of native success.
-  A generation-tagged single-flight gate consumes the system completion exactly
-  once from the native seek-finished callback; after matching the request token and native
-  session, it refreshes the cached native clock before invoking AVKit's
-  completion. The shared transition independently owns the target-pinned
-  timeline, buffering state, and picture-readiness evidence, and never blocks a
-  later native PiP skip once the previous native command has finished. Rejection,
-  bounded deadline, stop/release, Play replacement, and source replacement still
-  release the system completion safely on the iOS Main owner lane.
+- Apply the [shared VLC terminal policy](playback-runtime.md#vlc-terminal-policy)
+  to VLCKit 4's sticky `Stopped`. Completion requires active play intent,
+  progress beyond the prepare/resume/seek baseline, and the greater of native
+  and last-published position within 2 s of known duration. Otherwise an active
+  session pauses at its honest position. Explicit stop emits no replacement
+  status. Live or unknown duration cannot auto-advance or mark watched.
+  Admit the sticky edge once through `VlcTerminalEventLatch` and reseed it to
+  the initial stopped level on teardown. Failure retains
+  its separate, looser native-output latch.
+- Synchronously advance generation, detach delegate and drawable, and clear
+  session fields before dispatching native stop to IO. Native stop joins input
+  and decoder threads and destroys vout on Main. Calling it on Main can stall
+  live HLS/transcode teardown or deadlock with the vout.
+- Keep ordinary seeks uncoalesced. Pin the target until native arrival near it
+  (at or beyond it for fresh resume), then later clock advance under play
+  intent. Paused seeks settle on arrival. The twenty-second timeout also
+  settles transport and Pause cannot re-pin it. Genuine native buffering
+  stays authoritative. Arrival alone does not qualify as natural-end progress.
+- Require clock and picture evidence for `Ready`/`Presented`. Keep one
+  timeout observation per generation-local transition sequence. Stale
+  callbacks cannot clear a newer hold or initiate recovery. See
+  [VLCKit transition evidence](diagnostics.md#apple-vlckit-transition-evidence).
+- PiP admission normally follows Ready. A zero-counter timeout admits PiP
+  only with active native video output. Neither proves shared first output.
+  AVKit reads a cached native VLC clock and duration independently of the
+  target-pinned timeline. Bound relative skips against that clock and
+  canonical duration, then use `jumpWithOffset`.
+- Publish an accepted PiP skip's prepare-scoped host-seek snapshot before its
+  state update. Publish a separate generation-qualified command snapshot
+  before PiP Play/Pause dispatch when starting an attempt or clearing play
+  intent. Both qualify [shared health exclusion](playback-runtime.md#playback-health-and-guidance)
+  by ownership. Neither proves native success.
+- Allow one PiP skip in flight until matching native seek-finished callback.
+  Check token and session, refresh the native clock, and complete AVKit once.
+  A pending UI transition does not block the next native skip. Rejection,
+  deadline, stop/release, Play replacement and source replacement release the
+  completion on Main.
+
 - VLCKit failures are classified `Network` only when the media parse failed or
   timed out before playback ever progressed; everything ambiguous stays
   `Unknown` (fallback-ladder eligible). Never guess Decoder/UnsupportedMedia.
-- Apple controllers supply buffering/startup state and only the first-output
-  evidence their measurement capabilities support. Neither supplies shared
-  dropped-frame health measurements. VLCKit's native cumulative lost-picture
-  total combines output losses with some pre-queue picture failures. It remains
-  a generic best-effort count; the output-only count is unknown. Sampling occurs
-  every fourth state update at a variable cadence. Assigning media to each fresh
-  native player creates the zeroed statistics snapshot before app reads. The
-  wrapper exposes no availability result, and native allocation-failure handling
-  is not qualified. Initial zeros and repeated totals establish neither output,
-  freshness nor a drop rate. First-output measurement remains unreliable.
-  Shared actionable guidance follows [quality policy](playback-policy.md#quality-semantics)
-  and [runtime health](playback-runtime.md#playback-health-and-guidance), including
-  budget, identity and output-reliability gates. Controllers never change quality
-  themselves; host checks do not establish device acceptance.
+- Apple controllers supply buffering/startup state and supported first-output
+  evidence, with no shared dropped-frame measurements. See
+  [VLCKit counter limits](diagnostics.md#apple-vlckit-transition-evidence) and
+  [runtime health](playback-runtime.md#playback-health-and-guidance) for the
+  identity, budget and output gates on actionable guidance. Controllers never
+  change quality. Host checks do not establish device acceptance.
+
+### Publish Now Playing metadata and commands
+
 - iOS and macOS share the Now Playing snapshot publication policy:
   title/series/duration/status and configured playback-speed changes push full
   metadata, while ordinary position ticks remain suppressed. A speed change in
@@ -146,52 +108,54 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   play/pause/toggle/skip±15s/change-position commands; they hop to the main queue
   and route through ViewModel callbacks so remote seeks honor transcode-window
   restart and reporting rules. Android and non-macOS desktop actuals are no-ops.
-- AVPlayer advertises AV1 direct play only with hardware decode support;
-  VLCKit uses its separate VLC-family codec declarations. Unsupported extreme
-  sources should fail cleanly rather than stall.
-- The [VLCKit 4.0.0a25 pin](../../scripts/vlckit-bundle/manifest-4.0.0a25.txt)
-  has a compiled avcodec route to registered libavcodec decoders for ALAC and
-  the declared `pcm_*` names except `pcm_dvd`, across the four required iOS/tvOS
-  frameworks (six architectures). This establishes an available route, not the
-  module VLC selects. It does not qualify container/demuxer routing, sample
-  format, channel count or audible playback; the server profile still imposes
-  no channel-count ceiling for these VLCKit inputs. Other codec entries and the
-  native `pcm_dvd` route remain unqualified for this pin. On pin changes,
-  requalify the module list, audio fourcc table, codec list and descriptors on
-  every required slice; watchOS and visionOS were not checked.
+- Use the independent AVPlayer and VLCKit [capability profiles](#ios).
+  Unsupported extreme sources should fail cleanly.
+
+### Qualify the VLCKit pin
+
+The [VLCKit 4.0.0a25 pin](../../scripts/vlckit-bundle/manifest-4.0.0a25.txt)
+provides compiled avcodec routes for ALAC and declared `pcm_*` names except
+`pcm_dvd`, across four required iOS/tvOS frameworks and six architectures.
+The route establishes registered decoder availability. Selected module,
+container/demuxer routing, sample format, channels and audible output require
+separate evidence. The server profile imposes no channel ceiling for these
+inputs. Other entries and native `pcm_dvd` remain unqualified. On pin changes,
+recheck the module list, audio fourcc table, codec list and descriptors on every
+required slice. WatchOS and visionOS are outside this evidence.
+
+### Select the iOS backend
+
 - On iOS, AVPlayer is the recommended fresh-install default. Auto remains an
   explicit user choice and may route a source to VLCKit when AVPlayer cannot
   direct play it. VLCKit is labeled beta in Settings; its Picture in Picture
   integration is experimental and seeking may close PiP or interrupt playback.
   This disclosed limitation does not change foreground playback planning or
   silently disable the user's PiP preference.
-- Session restore uses the persistent Apple plaintext store. AVPlayer retains its
-  player-layer PiP controller. VLCKit uses its public drawable, PiP drawable,
-  media-controller, and window-controller protocols on the retained native
-  surface; it does not discover private layers or own an AVKit sample-buffer
-  controller. The surface binds the current prepare generation even when Compose
-  creates it after native prepare. Only a confirmed native started callback
-  suppresses background shutdown; enabled/supported/controller availability and
-  failed or denied starts are not active PiP. Both paths share the identity-bound
-  coordinator: restore keeps the route open, close-without-restore closes it,
-  and source replacement invalidates stale window callbacks. VLCKit exposes
-  native play/pause, completion-safe relative skip through the canonical
-  absolute seek transition, cached duration/time, and linear playback for
-  non-seekable media through that public contract.
-  Direct-play subtitle subpictures remain a separate UIKit overlay and do not
-  appear in PiP; burned-in transcode subtitles remain visible as video pixels.
-  The AVPlayer layer observes distinct prepare epochs and replaces native
-  player/PiP ownership only when the exact controller, AVPlayer, or prepare
-  epoch changes. Gravity, PiP-enabled and linear-playback policy changes do not rebind;
-  an immutable delegate retains each retired binding's epoch for any already
-  queued native callback. AVPlayer PiP requires linear playback when the installed
-  plan is Transcode and the controller restarts streams for seeking. Set that
-  policy before automatic PiP registration, update it on the retained binding,
-  and clear it on disposal. Native transcode PiP seeking is disabled; direct-play
-  seeking and play/pause retain their existing controls. VLCKit's public-protocol
-  integration and disclosed PiP limitations remain separate.
-- Diagnostics include sanitized player/wait/buffer/error/access state and never
-  include URLs, auth headers, or tokens.
+
+### Bind iOS Picture in Picture
+
+- Restore sessions from the persistent Apple plaintext store. AVPlayer uses
+  its player-layer PiP controller. VLCKit uses the public drawable, PiP
+  drawable, media-controller and window-controller protocols, without private
+  layer discovery or app-owned AVKit sample-buffer control. Bind the current
+  generation even when Compose creates the drawable after prepare.
+- Suppress background shutdown only on confirmed native PiP start.
+  Enabled/supported/controller availability, denial and failure are insufficient.
+  The shared identity-bound coordinator keeps the route on restore, closes it
+  on un-restored close, and invalidates stale window callbacks on replacement.
+- Use native VLCKit play/pause, completion-safe relative skip through the
+  canonical absolute transition, cached duration/time and linear playback for
+  non-seekable media. Direct-play subtitle subpictures remain in UIKit outside
+  PiP. Burned-in subtitles remain visible.
+- Rebind AVPlayer/PiP only when the exact controller, native player or prepare
+  epoch changes. Keep gravity, PiP enabled and linear-policy updates on that
+  binding. Retired immutable delegates retain their captured epoch.
+- Require linear AVPlayer PiP for installed Transcode plans that restart on
+  seek. Apply before automatic registration, update on the retained binding
+  and clear on disposal. This disables native transcode seeking. Direct-play
+  seek and play/pause remain available.
+- Capture only sanitized player/wait/buffer/error/access state. See
+  [diagnostic privacy](diagnostics.md#diagnostics-logging-and-privacy).
 
 ## tvOS native player
 
@@ -208,42 +172,43 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   unexposed fields from the latest observed settings; the shared store's
   asynchronous startup/default-state semantics remain unchanged. These controls
   do not modify offline VLC's saved plan or an already prepared player.
-- Online tvOS playback resolves AVPlayer or VLCKit through the shared backend
-  policy and uses the Apple-family controller behind `PlayerController`
-  contract; `TvPlaybackSessionPresenter` (shared-tvos) owns plan -> prepare ->
-  play, executes `PlaybackSessionRecoveryPolicy` decisions (including the
-  one-shot runtime network retry and typed activation fallbacks), owns
-  transcode-seek restart, and retains the [ordered reporting contract](playback-runtime.md#progress-reporting).
+- Resolve online AVPlayer or VLCKit through [backend selection](playback-runtime.md#backend-selection).
+  The Apple-family controller implements `PlayerController`. The shared-tvos
+  `TvPlaybackSessionPresenter` owns plan, prepare, play, transcode-seek restart,
+  and applies `PlaybackSessionRecoveryPolicy`, including the one-shot network
+  retry and typed activation fallbacks. See
+  [session recovery](playback-runtime.md#error-and-audio-recovery) and
+  [ordered reporting](playback-runtime.md#progress-reporting).
+
 - `TvPlaybackSessionPresenter` keeps native position and buffer samples for
   reporting and recovery. Its outward state displays the requested position
   during a replacement-seek hold. The Swift watch projection suppresses changes
   limited to clock fields; semantic boundaries emit the complete current state.
-- AVPlayer playback uses `AVPlayerViewController`. Its transport drives AVPlayer
-  directly. The native host forwards explicit rate-change notifications through
-  the current player/item/plan identity and a captured transport epoch to update
-  controller play intent without
-  repeating the native command. System interruption/background reasons are
-  excluded; unchanged intent is a no-op. Internal transport changes advance the
-  epoch before native commands, rejecting queued notifications from the old
-  observer. During replacement-seek loading, AVKit interaction is blocked while
-  the retained host and spinner remain visible; the physical Play/Pause command
-  updates durable intent, which also drives the transport label. An explicit pause publishes `Paused`
-  and preserves it through startup or stalls until play is requested again.
-  The controller retains readiness/stall recovery for active play intent and
-  pause-qualified seek completion. Free scrubbing remains disabled
-  for transcode plans via
-  `requiresLinearPlayback` — a system-UI seek outside the produced window would
-  bypass the Kotlin transcode-restart path and wedge AVPlayer.
-- Track/quality selection rides `transportBarCustomMenuItems` over the shared
-  option builders (`audioOptions`/`subtitleOptions`/`qualityOptions`) with the
-  PlayerViewModel local-switch-vs-replan rules and durable subtitle intent
-  (stored intent validated against options, invalid entries deleted — the intent
-  store is device-local — then preferred language, default track, Off). Menus
-  render confirmed activation truth, never pending requests; a separate local
-  selection intent keeps Off available while local activation is pending. They
-  rebuild only on a menu-configuration key (plan epoch + track lists + confirmed selections +
-  bitrate), never per position tick. Settings and the in-player menu share the
-  same quality ladder so defaults always match a rung.
+
+### Route native tvOS transport and menus
+
+- `AVPlayerViewController` drives AVPlayer directly. Forward explicit
+  rate-change notifications to controller intent only for the current
+  player/item/plan and captured transport epoch, without sending another
+  native command. Ignore interruption/background reasons and unchanged intent.
+  Advance the epoch before internal native commands to reject queued old events.
+- During replacement-seek loading, keep the host and spinner visible and block
+  AVKit interaction. Physical Play/Pause updates durable intent and the transport
+  label. Publish explicit Pause as `Paused` and retain it through startup or
+  stalls until Play. Keep active-intent readiness/stall recovery and
+  pause-qualified seek completion. Set `requiresLinearPlayback` on transcodes
+  so system scrubbing cannot bypass Kotlin's stream restart.
+- Build `transportBarCustomMenuItems` from shared
+  `audioOptions`/`subtitleOptions`/`qualityOptions` and use the ViewModel's
+  local-switch/replan rules. Validate stored device-local subtitle intent
+  against the options and delete invalid entries. Then use preferred language,
+  default track or Off. Render confirmed activation. Keep Off available
+  through separate local intent while activation is pending. Rebuild only when
+  the menu key changes. It includes player identity, plan epoch, track lists
+  and confirmed selections, quality choices and selected bitrate, active
+  segment, Up Next visibility and local subtitle selection. Position ticks alone
+  leave menus intact. Settings and in-player menus share the same quality ladder.
+
 - Healthy remote changes use the proposal contract in
   [playback policy](playback-policy.md#quality-semantics), retaining
   installed playback on eligible planner rejection. A passive typed notice
@@ -251,53 +216,59 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   It does not block interaction or unmount AVPlayer, and waits behind higher
   priority surfaces. Retry, item start and close clear it; a local-subtitle
   unavailable notice created by startup or repair survives its own install.
-- Chapters render as `AVNavigationMarkersGroup` on the player item; segment
-  skipping honors the per-type `SegmentSkipPolicy` (`contextualActions` for Ask,
-  presenter-driven once-per-item auto-skip while Playing, ordered after the
-  Start report). A verified natural completion starts the normalized shared
-  0–60 second next-up delay (default 10); a pre-end suggestion never starts it.
-  While the chronological queue is pending, verified completion retains the host
-  until that identity-qualified request settles. A next item starts next-up;
-  an empty or failed result ends playback. Item, queue-order and launch-generation
-  identity qualify countdown/dismissal.
-  Manual selection, queue changes, close, or background cancel it. The autoplay
-  preference is read at each item start; a disabled preference prevents that
-  item's countdown. Dismiss suppresses automatic advance for that completion while
-  preserving manual Next. The player remains mounted while countdown or
-  still-watching owns completion. The shared `PlayerStillWatchingState` gates
-  three consecutive automatic advances; manual navigation resets it.
-  Item-scoped AVKit decorations re-apply on plan-epoch changes. Queue changes
-  invalidate in-flight loads/replans and clear outgoing track menus. Committed
-  manual navigation stops the outgoing engine, retaining its final position for
-  ordered Stop reporting. A failed replacement stays authoritative until a valid
-  new prepare; stale controller updates cannot replace it.
+
+### Advance the tvOS queue
+
+- Reapply item-scoped AVKit decorations on each plan epoch. Render chapters on
+  the player item as `AVNavigationMarkersGroup`. Use the segment type's
+  `SegmentSkipPolicy`. Ask uses `contextualActions`. AutoSkip seeks once per
+  segment per item while Playing, after the presenter reports Start.
+- Start next-up on verified natural completion only. Use the shared 0–60
+  second delay (default 10). If the chronological queue is pending, retain
+  the host until the identity-qualified result arrives. A next item starts
+  next-up. Empty or failed results end playback.
+- Qualify countdown and dismissal with item, queue-order and launch-generation
+  identity. Manual selection, queue change, close or background cancels.
+  Read autoplay at item start. Disable the countdown when autoplay is off.
+  Dismiss suppresses that completion's auto-advance and preserves manual Next.
+- Keep the host mounted during countdown or still-watching. Use
+  `PlayerStillWatchingState` to gate three consecutive automatic advances.
+  Manual navigation resets the gate.
+- Queue changes invalidate loads/replans and clear outgoing track menus.
+  Committed manual navigation stops the engine and retains its final position
+  for ordered Stop. Keep a failed replacement authoritative until valid
+  prepare. Stale controller state cannot replace it.
+
+### Close or recover the native tvOS session
+
 - A failed detail fetch surfaces `PlaybackError.Network`; `UnsupportedMedia` is
   reserved for a successful detail response with no usable media version.
 - Backgrounding closes the playback presenter (final Stop report + release) via
   SwiftUI scene phase; route dismissal does the same via `onDisappear`.
-- tvOS shares `PlaybackAudioSession` through the appleMain
-  `AppleAVPlayerController`: playback session activation/deactivation and
-  interruption pause/conditional-resume now apply on tvOS too. The tvOS
-  presenter consumes the typed Auto/Original/Fixed policy,
-  current-playback choices, runtime Auto recovery state, and first-output bridge.
-  SwiftUI renders a persistent, dismissible action overlay above AVKit controls;
-  it does not choose a stream or mutate native transport directly. Now Playing
-  remains system-player owned.
-- tvOS executes the same shared exact-stream one-shot Encode decision as shared
-  UI, including initial missing-response and runtime activation recovery,
-  position and play/pause preservation, ordered Stop reporting, and stale/stop
-  invalidation. Final failure stays nonfatal with no subtitle selected.
-- Offline playback uses `TvOfflinePlaybackPresenter`, the same core offline
-  plan construction as shared UI, and the required Apple VLC controller. Only
-  persisted snapshot metadata, local tracks, chapters, and local progress enter
-  this path; no detail, PlaybackInfo, image, segment, queue, or reporting calls
-  occur and no online fallback is attempted. The presenter applies saved audio
-  and subtitle activation targets before playback, reasserts embedded selections
-  and Off, and retains artifact-qualified identity for downloaded sidecars. VLC
-  attaches sidecars only through the validated offline lease; a trusted leased
-  sidecar starts pending activation without requiring a remote subtitle asset.
-  Menu checkmarks follow confirmed activation. The native VLC host provides
-  play/pause, seek, progress and supported controls over the retained drawable.
+- Use the shared Apple audio session for interruption and route changes.
+  SwiftUI renders the persistent dismissible action above AVKit controls and
+  preserves Siri Remote focus. The presenter owns typed quality, current
+  playback choices, Auto recovery and the output bridge. Now Playing stays
+  system-player owned. See [overlay layering](ui.md#player-overlay-layers).
+- Use the shared exact-stream one-shot Encode decision for initial missing
+  response and runtime subtitle activation. Preserve position, play intent
+  and ordered Stop reporting. Invalidate on stale work or stop. Final failure
+  is nonfatal with no selected subtitle. See
+  [shared recovery](playback-runtime.md#error-and-audio-recovery).
+
+### Keep offline playback local
+
+- `TvOfflinePlaybackPresenter` loads the account-qualified download, builds
+  the shared offline plan with `buildOfflinePlaybackPlan`, and requires VLC.
+  Use persisted metadata, local tracks/chapters and local progress only.
+  No detail, PlaybackInfo, image, segment, queue, reporting or online fallback.
+  Apply saved track targets before playback, reassert embedded selections and
+  Off, and retain the downloaded sidecar's artifact-qualified identity.
+  Attach only through the validated lease. A trusted leased sidecar starts
+  pending without a remote subtitle asset. Menus show confirmed activation.
+
+### Expose supported advanced controls
+
 - Advanced controls expose confirmed speed, supported text subtitle style,
   AVKit surface sizing, and sanitized diagnostics. Timing and VLC surface sizing
   are unavailable. Apple VLC timing and sizing are unimplemented adapter
@@ -317,7 +288,8 @@ Apple capability reads use a launch-frozen, Main-captured
 false). A true snapshot permits HDR10/HLG only for Apple-claimed HEVC and
 hardware-decodable AV1; H.264 stays SDR and Dolby Vision stays false. Later
 reference-mode, mirroring or external-display changes do not refresh it.
-AVPlayer rejects interlacing for every codec and requires HEVC `hvc1|dvh1` at
+AVPlayer advertises AV1 direct play only with hardware decode support. It
+rejects interlacing for every codec and requires HEVC `hvc1|dvh1` at
 no more than 60 fps. H.264/AV1 do not inherit those HEVC conditions. VLCKit's
 separate engine profile accepts `hev1`/`dvhe` and deinterlacing without importing
 AVPlayer's probe or conditions; it claims no HDR. Multichannel declarations do
@@ -347,20 +319,13 @@ decoder evidence.
 
 ## tvOS native playback
 
-tvOS uses native SwiftUI player hosts over shared Kotlin presenters.
-`TvPlaybackSessionPresenter` resolves the same typed policy, keeps player
-choices session-only, and consumes the same session-recovery and Auto-recovery
-kernels as the Compose player. The
-AVPlayerViewController host qualifies layer availability and ready-for-display
-observations against player, item, plan and native prepare identity before
-changing observer state. An observed layer enables reliable first-output health
-evidence; availability alone does not mean a frame was presented. Missing or
-retired layers remain unavailable. The transport callback epoch is separate.
-SwiftUI
-renders persistent dismissible actions above the AVKit controls without
-rebuilding transport menus on playback ticks or stealing Siri Remote focus;
-the presenter controls any replan. Simulator success is not Apple TV hardware
-decode, PiP, remote, or presentation evidence.
+<a id="why"></a>
+
+Qualify AVPlayer layer availability and ready-for-display observations by player,
+item, plan and native prepare. Availability admits first-output observations,
+while presentation requires a ready-for-display signal. Missing or retired
+layers remain unavailable. Keep the transport callback epoch independent.
+Simulator success leaves Apple TV decode, PiP, remote and presentation unverified.
 
 tvOS publishes `playerInstalled` only after Main installs the concrete
 controller, creates reporting from that controller state flow, and attaches
@@ -376,15 +341,9 @@ Playback Controls exposes a session-only Player menu for available AVPlayer/VLC
 choices. Switching retains the old owner through candidate/planning validation,
 then transfers native host, reporting and health ownership under the installation
 guard; see [backend switching](playback-policy.md).
-`TvOfflinePlaybackPresenter` loads the
-account-qualified local download and shared `buildOfflinePlaybackPlan`, requires
-VLC, and updates local progress without online planning or reporting. The
-MainActor native model watches exactly one presenter and mounts the host for its
-installed backend: AVKit for AVPlayer, or a controller-owned VLC drawable with
-native transport for online and offline VLC. The Apple engine owns leases and native teardown; Swift never
-resolves artifact paths. Queue/countdown and native panel behavior are owned by
-[native tvOS playback](#tvos-native-player) and
-[ui.md](tvos-ui.md#native-tvos-screens).
-
-<a id="why"></a>
-See native lifecycle, transport and evidence rules above.
+The MainActor model watches one presenter and mounts the installed backend.
+AVPlayer uses AVKit. Online and offline VLC use the controller-owned retained
+drawable with native play/pause, seek, progress and supported controls. The
+Apple engine owns leases and teardown. Swift never resolves artifact paths.
+See [queue, countdown and panels](#tvos-native-player) and
+[native tvOS screens](tvos-ui.md#native-tvos-screens).

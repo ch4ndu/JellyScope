@@ -2,43 +2,39 @@
 
 ## Stack Target
 
-- Kotlin Multiplatform Compose targets Android TV, Android mobile, iOS, and JVM
-  desktop. tvOS is a native SwiftUI shell over shared Kotlin because Compose
-  Multiplatform publishes no tvOS UI target. Android TV and mobile are primary;
-  iOS/desktop reuse the shared app root, and tvOS uses `shared-tvos` presenters.
-- Shared UI uses Compose Multiplatform where stable. Koin provides DI, Ktor sits
-  behind the app API facade, kotlinx.serialization maps JSON, Coil 3 loads
-  images, Kotlin time APIs own time logic, and `kotlin.test` serves shared tests.
-- Playback stays platform-native: Android Media3/ExoPlayer with approved decoder
-  extensions, project-owned Android mpv and LibVLC bridges, desktop libmpv and
-  LibVLC bridges, and native Apple playback. Android and desktop mpv are separate
-  integrations. Exact native inputs and provenance belong to
-  [Android Native Dependencies](../operations/android-native-dependencies.md)
-  and [Licensing And Distribution](../operations/licensing-and-distribution.md).
+Android TV and mobile are the primary Kotlin Multiplatform Compose targets.
+iOS and JVM desktop reuse the shared app root. Compose publishes no tvOS UI
+target, so tvOS uses SwiftUI over `shared-tvos` presenters.
+
+Use Koin for DI, Ktor behind the API facade, kotlinx.serialization for JSON,
+Coil 3 for images, Kotlin time APIs and `kotlin.test` for shared tests.
+
+Keep playback native. Android uses Media3/ExoPlayer with approved decoders or
+its own mpv/LibVLC bridges. Desktop uses separate libmpv/LibVLC bridges. Apple
+uses native playback. See [native inputs](../operations/android-native-dependencies.md)
+and [licensing and distribution](../operations/licensing-and-distribution.md).
+
+<a id="why"></a>
 
 ## Layering
 
-- Data owns API clients/DTOs, transport queries, caches, settings stores,
-  repositories, and platform data adapters. Remote models map to domain before
-  ViewModels or UI. Jellyfin, Seerr and OpenSubtitles calls remain behind their API and
-  repository facades.
-- Domain owns models, mapping, read UseCases, write/side-effect Actions, search
-  projection, playback planning, and decision protocols consumed by presentation.
-  Session-removal authorization, download outcomes, subtitle-selection identity,
-  visible Related projection, and mapped playback failures are domain contracts.
-- Settings values such as `AppColorThemeId` and `PlaybackPreferences` are domain
-  models persisted by data stores. Raw mutable bytes and wire DTOs remain data-owned.
-- Each screen ViewModel injects UseCases/Actions, never repositories or settings
-  stores. It owns screen state, pagination, selection, and screen-specific rows.
-  It does not construct transport queries such as `ItemsQuery`.
-- UI renders supplied state and sends events. Filtering, sorting, grouping,
-  mapping, row packing, and playback decisions stay in domain/ViewModels.
-  State-holder composables may collect state/effects; plain content takes
-  immutable state and callbacks.
-- Platform players consume `PlaybackPlan` and publish app-owned control, state,
-  progress, diagnostics, and failures. They do not choose Jellyfin stream policy
-  or expose native APIs to UI/ViewModels.
-- Platform code stays behind app interfaces or narrow `expect`/`actual` seams.
+- Data owns API clients, DTOs, transport queries, caches, stores, repositories
+  and platform data adapters. Keep Jellyfin, Seerr and OpenSubtitles behind
+  their facades. Map wire models before they reach presentation.
+- Domain owns models, mapping, read UseCases, side-effect Actions, search and
+  playback decisions, including session-removal authorization, download outcomes,
+  subtitle selection, visible Related groups and mapped playback failures.
+  Keep `AppColorThemeId` and `PlaybackPreferences` in domain. Data persists
+  settings and owns mutable wire bytes and DTOs.
+- Inject UseCases/Actions into each ViewModel. Keep screen state, paging,
+  selection and screen-specific rows there. Keep repositories, stores and
+  transport queries such as `ItemsQuery` below it.
+- UI collects state/effects and sends events. Pass immutable state and callbacks
+  to plain content. Keep filtering, sorting, grouping, mapping, row packing
+  and playback decisions in domain/ViewModels.
+- Pass `PlaybackPlan` to platform players. Return app-owned controls, state,
+  progress, diagnostics and failures through interfaces or narrow
+  `expect`/`actual` seams. Shared policy chooses the Jellyfin stream.
 
 Refetchable cache data may use a documented destructive alpha migration/reset.
 Durable user-authored state requires an explicit migration. Server/account stores
@@ -46,21 +42,18 @@ must register for the correct cleanup boundary. New repositories, UseCases,
 Actions, ViewModels, and platform implementations must be registered in DI; add a
 focused fake only when justified by [the test policy](workflow.md#5-selective-tests).
 
-Execution follows one dispatcher contract:
+### Dispatchers and cancellation
 
-- Network, database, and file work uses the injected project IO dispatcher,
-  which maps to `Dispatchers.IO` on Android/JVM and currently to
-  `Dispatchers.Default` on Apple. The pinned coroutines library also exposes
-  Native `Dispatchers.IO`; that does not change this app policy.
-- CPU-heavy decode, mapping, sorting, grouping, ranking, and playback planning
-  uses the injected Default dispatcher.
-- `viewModelScope.launch {}` starts on `Main.immediate`. tvOS presenters use
-  injected `Dispatchers.Main`, which is not the immediate dispatcher. Keep
-  `_state.update` and cheap bounded transforms on Main; calculate expensive
-  values before the update. Repositories guarantee their own off-Main work, so
-  callers do not wrap repository calls again.
-- Suspending work uses `runCatchingCancellable` or explicitly rethrows
-  `CancellationException`; ordinary `runCatching` is limited to synchronous
+- Use injected IO for network, database and files. It maps to `Dispatchers.IO`
+  on Android/JVM and currently `Dispatchers.Default` on Apple, even though
+  the pinned library exposes Native `Dispatchers.IO`.
+- Use injected Default for heavy decode, mapping, sorting, grouping, ranking
+  and playback planning. Repositories dispatch their own work.
+- `viewModelScope.launch {}` starts on `Main.immediate`; tvOS presenters use
+  injected `Dispatchers.Main`. Keep `_state.update` and cheap bounded
+  transforms on Main. Compute expensive values before the update.
+- Use `runCatchingCancellable` for suspending work or rethrow
+  `CancellationException`. Reserve ordinary `runCatching` for synchronous
   parsing and best-effort platform guards.
 
 Local subtitles use `LocalSubtitleFileStore`. Room stores metadata and selection;
@@ -124,9 +117,7 @@ State rules:
   state. OpenSubtitles search/progress/quota are dialog state; successful install
   is a buffered one-shot, while assets and reconciliation remain durable Room data.
 
-Review replay, fan-out, buffering, `.value`, atomicity, stable sharing, and event
-loss. Plain content must remain independent of ViewModels, repositories, and
-navigation controllers.
+Plain content must remain independent of ViewModels, repositories, and navigation controllers.
 
 <a id="presentation-mvi-coverage-and-boundaries"></a>
 <a id="find-mvi-pilot"></a>
@@ -152,14 +143,11 @@ navigation controllers.
 <a id="native-tvos-online-playback-mvi-slice"></a>
 ### Presentation ownership
 
-Shared Compose, Android TV, launcher and native tvOS presentation accept typed
-inputs and use pure reducers for state transitions. Credential-bearing inputs must
-not generate string representations exposing their payloads; retain a plain-class
-or explicitly redacted representation. ViewModels/presenters retain
-jobs, request generations, locks, persistence, effects and cancellation; reducers
-perform no I/O. Evaluate live admission facts inside atomic update retries.
-Independent lifetimes remain independent even when UI projects one operation
-phase: a state record cannot replace synchronization, cleanup or queued receipts.
+Use typed inputs and pure reducers in shared Compose, Android TV, launcher and
+tvOS. Use plain classes or redacted representations for credentials.
+ViewModels/presenters own jobs, generations, locks, persistence, effects and
+cancellation. Recheck live admission facts on every atomic update retry. Keep
+synchronization, cleanup and queued receipts independent of projected UI phase.
 
 Player asset selection returns synchronous acceptance; Kids launch admission
 remains typed, suspending and cancellable through installation. Catalogue selection
@@ -172,14 +160,13 @@ unchanged lists. Source-level skipping opportunities require runtime measurement
 before claiming performance gains. Player position and diagnostics remain separate
 hot observations; controller projection preserves current diagnostics.
 
-Async completion must match its request/item/account authority. Cancellation alone
-is insufficient where callbacks or atomic retries can overlap. Persist against
-latest user intent; independently loaded shelves and optimistic mutations must
-survive unrelated refreshes. Pagination retains consumed server offsets and retry
-latches. Silent refresh preserves content during loading/failure and replaces it
-on successful empty results. Feature-specific contracts belong to [UI](ui.md),
-[accounts](accounts-and-persistence.md), [API/cache](api-and-caching.md),
-[downloads](downloads.md), [Kids](kids-viewing.md) and [runtime](playback-runtime.md).
+Match async completions to request, item and account even when cancelled work
+can still call back. Persist the latest intent. Keep independently loaded
+shelves and optimistic mutations across unrelated refreshes. Preserve consumed
+offsets and retry latches. Silent refresh keeps content during loading and
+failure and applies successful empty results. See [UI](ui.md), [accounts](accounts-and-persistence.md),
+[API/cache](api-and-caching.md), [downloads](downloads.md), [Kids](kids-viewing.md)
+and [runtime](playback-runtime.md) for feature rules.
 
 Find submission returns a synchronous receipt used by Android TV's request-qualified
 focus handoff. Shared typing drives search and IME commits history; TV submission
@@ -245,20 +232,28 @@ mechanics, keys/prefixes, and cleanup. Extract only identical decoding; keep
 platform/default policy at call sites. Composite formats such as
 `SavedLibrarySortCodec` remain dedicated codecs with malformed-input coverage.
 
-Use an injected app interface for meaningful behavior, fakes, lifecycle/setup,
-multiple implementations, players, stores, downloaders, and OS integrations.
-Use a narrow `expect`/`actual` function/property/factory for tiny single-platform
-facts. Avoid expected classes where simpler seams work. Entry points construct
-implementations and provide app identity through DI; common code never locates
-native services. Native callbacks and failures cross as app-owned state/events.
+Inject app interfaces for meaningful behavior, fakes, lifecycle, setup and
+multiple implementations, including players, stores, downloads and OS services.
+Use small `expect`/`actual` functions, properties or factories for isolated
+platform facts. Prefer these over expected classes when sufficient.
+Entry points construct implementations and inject app identity. Common code
+receives native services through interfaces and never looks them up. Expose
+native callbacks and failures as app-owned state and events.
 
-Entry-point responsibilities:
+<a id="android-playback-integration"></a>
+
+### Android playback
+
+See [Android backend integration](android-playback.md#android-mpv-backend).
 
 - Android mobile wires Media3/mpv/LibVLC, secure storage, filesystem,
   notifications, callback-owned MediaSession, and PiP. TV provides its own
   shell but reuses Android player/surface/audio-focus/backend bridges. Android
   backend order and mpv's API-26 availability follow the
   [playback runtime backend policy](playback-runtime.md#backend-selection).
+
+### iOS, desktop and tvOS entry points
+
 - iOS wires AVPlayer/VLCKit, settings/session storage, and Apple lifecycle. App
   credentials/preferences use app-owned `NSUserDefaults`; designated data stays
   in Room. Application credentials do not use Keychain.
@@ -315,6 +310,8 @@ Related groups/loading and does not own that stream.
 ### Desktop libmpv boundary
 
 See [desktop playback](desktop-playback.md#desktop-libmpv-boundary).
+
+<a id="playback-contracts"></a>
 
 ### Playback bridge rules
 
@@ -377,12 +374,11 @@ pipeline and backend comparison. These source boundaries enforce it:
 - PiP/MediaSession call ViewModel-owned `PlayerPlatformCommandCallbacks`.
   `BackendMediaSessionPlayer` projects backend-neutral state; raw players do not
   cross the platform boundary.
-- Each user-visible failure, blocked action, degraded path, or fallback records
-  closed decision inputs, stage, outcome, and safe exception class/result code,
-  with enough bounded transitions and surface milestones to reconstruct cause.
-  Never log URLs, headers, tokens, paths, identities, messages, stacks, or raw
-  payloads. Detailed [track](subtitles.md), [recovery](playback-runtime.md), and
-   [profile](playback-policy.md) mapping has separate owners.
+- For failure, blocked actions, degradation and fallback, follow
+  [first-capture diagnostics](workflow.md#first-capture-diagnostics) and
+  [diagnostic privacy](diagnostics.md#diagnostics-logging-and-privacy). Record
+  closed inputs, outcome, safe exception class or result code, and enough
+  bounded transitions and surface milestones to reconstruct cause.
 
 ### Other bridges
 
@@ -399,40 +395,39 @@ Shared Detail uses `AmbientColorExtractor` over Coil `Image`. Android may use
 Palette internally; other platforms may return null. Shared UI imports no Android
 graphics/resources. Model capabilities explicitly instead of inferring platform.
 
-Bridge review checks: highest valid source set, narrow seam, contained vendor
-types, centralized setup, and a common-fake path without native bootstrapping.
+Bridge review must include a common-fake path without native bootstrapping.
+
+<a id="platform-strategy-and-sharing"></a>
 
 ## Platform Strategy
 
-Share models, contracts, and UI at the highest valid source set. Keep shells
-separate where navigation, focus, lifecycle, player, or packaging differs.
-Android TV/mobile share playback without phone navigation assumptions; Apple and
-desktop keep native integration behind app-owned bridges. Current platform claims
-live in `README.md`; owning guides state stable limitations and required
-validation criteria.
+Keep separate shells where navigation, focus, lifecycle, playback, or packaging
+differs. Share Android TV/mobile playback without phone navigation assumptions.
+Use native Apple and desktop integration behind app-owned bridges. The [source
+layout](#source-layout-target) sets the sharing boundary. Current platform claims
+live in the root README, and platform guides own qualification.
 
 ## Known Duplication
 
-Recheck these source relationships before changing them:
+- Shared and TV notice visibility matches. Audio lifetime differs (shared
+  keep-alive, TV fixed delay). Agree on one lifetime before sharing a helper.
+- Keep `TvPickerRow` and shared `PickerRow` separate for TV focus, labels and resources.
+- Keep intentional series/episode segment labels. TV Back also owns menus,
+  Up Next and queue paging.
+- Android LibVLC has 250 ms newest-wins seek coalescing. iOS VLCKit lacks it.
+- Keep the IOSurface helpers and mpv/LibVLC AppKit canvases separate unless a
+  demonstrated presentation defect justifies consolidation.
 
-- Shared/TV notice visibility is semantically aligned, but audio notice lifetime
-  differs (shared keep-alive versus TV fixed delay); any shared helper must first
-  define one contract.
-- `TvPickerRow` adds focus semantics absent from shared `PickerRow`; labels and
-  resources also differ. Keep them separate.
-- Series/episode metadata formatting overlaps, but segment labels intentionally
-  differ. Back-action kernels differ because TV adds menus, Up Next, and queue
-  paging.
-- iOS VLCKit lacks Android LibVLC's 250 ms newest-wins seek coalescing.
-- Duplicate IOSurface helpers and similar mpv/LibVLC AppKit host canvases are
-  accepted until a demonstrated presentation defect justifies consolidation.
+<a id="engineering-discipline"></a>
 
 ## Testing Boundary
 
 Pure domain rules, mapping, planning, search/filter, and repository contracts fit
 `commonTest`; platform bridges should expose common fakes before runtime tests.
 Follow [workflow](workflow.md#5-selective-tests) for proportional
-verification.
+verification and [changed-code review](workflow.md#4-write-clear-maintainable-code).
+
+<a id="diagnostics"></a>
 
 ## Crash And Telemetry
 
@@ -448,15 +443,6 @@ JellyScope is independently implemented. Third-party source, structure, and
 assets require file-level license review. License compatibility and distribution
 gates live in
 [Licensing And Distribution](../operations/licensing-and-distribution.md).
-
-<a id="why"></a>
-<a id="platform-strategy-and-sharing"></a>
-<a id="android-playback-integration"></a>
-<a id="playback-contracts"></a>
-<a id="diagnostics"></a>
-<a id="engineering-discipline"></a>
-See [state ownership](#state-and-event-modeling), [module direction](#source-layout-target)
-and [platform bridges](#platform-bridge-rules) for rules and their rationale.
 
 ## Launcher configuration ownership
 

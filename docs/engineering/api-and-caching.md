@@ -1,28 +1,28 @@
 # Jellyfin API And Caching
 
-Engineering contract. See the [documentation map](../README.md) for related
-owners and the [user guides](../USAGE.md) for usage instructions.
+`network` owns auth syntax, URL normalization and credential-origin policy.
+`transport` owns HTTP execution, its auth-header interface and shared client
+policies. `auth-session` supplies session identity. `shared-core` owns the client
+factory and engine overloads. The launcher composes its own clients with these
+policies. `jellyfin-api` owns wire DTOs, metadata and device-profile mapping,
+typed API failures, and JSON and media-mapping tests. See
+[architecture](architecture.md) for dependency and export rules.
 
-`network` owns shared authorization syntax, server-URL normalization and
-credential-origin policy. `transport` owns HTTP request execution with configured
-clients and the existing auth-header interface, plus shared HTTP configuration
-policies. Session-backed identity belongs to `auth-session`; the existing client
-factory and its engine overloads remain in `shared-core`. The launcher composes
-its own clients over the same policies. `jellyfin-api` owns Jellyfin wire DTOs,
-metadata-to-domain mapping, device-profile mapping and typed API failures; JSON
-encoding and media-mapping tests follow that owner. The [architecture guide](architecture.md) defines the dependency and
-export boundary.
-
+<a id="why"></a>
 ## Jellyfin API
 
-- Keep API clients behind repositories or API facades.
-- Map client-specific transport failures to project-owned domain failures in
-  the repository before playback planning or presentation sees them. Preserve
-  only the safe retryability and allowlisted source-type facts required by the
-  existing planner diagnostics; never make a ViewModel inspect a transport
-  exception class.
-- Normalize server URLs consistently, usually by trimming trailing slashes
-  before composing endpoints and image URLs.
+- Keep clients behind repositories or facades and expose domain values to
+  ViewModels and UI. Map transport errors to project-owned failures before
+  planning or presentation. ViewModels handle only domain failures. Planner
+  diagnostics retain only safe retryability and allowlisted source types.
+- Use the project KMP Ktor facade and kotlinx.serialization DTOs. Track
+  supported Jellyfin releases manually. Any future SDK must stay behind the
+  same repository boundary and meet target, wire compatibility and license needs.
+- Normalize server URLs consistently before composing API and image endpoints,
+  typically by trimming trailing slashes.
+
+### Discover servers and authenticate
+
 - Automatic network discovery is a `ServerDiscovery.isAvailable` capability.
   Android mobile/TV, desktop, and the existing tvOS graph use
   `KtorUdpServerDiscovery` UDP broadcast; iOS overrides it unavailable, so its
@@ -34,31 +34,22 @@ export boundary.
   for qualified custom or public hostnames. Numeric-IP HTTP behavior depends on
   the Apple OS version and requires runtime validation. Do not broaden ATS
   exceptions or substitute Bonjour or a permission probe for discovery.
-- Keep auth token/header creation centralized. Password authentication sends the
-  supplied password unchanged, including trailing whitespace; username and
-  server-input normalization remain separate from secret handling.
-- Every value in both Jellyfin `MediaBrowser` authorization forms uses the same
-  encoder: trim outer whitespace, remove CR/LF, then UTF-8 percent-encode every
-  byte except RFC 3986 unreserved characters using uppercase hex and `%20` for
-  spaces. A token that is empty after normalization produces no token-only
-  header.
-- `/System/Info/Public` display fields are optional. Its trimmed nonblank `Id`
-  is the canonical server identity; a missing or blank ID fails validation
-  before authentication can publish or persist a session. Server name falls
-  back from a trimmed display value to the normalized URL authority and then
-  the normalized URL, while missing product/version display values become
-  empty strings. Password and Quick Connect authentication both accept a
-  missing/blank result `ServerId`, require any nonblank result ID to match the
-  canonical public ID exactly, and always persist that public ID in `Session`.
-- Shared UI may build platform image loader requests, but Jellyfin
-  `Authorization` header values must come from core auth-header providers; UI
-  should not construct `MediaBrowser` auth headers or inject app/device identity
-  directly.
-- Use domain models at ViewModel/UI boundaries; do not expose raw DTOs to UI.
-- Start with a project-owned KMP Ktor facade for Jellyfin API work. The client
-  is hand-rolled — Ktor facade and DTOs with no Jellyfin SDK dependency — so
-  wire-format and behavior tracking against each supported server release is a
-  manual obligation.
+- For platform image requests, UI passes the complete Jellyfin `Authorization`
+  value from the core auth provider. Core owns `MediaBrowser` formatting and
+  app/device identity. Preserve passwords exactly, including trailing whitespace.
+  Normalize username and server input separately.
+- In both `MediaBrowser` forms, trim each value, remove CR/LF and UTF-8
+  percent-encode all bytes except RFC 3986 unreserved characters. Use uppercase
+  hex and `%20` for spaces. An empty normalized token produces no token-only header.
+- Require a trimmed nonblank `Id` from `/System/Info/Public` before publishing
+  or persisting authentication. For both password and Quick Connect, accept
+  a blank or missing result `ServerId` and require a nonblank ID to match the
+  public ID exactly. Persist the public ID. Optional server name falls back from
+  trimmed display value to normalized URL authority, then URL. Missing product
+  and version display values become empty strings.
+
+### Fetch detail, episodes and watch state
+
 - Detail item fetches request `People` in the default item fields so TV detail
   can render cast/crew and directed-by rows from domain `MediaPerson` values.
 - Series/season browsing uses `/Shows/{seriesId}/Seasons` and
@@ -76,75 +67,76 @@ export boundary.
   does not depend on `/Shows/NextUp` updating after playback completion.
 - Watched toggles use Jellyfin `/UserPlayedItems/{itemId}` through the shared
   API facade and media repository: POST marks watched, DELETE marks unwatched.
-- Use kotlinx.serialization for Jellyfin DTO JSON unless a later API decision
-  changes the facade implementation.
-- Any future SDK adoption must remain behind the same repository boundary and
-  satisfy target-support, API-compatibility, and licensing constraints.
 
 ## Seerr requests
 
-Seerr is an optional, separate service targeting the v3.5.1 API. `SeerrApi` in
-`transport` owns its DTOs and protocol; `DefaultSeerrRepository` in `shared-core`
-owns account/connection authority, request policy and verified library handoff.
-Presentation consumes domain models through individual UseCases/Actions. Setup
-and supported user flows are in the [Seerr guide](../user/seerr.md).
+Seerr is optional and targets API v3.5.1. `SeerrApi` in `transport` owns
+DTOs and protocol. `DefaultSeerrRepository` in `shared-core` owns connection
+authority, request policy and library handoff. Presentation uses domain models
+through individual UseCases/Actions. See the [Seerr guide](../user/seerr.md)
+for setup and supported flows.
 
-- Use the dedicated nonlogging client with redirects disabled. Jellyfin tokens,
-  authorization headers, API keys and administrator impersonation never enter
-  Seerr requests. Editing the destination invalidates authentication eligibility
-  and clears transient credentials until that destination is validated again.
-  Cookies belong to one validated origin and deployment subpath;
-  rejected redirects cannot replace them. Bootstrap CSRF protection and send the
-  current token on unsafe methods. Secure cookies require HTTPS; never weaken
-  cookie or server protection to make HTTP work.
-- `/auth/me` verifies login and restore. Its 401/403 proves expiry; an ambiguous
-  403 elsewhere gets one guarded `/auth/me` probe. Valid-session permission or
-  quota denial preserves the connection, and an unavailable probe remains an
-  actionable verification failure. Do not replay the original mutation.
-- Every operation captures account, boundary epoch and connection generation.
-  Cookie persistence, content publication and library navigation revalidate
-  that authority. Restricted Jellyfin accounts cannot read or request the
-  external catalog. Observe live parental policy, including same-epoch changes,
-  and clear external content and pending confirmations when restricted.
-- Discover/search advances by the server's page metadata; My Requests advances
-  by received server offsets. Deduplication does not change transport progress.
-  My Requests always uses the authenticated Seerr user and hydrates metadata
-  only for the bounded received page.
-- Cast is optional detail metadata; malformed optional credits cannot invalidate
-  request metadata. Similar is a bounded first-page read with independent
-  attempt identity and local retry state. Foreground request, reconciliation,
-  library resolution and detail refresh cancel it before acquiring the shared
-  connection lock. Hiding a screen interrupts Similar without invalidating an
-  active submission. History retains display state, never request admission;
-  returning to a previous detail revalidates eligibility before requesting.
-- Discover's availability filter uses Seerr's scan status and preserves raw
-  rows and server pagination independently of visible rows. Search, My Requests
-  and Similar remain inclusive; a filtered-empty page is not an end-of-feed signal.
-- Admission uses selected-quality availability, active requests, server
-  capabilities, permissions and quota. Standard and 4K grants are independent;
-  4K also requires server configuration. TV requests use explicit returned
-  seasons; specials require the server setting. Partial seasons and active
-  failed requests block another request; completed history alone does not block
-  content that has since been deleted. Unknown metadata fails conservatively.
-- Valid quota objects with `restricted=false` and no `limit` or `remaining`
-  represent unlimited quota; explicit zero limits do likewise. Missing,
-  malformed or failed quota is unavailable. A movie consumes one unit; TV
-  consumes the selected eligible season count.
-- Send only media type, TMDB identity, quality and explicit TV seasons. Server
-  acquisition defaults and approval policy remain authoritative. Valid 201
-  responses establish creation, including a valid nonempty subset of submitted
-  TV seasons; retain the actual returned seasons. Empty or unrequested-season
-  results remain uncertain. 202 `NoSeasonsAvailable` is non-creation.
-  Lost or malformed success responses retain an uncertain intent until read
-  reconciliation. Never queue, automatically retry or silently resend requests.
-- Seerr's Jellyfin item ID is a candidate only. Resolve it for the active
+### Verify and scope a connection
+
+- Use the dedicated nonlogging client with redirects disabled. Keep Jellyfin
+  tokens, headers, API keys and administrator impersonation out of Seerr.
+  Editing the address clears transient credentials and requires revalidation.
+  Scope cookies to one validated origin and deployment subpath. Rejected
+  redirects cannot replace cookies. Bootstrap CSRF and send its current token
+  on unsafe methods. Secure cookies require HTTPS. Keep cookie and server
+  protections intact.
+- Verify login and restore with `/auth/me`. Its 401/403 proves expiry. Probe
+  once with guarded `/auth/me` for an ambiguous 403 elsewhere. Preserve a verified
+  connection after permission or quota denial. Report an unavailable probe as a
+  verification failure. Never replay the mutation.
+- Capture account, boundary epoch and connection generation per operation.
+  Revalidate before saving cookies, publishing content or navigating to the
+  library. Deny external browsing and requests to restricted Jellyfin accounts.
+  Observe live parental policy even at the same epoch and clear external content
+  and pending confirmations on restriction.
+
+### Page results and refresh detail
+
+- Advance Discover/search by server page metadata and My Requests by received
+  offsets. Deduplication leaves transport progress intact. Use the authenticated
+  Seerr user and hydrate metadata only for the bounded My Requests page.
+- Filter Discover by scan status without changing raw rows or pagination.
+  Filtered-empty pages may have successors. Search, My Requests and Similar
+  stay inclusive.
+- Treat cast as optional and tolerate malformed credits. Similar reads one
+  bounded page with its own attempt and retry. Foreground submission,
+  reconciliation, library resolution and detail refresh cancel Similar before
+  acquiring the connection lock. Hiding a screen cancels Similar without
+  invalidating submission. Keep display history and revalidate admission on
+  return to a previous detail.
+
+### Submit or reconcile a request
+
+- Check selected-quality availability, active requests, capabilities, permissions
+  and quota. Standard and 4K grants are independent. 4K also needs server
+  configuration. Use explicitly returned TV seasons, with specials only when
+  enabled. Partial seasons and active failed requests block another request.
+  Completed history alone allows a new request for deleted content. Unknown
+  metadata fails conservatively.
+- Treat valid `restricted=false` quota without `limit` or `remaining`, and explicit
+  zero limits, as unlimited. Missing, malformed or failed quota is unavailable.
+  Movies consume one unit. TV consumes the eligible selected season count.
+- Send media type, TMDB ID, quality and explicit TV seasons only. Honor server
+  defaults and approval policy. A valid 201 creates the request. For TV, retain
+  the actual nonempty subset returned. Empty or unrequested seasons and lost or
+  malformed success responses leave an uncertain intent for read reconciliation.
+  202 `NoSeasonsAvailable` means no creation. Never queue, automatically retry or
+  silently resend a request.
+
+### Open an existing Jellyfin copy
+
+- Treat Seerr's Jellyfin item ID as a candidate. Check access for the active
   Jellyfin user and verify exact TMDB identity and Movie/Series kind before
-  opening the normal library route. Missing or inaccessible matches stay
-  unavailable; do not match titles, open external media URLs or start playback
-  from an external identifier. Selecting an existing standard or 4K library copy
-  does not depend on request permission or acquisition configuration. Artwork
-  uses validated public TMDB URLs without
-  Jellyfin image credentials.
+  opening the normal library route. Missing or inaccessible matches remain
+  unavailable. Never match titles, open external media URLs or play from an
+  external ID. Selecting an existing standard or 4K copy needs no request grant
+  or acquisition configuration. Use validated public TMDB artwork without
+  Jellyfin credentials.
 
 ## Collection and Person pagination
 
@@ -181,22 +173,16 @@ no cards are visible. Failed requests retry their unconsumed offset.
 
 ## Cache
 
-Watch Next stores outage fallback artwork separately from tagged remote posters.
-A subsequent sync retries the remote source; only successful image bytes satisfy
-its cache key. Remote keys are versioned to exclude older cached fallback bytes.
+Keep refetchable cache separate from durable user data. Use explicit
+[migrations and deletion scopes](accounts-and-persistence.md#persist-preferences-and-migrate-room).
+Replace cache transactionally where tables or relationship rows must agree.
+Build image URLs from current server settings and item IDs where practical.
 
-- Distinguish re-fetchable server cache from durable user-authored local data.
-- Room downgrade recovery is cache-scoped: only refetchable recent searches and
-  Watch Next rows are recreated when a higher-version database is opened by the
-  current app schema described in
-  [persistence and account isolation](accounts-and-persistence.md#persistence-and-account-isolation).
-  Durable
-  user-authored Room rows are never covered by a destructive all-table fallback.
-- `AccountIdentity` qualifies every media, image, playback-memory, Watch Next,
-  recent-search, and non-local subtitle-selection namespace.
-  `SessionState.LoggedIn` carries a process-local boundary epoch; cached
-  repository work captures one immutable session plus epoch and passes both to
-  the lease API.
+### Scope cached loads to the active account
+
+- Qualify media, images, playback memory, Watch Next, recent searches and non-local
+  subtitle selections with `AccountIdentity`. Capture one immutable session and
+  its process-local `SessionState.LoggedIn` epoch for the work lease.
 - `DiscoveryCache` and `DetailRelatedCache` acquire a matching account/epoch
   lease on a miss and commit successful results only through the registry's
   guarded mutation gate. A retired snapshot cannot start a new guarded load or
@@ -210,6 +196,13 @@ its cache key. Remote keys are versioned to exclude older cached fallback bytes.
   Account-scope replacement and logout advance that generation while purging
   the cache. Completion validates the generation and cancellation under the
   same lock as insertion, so retired requests cannot repopulate the cache.
+
+### Cache authenticated artwork
+
+Watch Next stores outage fallback art separately from tagged remote posters.
+Retry remote art on later syncs. Only successful remote bytes satisfy its
+versioned key, which excludes older fallback entries.
+
 - Authenticated Coil keys use a length-qualified server/user namespace and never
   include authorization headers or access tokens. Memory keys also distinguish
   source URLs and decode variants. Disk keys contain the account namespace and
@@ -220,6 +213,9 @@ its cache key. Remote keys are versioned to exclude older cached fallback bytes.
   installation; the serialized runtime-cache boundary clears and shuts down the
   retired loader on platform I/O before the replacement composition explicitly
   installs a fresh Coil singleton and reuses the single disk-cache owner.
+
+### Read and write playback selections
+
 - `PlaybackSelectionMemory` and the Room-backed, server/account/item/media-
   source keyed `PlaybackSelectionStore` retain audio choice only. Player quality
   is session-only; legacy quality columns remain for schema compatibility but
@@ -245,6 +241,9 @@ its cache key. Remote keys are versioned to exclude older cached fallback bytes.
   context. Player maps the audio-selection outcome into its existing
   allowlisted persistence diagnostic at the same point in the backend/read
   sequence; the other owners do not publish persistence diagnostics.
+
+### Refresh library recommendations
+
 - Library Recommended rows are user-specific and library-scoped. Continue
   Watching, Recently Added, and Next Up pass the library parent and matching
   item type to Jellyfin; movie recommendation categories use
@@ -252,12 +251,6 @@ its cache key. Remote keys are versioned to exclude older cached fallback bytes.
   `DiscoveryCache`; refresh them independently while retaining successful rows
   if a silent refresh fails. Genre and collection discovery may use parent-aware
   refetchable cache keys.
-- Durable user-authored data requires explicit migrations and careful deletion
-  semantics.
-- Cache replacement should be scoped and transactional where multiple tables or
-  relationship rows must stay in sync.
-- Cached image URLs should be reconstructable from current server settings and
-  item IDs where practical so server URL changes do not strand old URLs.
 
 ## Discovery Data
 
@@ -309,6 +302,3 @@ its cache key. Remote keys are versioned to exclude older cached fallback bytes.
 ## Android launcher queries and artwork
 
 See the dedicated [launcher data and artwork contract](launcher.md#android-launcher-queries-and-artwork).
-
-<a id="why"></a>
-See protocol, pagination, cache and source-identity rules above.

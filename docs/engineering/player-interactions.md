@@ -1,132 +1,136 @@
 # Shared Player Interaction Contracts
 
-This contract covers the shared Android mobile, iOS and desktop player.
-Platform tags: **[all]** shared; **[touch]** mobile and desktop pointer;
-**[ios]** iOS; **[mobile]** Android mobile and iOS phones. Android TV-specific
-input lives in [TV screen behavior](tv-screen-behavior.md#player).
-
-Engineering contract. See the [documentation map](../README.md) for related
-owners and the [user guides](../USAGE.md) for usage instructions.
+These rules cover the shared Android mobile, iOS and desktop player.
+Touch rules also apply to desktop pointer input where relevant.
+See [Android TV player input](tv-screen-behavior.md#player), the
+[documentation map](../README.md) and [user guides](../USAGE.md).
 
 ## Transcode seeking and completion
 
-- Seeking a transcode stream to a position outside the produced window
-  (`[plan.startPositionMs, bufferedPositionMs]`) restarts the transcode at the
-  target (re-plan) instead of an in-stream seek. This is gated by the
-  `PlayerController.transcodeSeekRestartsStream` capability (default false; true
-  only for AVPlayer, which wedges when a not-yet-produced HLS segment times out)
-  so Android/desktop seek behavior is unchanged. Direct-play and in-window seeks
-  stay in-stream on every platform. The re-plan reuses the quality/track-change
-  path and its default request policy, so a seek after a forced subtitle
-  fallback may return to DirectPlay and repeat the native subtitle failure and
-  one-shot fallback; this is the accepted transcode-seek behavior. It is guarded
-  against concurrent restarts.
-- End-of-playback is a one-shot: `PlayerViewModel` emits `playbackEnded` only at
-  a true end-of-queue `Completed`, and the shared player closes once through a
-  single guarded path; mid-queue `Completed` auto-advances instead.
+<a id="transcode-seeking"></a>
+
+- For AVPlayer only, `PlayerController.transcodeSeekRestartsStream` is true.
+  A transcode seek outside `[plan.startPositionMs, bufferedPositionMs]`
+  replans at the target to avoid wedging on unproduced HLS. DirectPlay and
+  in-window seeks stay in-stream. Other controllers default the capability
+  to false. Guard concurrent restarts.
+- The seek reuses the quality/track default request policy. After forced
+  subtitle fallback, it can return to DirectPlay and repeat native subtitle
+  failure and its one-shot fallback. Apply the
+  [replacement seek hold](playback-runtime.md#player-control-and-state).
+- See [End of playback](#end-of-playback) for completion and closure.
 
 ## Autoplay, queues, and timing controls
 
-- `PlaybackPreferences.autoPlayNext` defaults to enabled with a shared 10-second
-  delay. The persisted delay is normalized to 0–60 seconds. Disabled autoplay
-  never starts a countdown but keeps manual Play Next available; a zero delay
-  advances once immediately. The active queue snapshots this policy with its
-  item, queue identity, and playback generation so a stale Completed emission
-  cannot advance a replacement queue.
-- `PlaybackPreferences.stillWatchingPrompt` defaults to enabled and gates the
-  still-watching safety prompt, which otherwise interrupts after three
-  consecutive automatic advances. When disabled the gate is skipped entirely and
-  the consecutive-advance counter is not kept, so re-enabling it starts a fresh
-  count rather than prompting on the next advance. Preferences resolve once per
-  playback start, so a mid-session change applies from the next start. Resume is
-  unconditional: there is no start-over preference, and the per-launch Start
-  over action remains the only way to ignore a stored position.
-- A queue switch request reports whether it was **accepted**: `playNext` returns
-  false for no next item, a stale auto-advance generation, or the still-watching
-  gate taking over. The Up Next affordance may only dismiss itself (and the
-  overlay may only hide its controls) on an accepted switch — dismissing on a
-  refusal strands the user on a finished item with no visible way to continue.
-- Timing offsets are reached from a single **Offset** entry in the
-  audio/subtitle track picker (value shown on that entry only when non-zero);
-  the offset panel leads with the cumulative value, and closing it returns to
-  the parent track picker rather than dismissing to the player.
-- A backend reporting subtitle timing as Supported is **not** a reason to show
-  the subtitle control: the Android backends report Supported unconditionally,
-  and a subtitle delay with no subtitle track has no observable
-  effect. Gate the subtitle button and its picker auto-close on an actual
-  selectable track or local asset (`hasSubtitlePickerChoice`), never on timing
-  support. Desktop mpv implements both-sign audio and subtitle timing through
-  `audio-delay` and `sub-delay`; it retains normalized state while an engine is
-  absent and reapplies both values on engine construction and before `loadfile`.
-  Desktop LibVLC still exposes no `PlayerTimingController`, so Offset remains
-  hidden for that backend.
+- `PlaybackPreferences.autoPlayNext` defaults to enabled with a 10-second delay. Normalize persisted
+  delay to 0–60 seconds. Disabled leaves manual Play Next available without
+  a countdown. Zero advances once immediately. Bind the policy to the active
+  item, queue identity and generation to reject stale Completed.
+- `PlaybackPreferences.stillWatchingPrompt` defaults to enabled and interrupts
+  after three consecutive automatic advances. Disabling skips the gate and its
+  counter; re-enabling starts fresh. Resolve preferences once per start.
+  Resume remains the default. Only the per-launch Start over action
+  bypasses saved position.
+- `playNext` returns false for no next item, a stale generation or Still
+  Watching takeover. Dismiss Up Next or hide controls only on acceptance.
+- Open timing from the track picker's single **Offset** row. Show its value
+  there only when nonzero. Lead the offset panel with the cumulative value
+  and return to the track picker on close. See [timing restores](subtitles.md#timing-offset-contract).
+- Desktop mpv applies both signs through `audio-delay` and `sub-delay`.
+  Retain normalized values without an engine, and restore on construction
+  and before `loadfile`. Desktop LibVLC has no `PlayerTimingController`;
+  keep Offset hidden there.
 
 ## Controls overlay
 
-- **[all]** Controls auto-hide after 4s while playing. Every control, seek,
-  picker, gesture, pointer-move, or controls-scroll interaction resets the
-  timer. Loading, buffering, and paused transitions reveal controls. BACK
-  dismisses a visible picker first, then visible controls even while paused; a
-  subsequent BACK leaves the player.
-- **[all]** Only POINTER-device movement reveals a hidden overlay; touch
-  movement only keeps an already-visible overlay alive. This pointer-type gate
-  prevents Android back gestures from revealing controls and preserves the tap
-  toggle's single owner.
-- **[touch]** A centre tap toggles the controls immediately — the centre zone
-  has no double-tap gesture, so it never needed to wait out the double-tap
-  window — and a second centre tap inside that window is swallowed so the
-  overlay cannot flicker. Side taps keep the delay because a second tap there
-  seeks. The decision is the pure `playerTapAction` policy.
-- **[touch]** The edges where the player ignores its own taps and swipes are the
-  existing screen-size ratios OR the device's real `WindowInsets.systemGestures`
-  insets, whichever is larger, so back-gesture and home-indicator bands are
-  honored as the device reports them. On desktop those insets are zero; on iOS
-  they are the root view's layout margins, which the ratios already exceed at
-  realistic sizes.
-- **[all]** Buffering shows a plain spinner without a scrim. Controllers report
-  seek stalls as Buffering; desktop does so immediately after `seekTo` and while
-  mpv reports `seeking`.
-- **[touch]** Double-tap left/right seeks and long-press temporarily boosts
-  speed, each with a transient HUD. Normal-player vertical swipes adjust
-  brightness/volume on **[android]** only — iOS and desktop install a no-op gesture controller whose
-  brightness/volume updates return no value, and the shared gesture code
-  silently skips the HUD when there is no value to show, so the swipe is inert
-  rather than broken. Android captures the exact window brightness value when
-  the player takes ownership. Each swipe begins from the current window
-  override, or from the clamped system brightness setting when no override is
-  active. Player disposal restores the exact ownership-time value rather than
-  forcing the no-override sentinel. Meter labels render one percent sign with
-  the shared resource formatter. Kids disables both adjustments and uses its
-  [fullscreen drag interaction](kids-viewing.md#kids-watch-page) instead.
-- **[desktop]** Window-level capability bridges deliver Space, Left/Right, Esc,
-  fullscreen double-click, and cursor hide/restore even when inner controls own
-  focus. While the player is fullscreen, pointer inactivity hides the cursor
-  after the configured delay regardless of play/pause state; pointer movement
-  reveals it and restarts the delay. Pickers keep the cursor visible. The root
-  focus shortcut path is used only without the bridge. The desktop cursor bridge
-  must apply visibility to the embedded Compose AWT component tree, not only the
-  outer window, because child components can own the effective pointer cursor.
-  Native view layering and the single Compose input scene belong to
-  [desktop presentation](desktop-playback.md#desktop-libmpv-boundary).
-- **[all]** Picker sheets are bottom-centered and capped on wide windows. Use a
-  dark flat-row panel with title divider and selected checkmarks, not full-width
-  chip grids.
-- **[all]** Up Next and the bottom controls share one bottom layout stack. When
-  controls are visible, Up Next sits above their actual composed height; when
-  controls are hidden, it returns to the bottom safe area.
-- **[all]** Up Next can be previewed during the end window, but automatic
-  countdown and queue advancement begin only after the current item reports
-  `Completed`. Not Now dismisses only the Up Next card (and cancels its
-  countdown for that item); the player stays open and BACK remains the exit
-  path. The shared contract is only an immutable dismissal identity derived
-  from the target item, queue index, and autoplay countdown key; shared and TV
-  surfaces retain their own local mutable dismissal/focus state. A new target,
-  queue position, or playback generation changes the identity and re-arms the
-  card.
-- **[all]** Hide Chapters when there are none. The selected chapter is the last
-  timestamp not after the current position; before the first timestamp none is
-  selected. An open chapter picker reads the live playback position so selection
-  advances across chapter timestamps without reopening the picker.
+<a id="why"></a>
+<a id="player-ux"></a>
+
+- Auto-hide controls after 4s while playing. Control, seek, picker, gesture,
+  pointer-move and controls-scroll activity reset the timer. Loading,
+  Buffering and Paused reveal controls. BACK dismisses picker, then
+  controls even while paused, then leaves the player.
+- Only POINTER movement reveals hidden controls. Touch movement keeps an
+  open overlay alive without revealing it during a system back gesture.
+- `playerTapAction` toggles immediately on a centre tap and swallows a
+  second centre tap within the double-tap window. Side taps wait because
+  left/right double-tap seeks. Double-tap seeks and long-press temporary
+  speed boost show transient HUDs.
+- Exclude edge taps and swipes by the larger of the screen-size ratio and
+  `WindowInsets.systemGestures`. Desktop insets are zero. On iOS the root
+  margins fall within the ratios at realistic sizes.
+- Normal Android vertical swipes adjust brightness/volume. Begin from the
+  current window brightness override or clamped system value and restore
+  the exact ownership-time override on disposal. The shared formatter
+  renders one percent sign. iOS and desktop return no adjustment values
+  and skip the HUD. Kids disables both and uses
+  [fullscreen drag](kids-viewing.md#kids-watch-page).
+- Buffering shows a plain spinner without a scrim. Controllers publish
+  Buffering on seek stalls; desktop does so immediately after `seekTo`
+  and while mpv reports `seeking`.
+- Desktop window bridges deliver Space, Left/Right, Esc, fullscreen
+  double-click and cursor visibility even with focused inner controls.
+  Fullscreen inactivity hides the cursor after its configured delay in
+  play or pause. Movement reveals it and restarts the delay. Pickers keep
+  it visible. Use root-focus shortcuts only without a bridge. Apply cursor
+  visibility to embedded Compose AWT children as well as the window.
+  See [desktop presentation](desktop-playback.md#desktop-libmpv-boundary).
+- Place picker sheets bottom-centred with a wide-window cap, dark flat rows,
+  a title divider and selection checkmarks. See
+  [overlay layer order](ui.md#player-overlay-layers) for rendering and
+  [debug evidence](diagnostics.md#debug-overlay) for diagnostics.
+- Stack Up Next above the measured bottom controls while visible, otherwise
+  at the bottom safe area. Preview during the end window, but start the
+  countdown only on `Completed`. **Not Now** dismisses the card and
+  cancels its countdown for that item. BACK remains the exit. Derive shared
+  immutable dismissal identity from target item, queue index and countdown
+  key. Shared and TV own mutable dismissal and focus separately. Re-arm on
+  target, queue position or generation change.
+- Hide Chapters for an empty list. Select the last timestamp at or before
+  the live position, including while the picker is open. Before the first
+  timestamp there is no selection.
+
+### Choose a backend or track
+
+- Show the shared backend picker for eligible remote playback when policy
+  contains a non-current concrete target, even if all targets are unavailable.
+  Use policy order and resource labels, omit Auto, disable current/unavailable
+  rows and disable the picker during switching. Offline has no picker.
+  Close after replacement or pre-teardown refusal. On preflight failure, show
+  the persistent, dismissible rejection reason and confirm playback was kept
+  only if the same controller and plan were active when requested and remain
+  active (Playing, Paused or Buffering).
+  [Runtime](playback-runtime.md#backend-selection) owns switch admission.
+- Show Audio for two or more real tracks or supported timing, including
+  single-track Offset access on shared and Android TV. Show Subtitle for
+  any selectable real track or local asset because Off adds a choice.
+  Use `hasSubtitlePickerChoice` for CC and availability-based auto-close.
+  Android reports subtitle timing support even without a track; use the
+  actual options. Close invalid Subtitle/style pickers and close on
+  External, transcoded or burned-in transitions.
+- Keep installed rows selected during pending DirectPlay Audio and pending
+  subtitle replans. Audio advances on exact native activation or
+  response-selected DirectStream/Transcode. Subtitle None means installed Off;
+  local selection and style need exact activation. Style also requires
+  `PlayerController.appliesSubtitleStyle`. Use the ViewModel's
+  `subtitleStyleable` for shared and TV controls, picker auto-close and the debug row.
+  See [subtitle delivery](subtitles.md#selection-and-delivery) and
+  [styling](subtitles.md#quality-tracks-and-subtitles).
+- Keep **Use playback default** separate from explicit **Auto**. The
+  former clears only the player choice and names the effective policy
+  and general/VLC setting on a second line. Explicit Auto alone authorizes
+  automatic quality lowering. Inherited Auto offers manual player choices.
+  Use a dedicated inherited-row sentinel and mode/bitrate identities for
+  explicit Auto, Original, canonical Fixed and off-ladder Custom Fixed.
+  Keep row order, selection, replanning and dismissal independent of identity.
+  New playback resolves defaults again.
+- Movie and concrete-episode Detail lists OpenSubtitles search after Off,
+  Jellyfin tracks and installed assets. Show release name, language, format,
+  hearing-impaired/forced flags, trusted status, rating, downloads,
+  availability, progress, errors and quota/reset data. Keep dismissal
+  available during install. Detail supports switch, replacement, deletion
+  and sync retry. In-player pickers list installed assets and omit search.
+  See [install and late selection](subtitles.md#direct-opensubtitles-and-local-subtitle-assets).
 
 ## Seek bar
 
@@ -165,45 +169,32 @@ Keep approximate constant-bitrate seeking disabled without a demonstrated need.
 
 ## Hold-to-seek (TV D-pad/media keys, desktop keyboard)
 
-- Held seek keys accumulate a UI-local **pending target** (`HoldSeekAggregator`)
-  instead of committing per keypress: the initial tap advances by 10 s and
-  every second repeat advances the target with a duration-scaled step curve
-  (base 10 s until the ramp threshold, then geometric growth capped by content
-  duration; unknown duration never accelerates), while skipped repeats remain
-  activity for the watchdog. The seek bar, position label, and trickplay
-  thumbnail follow the pending target during the hold. Exactly one `seekTo`
-  commits on key-up, producing one `TimeUpdate` report.
-- Timing lives in `HoldSeekTimers`: a two-stage inactivity watchdog (600 ms
-  grace before the first key repeat — Android's first repeat arrives at ~400 ms
-  — then 300 ms of repeat silence) final-commits lost key-ups and terminates the
-  session (no cadence tick can follow); a session-keyed 2 s cadence commits
-  mid-hold catch-ups with the ramp retained and the session re-anchored at the
-  committed target.
-- Direction reversal rebases from the pending target and resets the ramp.
-  Transport keys (play/pause/SELECT/Space) commit the pending target before
-  acting; BACK/Escape cancels it without seeking.
-- Every hold session is **item-bound**: `HoldSeekController` captures the
-  published `playbackItemId` (read synchronously from the ViewModel state, not
-  the composed snapshot, which lags a frame) when the session starts, refuses to
-  start while identity is unstable (null), and drops any final, watchdog, or
-  cadence commit whose identity no longer matches — so a key-up or watchdog
-  racing a queue switch can never seek the replacement item.
-  `Content.playbackItemId` goes **null synchronously in `startQueueSwitch`**
-  before planning suspends; only the playback-start `installPlan` restores it
-  (`stabilizesQueueSwitch = true`) — a replan re-prepares the same item and
-  never stabilizes switch identity, and `startQueueSwitch` cancels any in-flight
-  `replanJob` so a stale quality/track plan cannot install mid-switch. Leaving
-  `Content` or disposing the player cancels the pending state too.
-  The shared ViewModel also refuses in-item seek commands while queue identity
-  is unsettled. Previous at or past five seconds remains a seek-to-zero and is
-  refused without falling through to queue navigation; Previous below that
-  threshold, Next and queue-row selection retain their traversal behavior.
-- **[desktop]** Pointer scrubbing owns the pending state: an active slider press
-  (`pointerScrubActive`, hoisted from `SeekSlider` press/release/ cancel
-  interactions) makes keyboard seek keys inert, and a pointer press mid-hold
-  cancels the keyboard session without committing. The window key bridge reveals
-  and keeps controls alive from the first LEFT/RIGHT key-down so the pending
-  target is visible during the hold.
+- `HoldSeekAggregator` keeps a UI-local pending target. Initial press
+  steps 10 s; every second repeat advances. Start with 10 s steps, then
+  grow geometrically after the ramp threshold with a duration-scaled cap.
+  Unknown duration never accelerates. Skipped repeats count as activity.
+  Show the pending position, label and thumbnail. Key-up commits one
+  `seekTo` and one `TimeUpdate`.
+- `HoldSeekTimers` final-commits and closes a lost-key session after 600 ms
+  before first repeat (Android starts around 400 ms), then after 300 ms of
+  repeat silence. No cadence tick follows final commit. A session-keyed
+  2 s cadence catches up during holds, rebasing at the commit and keeping
+  the ramp.
+- Direction reversal rebases at the pending target and restarts the ramp.
+  Play/Pause, SELECT and Space commit before acting. BACK/Escape cancels.
+- `HoldSeekController` reads `playbackItemId` synchronously from the
+  ViewModel on start. Null refuses the hold. Final, watchdog and cadence
+  commits require the same item. Leaving Content or disposing cancels.
+- `startQueueSwitch` clears `Content.playbackItemId` before planning
+  suspends and cancels `replanJob`. Only playback-start `installPlan`
+  with `stabilizesQueueSwitch = true` restores it. While unset, refuse
+  in-item seeks and [other in-item changes](playback-runtime.md#retry-or-change-an-unsettled-queue-item).
+  Previous at or past five seconds is seek-to-zero, including on refusal.
+  Previous below that threshold, Next and queue rows keep traversal.
+- On desktop, `pointerScrubActive` from `SeekSlider` press/release/cancel
+  disables keyboard seek. A pointer press cancels a hold without committing.
+  The window bridge reveals and keeps controls alive from first LEFT/RIGHT
+  key-down.
 
 ## Segment skip policies
 
@@ -225,39 +216,13 @@ Keep approximate constant-bitrate seeking disabled without a demonstrated need.
   calls `playNext`, never opens Up Next early, and cannot bypass the Still
   Watching gate — completion always arrives through the normal path.
 
-<a id="transcode-seeking"></a>
-See [transcode seeking and completion](#transcode-seeking-and-completion).
-
 ## End of playback
 
-- Normal queue playback emits `playbackEnded` and closes exactly once at its
-  true end; mid-queue completion advances instead. Episode playback without a
-  usable explicit queue derives a chronological season/episode queue for Up
-  Next, while explicit queues remain authoritative.
+- `PlayerViewModel` emits `playbackEnded` only at true end-of-queue
+  `Completed`. Close once through the guarded path. Mid-queue completion
+  advances through the queue policy. Derive chronological season/episode Up
+  Next when episodic playback lacks a usable explicit queue.
 - Mobile [Kids single-asset playback](kids-viewing.md#single-asset-kids-playback)
-  suppresses queue derivation and automatic advance, keeps the completed asset
-  displayed, and waits for explicit Replay or another card selection.
-- **[all]** Failed/aborted playback that never started must not clear Continue
-  Watching progress.
-
-- **[all]** The player quality picker keeps **Use playback default** and
-  explicit **Auto** as separate rows even when they resolve to the same policy:
-  the first clears the current-playback choice and displays a second line naming
-  the effective value and its general/VLC settings source; the second selects
-  Auto for this playback and is the only Auto row that authorizes automatic
-  quality lowering from health evidence. An inherited Auto default instead
-  presents manual in-player choices. Their pure lazy-list identities are therefore distinct: the
-  inherited-default action uses a dedicated sentinel, while explicit Auto,
-  Original, canonical Fixed, and off-ladder Custom Fixed rows derive identity
-  from mode and bitrate. This identity does not change row ordering, selection,
-  replanning or picker dismissal behavior. No player quality row persists by
-  asset; a fresh playback starts from settings again.
-
-- **[shared/Android TV]** Audio is available with at least two real tracks or
-  supported audio timing, preserving Offset access for a single track. Subtitle
-  remains available with one real track because Off is an additional selectable
-  state.
-
-<a id="why"></a>
-<a id="player-ux"></a>
-See the input and completion rules above.
+  skips queue derivation and auto-advance. Keep the completed asset displayed
+  for explicit Replay or another card selection.
+- Failed or aborted playback that never started preserves Continue Watching.

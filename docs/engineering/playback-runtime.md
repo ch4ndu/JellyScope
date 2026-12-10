@@ -5,58 +5,63 @@ owners and the [user guides](../USAGE.md) for usage instructions.
 
 ## Backend selection
 
-- Player backend is user-selectable per platform. iOS retains `Auto`/`AVPlayer`/
-  `VlcKit` with AVPlayer as its default. Desktop exposes `mpv` and
-  `LibVLC` and defaults legacy or foreign values to mpv. Android exposes the
-  concrete `ExoPlayer`, `Mpv`, and `LibVlc` choices in that order on mobile;
-  `Auto`, null, and unknown legacy values normalize to ExoPlayer, and ExoPlayer
-  is the initial/default selection. Android TV retains the same mapping and
-  exposes mpv as its explicit opt-in alternate backend with a plain label.
-  The shared LibVLC label is `LibVLC (beta)` on Android and desktop; iOS
-  `VLCKit` is unchanged. Desktop mpv and tvOS retain their current native
-  defaults. `PlayerBackendPolicy` is the single owner of each platform's
-  visible order, default, and persisted-value normalization.
-- Settings receives that immutable backend policy and takes runtime
-  *availability* separately from `DeviceProfileProvider.availableBackends` —
-  the same source playback falls back through — via
-  `GetAvailablePlayerBackendsUseCase`.
-  `SettingsViewModel` resolves it on its work dispatcher (the Android mpv read
-  is a cheap bundled-ABI check; native create/init probes remain on requested
-  controller construction and must never run during composition) and publishes
-  policy-ordered choices and a safe effective selection; Settings shells render
-  that state only. A backend the device cannot run stays listed but disabled
-  with an unavailable reason, so a stored-but-unsupported choice remains stored
-  and resolves to a safe effective selection instead of being silently
-  rewritten.
-  While the probe is still resolving, and if it fails, the picker keeps the full
-  policy list rather than showing nothing; a probe that reports no backends
-  falls back to the policy default backend.
-- `resolvePlayerBackend` picks one concrete backend once per initial playback session
-  from the server setting, any compatible item override, source descriptor, and
-  runtime availability. For shared online Apple Auto launches, the descriptor
-  uses the container, first video's codec/range, and effective launch audio
-  selection. Audio lookup uses actual nonnegative indexes occurring exactly once
-  across all Audio entries, including external audio. It falls back to the first
-  default then first eligible stream; the chosen codec stays unknown if missing,
-  and no eligible stream also leaves it unknown. That durable initial backend remains authoritative for
-  queue switches unless the user makes an explicit session-only switch, and
-  flows into `PlaybackInfoRequestPolicy.backend` so PlaybackInfo uses that
-  backend's device profile. An explicit remote in-player switch is a separate
-  session-local replacement: it projects the same concrete policy/availability
-  truth, filters `Auto`, keeps unavailable choices disabled, and preserves the stored
-  preference. A target preflight plan is built with explicit source/audio/
-  subtitle and quality intent before teardown; failure preserves the healthy
-  controller, plan, item/reporting identity, and emits no Stop. For the final
-  commit, the serialized installer pauses an originally playing controller,
-  refreshes confirmed position, and builds a final target-qualified plan before
-  release; a pre-teardown failure restores the prior play/pause intent and
-  keeps that playback. The factory's actual backend requires a matching clean
-  plan; only an explicit target switch
-  may construct the concrete platform default once after target construction
-  fails, never the Android automatic-health fallback. Installed audio fallback
-  runs after installation releases ownership and any software-decoding switch
-  result is recorded; a follow-up replan cannot turn that completed switch into
-  a failed switch report.
+### Resolve the initial backend
+
+- `PlayerBackendPolicy` owns order, defaults and normalization. iOS keeps
+  Auto/AVPlayer/VlcKit and defaults to AVPlayer. Desktop exposes mpv/LibVLC
+  and maps foreign or legacy values to mpv. Android and Android TV default
+  Auto, null and unknown to ExoPlayer. Mobile order is ExoPlayer, Mpv,
+  LibVlc; TV mpv is explicit opt-in with a plain label. Use `LibVLC (beta)`
+  on Android/desktop and `VLCKit` on iOS. Desktop mpv and tvOS keep native
+  defaults.
+- `GetAvailablePlayerBackendsUseCase` reads `DeviceProfileProvider.availableBackends`
+  for Settings and playback. `SettingsViewModel` resolves on work and
+  publishes ordered rows and safe effective selection. Android mpv checks
+  bundled ABI at this point. Reserve native create/init for requested
+  construction, outside composition. Show unavailable choices disabled
+  with reasons and preserve stored values. While probing or on error show
+  the full policy list. An empty result uses the policy default.
+- `resolvePlayerBackend` pins one concrete backend from server settings,
+  compatible item override, source and availability. Shared online Apple Auto
+  uses container, first video codec/range and effective launch Audio.
+  Use an actual nonnegative index unique across all Audio, including external.
+  Fall back to the first default then first eligible track. A missing codec
+  or track stays unknown. Pass the pinned backend through
+  `PlaybackInfoRequestPolicy.backend` and reuse across queue changes
+  until an accepted session switch.
+
+### Replace a backend in the player
+
+- For an eligible remote session, preflight an explicit switch with a
+  clean target plan while the
+  original controller, playback and reporting remain installed. Carry
+  explicit source/track/quality intent, play/pause, speed, style, resize,
+  queue and installed-plan/reporting identity. Discard outgoing decoder,
+  health, drop, recovery and runtime bitrate facts. Planning or explicit-intent
+  rejection keeps playback without Stop or release. See
+  [backend picker](player-interactions.md#choose-a-backend-or-track).
+- Compose final commit revalidates in the installer, pauses if playing,
+  refreshes confirmed position and makes a final target plan before
+  teardown. Failure here restores prior play/pause. After success, replace
+  release-first, rechecking ownership after committed suspensions and before
+  reporting, prepare and play/pause. Use a clean plan for the actual
+  factory backend. Only explicit target construction failure can fall
+  back once to the concrete platform default. Android automatic-health
+  fallback has no such allowance. Offline, queue changes, Stop, disposal,
+  current/unavailable choices, later plan/reporting install and stale switch
+  generations cannot commit. Release installation ownership and record the
+  switch outcome before installed Audio fallback. A later Audio replan cannot
+  change a completed switch report.
+- tvOS online AVPlayer/VLC uses the same quality, resolver, capability
+  preflight and explicit-intent rules. Own the candidate before Stop.
+  Pause before planning to pin the immutable transcode offset and reject
+  a changed timeline before admission. Planning/construction failure
+  retains an eligible installed owner. After Stop admission the guarded
+  transfer replaces reporting and native-host identity, carries latest
+  play/pause and releases outgoing once. Failed prepare after transfer
+  is playback failure. Both shells keep switches session-only and preserve
+  required-engine offline policy.
+
 - Android decoder, extension and profile qualifications belong to
   [Android playback](android-playback.md) and [wire policy](playback-policy.md).
   FFmpeg is an ExoPlayer decoder extension, not another player backend.
@@ -89,22 +94,19 @@ owners and the [user guides](../USAGE.md) for usage instructions.
 
 ## Player Control And State
 
-- Platform players must implement project-owned player contracts instead of
-  exposing native player APIs to UI.
-- `PlayerController` exposes `StateFlow<PlaybackState>`, `prepare(plan)`, player
-  commands, track and style selection, and a nullable `platformPlayer` escape
-  hatch used only by platform video surfaces.
-- `prepare(plan)` installs media and always leaves it paused. It never starts
-  playback. `play()` records play intent and controllers honor it only after the
-  initial DirectPlay audio mapping attempt has completed; `pause()` clears that
-  intent. Subtitle activation never holds video startup.
-- `PlaybackState` exposes idle, loading, playing, paused, buffering, failed,
-  completed, position, duration, buffered position, audio and subtitle
-  activation, an optional `PlaybackError` cause only when failed, and a
-  non-fatal `audioUnavailable` flag only while playback continues video-only
-  after audio output fails. Its optional `healthStatusOverride` supplies health
-  status only while the public status is `Buffering`; null uses the public
-  status. UI, reporting, failure and terminal handling retain the public status.
+- Give the UI project-owned player contracts. `PlayerController` exposes
+  `StateFlow<PlaybackState>`, `prepare(plan)`, commands, tracks and style.
+  Keep the nullable `platformPlayer` escape hatch for native surfaces.
+- `prepare(plan)` installs paused. `play()` records intent, honored after
+  initial DirectPlay Audio mapping subject to native exceptions. `pause()`
+  clears intent. Subtitle activation never holds startup.
+- `PlaybackState` reports Idle, Loading, Playing, Paused, Buffering, Failed
+  and Completed with current/duration/buffered positions and activation facts.
+  `PlaybackError` is optional and only present for Failed.
+  `audioUnavailable` is nonfatal video-only continuation.
+  `healthStatusOverride` applies only while public status is Buffering.
+  Null uses public status. UI, reporting, failure and terminal handling
+  always use public status.
 - An accepted seek requiring a replacement server stream immediately pauses
   old playback and displays Loading at the requested absolute position. Both
   shells retain Play/Pause intent separately from this internal pause; a newer
@@ -145,8 +147,6 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   and clock advancement settle transport, UI and health use ordinary native
   status and the timeline follows native time while best-effort picture
   readiness may remain pending. Native buffering still takes precedence.
-- `PlaybackProgressReporter` owns Jellyfin progress reporting actions for start,
-  pause, seek, stop, completion, and failure.
 - Direct-play planning uses `/Videos/{itemId}/stream?static=true` with
   `mediaSourceId` and `deviceId` query parameters. Auth tokens stay out of
   stream URLs for header-capable players. Android and desktop mpv use the
@@ -168,17 +168,16 @@ owners and the [user guides](../USAGE.md) for usage instructions.
 
 ## Playback health and guidance
 
-The pure shared `PlaybackHealthEvaluator` receives native controller facts but
-owns the meaning of those facts. Slow startup is eligible after 10 seconds
-before the first `Playing` and clears at the first `Playing`; it has a separate
-message-only startup budget. VLCKit's public transport status can end that
-accounting before picture readiness: it represents native transport plus an
-earlier clock advance at the target, not first-video-output proof. Post-start guidance uses one
-shared budget and the first admissible signal wins: one buffering interval of at
-least 5 seconds,
-10 seconds of buffering in a rolling 60-second window, three post-start
-`Playing`→`Buffering` stalls in 60 seconds, or sustained dropped-frame evidence
-of at least 2 frames/second for 20 seconds within 60 seconds.
+`PlaybackHealthEvaluator` interprets native facts. Slow startup starts at
+10 seconds and clears at first `Playing`, with a separate message-only
+budget. VLCKit transport `Playing` can end startup accounting after a target
+clock advance while picture readiness remains pending. Post-start guidance
+uses one shared slot for the first admitted signal:
+
+- One buffering interval of at least 5 seconds.
+- 10 seconds of buffering in a rolling 60-second window.
+- Three post-start `Playing`→`Buffering` stalls in 60 seconds.
+- Sustained dropped frames at 2 fps or more for 20 seconds within 60 seconds.
 
 Dropped-frame evidence accumulates qualifying measured duration, never report
 count or wall-clock polling. Each occurrence spans
@@ -193,15 +192,11 @@ like LibVLC's roughly one-second polls or attributing pre-seek drops to later
 playback.
 
 `PlaybackHealthSessionCoordinator` owns generation-scoped timer evaluation.
-Failure, completion, stop, item switch and disposal cancel its jobs; a stale
-callback cannot mutate a new item session. During the Compose ViewModel's
-controller installations, health evaluation is suspended and all three timers
-are canceled. This covers timing restoration, controller construction,
-serialized backend switching and same-controller replans, including final
-planning while the outgoing controller still exists. Initial switch preflight
-remains outside that suspension. Matching prepare identity, positive output and
-Started/Presented transition facts remain admitted; they do not spend warning
-or signal slots and may have no replay.
+Failure, completion, Stop, item switch and disposal cancel its jobs.
+Reject stale callbacks. [Installation admission](#installation-admission)
+defines when Compose suspends evaluation and cancels all three timers.
+Matching prepare identity, positive output and Started/Presented transitions
+remain admissible, spend no warning/signal slots and may have no replay.
 
 Settlement restarts rolling buffering, stall, dropped-frame and no-output
 waiting evidence before lifting suspension. It preserves previously spent
@@ -417,25 +412,22 @@ suppresses interactive recovery until it is safe to show the consequence.
   and Transcode publish their response-selected audio as Active without native
   mapping.
 
-Installation records capture each owner's admitted operation and identity; their
-presence preserves the existing install guards. Locks, queued Stop, backend-switch
-state and health suspension remain independently owned. Shared and tvOS installer
-paths retain their distinct health boundaries. Replacement-seek target, outgoing
-Stop position and queued target can clear independently. Displaced recovery retains
-independent audio and subtitle roots even when its displacement flag alone clears;
-proposal cancellation does not undo an already-admitted reporting Stop.
+A seek replacement's target, outgoing Stop position and queued target clear
+independently. Cancelling a proposal cannot undo an admitted reporting Stop.
 
 ## Progress Reporting
 
-- Report playback start, periodic progress, pause, seek, stop, completion, and
-  failure through the shared progress-reporting boundary.
+- Use `PlaybackProgressReporter` for Jellyfin start, periodic progress,
+  pause, seek, stop, completion and failure.
 - A per-owner `PlaybackReportingCoordinator` owns Start/pending state and
   ready-state retry, pause/unpause edges, periodic sampling, progress/Stop
   eligibility, stale Start rejection, duplicate Stop suppression, and final
   disposal for both `PlayerViewModel` and the tvOS playback presenter. Compose
   supplies its stable shared playback-state projection across controller
   replacement; the coordinator never retains a replaceable controller flow.
-  Its lifecycle distinguishes installed, starting, started, Stop-admitted and
+  tvOS creates reporting only after concrete installation and observes that
+  controller flow. Both shells retain completion, queue, navigation and
+  native command authority. The coordinator distinguishes installed, starting, started, Stop-admitted and
   disposed phases. Stop admission precedes synchronous enqueue; the independent
   receipt attaches afterward and remains awaitable after disposal. Reentrant
   calls before attachment see admission without a receipt. Pending Start still
@@ -482,565 +474,438 @@ proposal cancellation does not undo an already-admitted reporting Stop.
 
 ## Error and audio recovery
 
-- **[all]** Fatal errors use typed `PlayerUiState.Error` causes and retain the
-  existing Retry/Close actions.
-- **[Compose]** `SourceVideoCopyUnsupported` with no cause or with immediate
-  cause `SourceVideoCopyRejected`/`NoSupportedStream` is deterministic Unsupported
-  Media with `retryable = false`, so the dialog offers Close. A wrapper carrying
-  a forced-transcode `RemoteRequestFailed` with `isNetworkFailure = true`
-  remains retryable Network; other unknown/non-planning causes map to Unknown.
-  Bare `NoSupportedStream`/`SourceVideoCopyRejected` also remain Unknown. The
-  wrapper is classified by its immediate cause rather than treated as one
-  universal network failure.
-- **[all]** `PlaybackSessionRecoveryPolicy` is the single semantic owner for
-  activation-first precedence, exact current-target validation, typed replan
-  causes, and the independent network/audio/subtitle one-shot facts. Compose
-  and tvOS execute its decisions locally so controller commands, notices,
-  diagnostics, and stale replan cancellation remain shell-owned. A new item,
-  playback-session start, or explicit Retry resets the policy; installing a
-  recovery plan for the same session does not. Every replan carries its closed
-  `PlaybackClientTrigger`. Immutable generation/item state rejects stale items
-  and targets while keeping network, audio-target and subtitle-request budgets
-  armed across replans. Activation checks precede decoder/unsupported failure;
-  the separate network retry preserves the quality policy.
-- **[Compose]** The installed-activation handoff uses one current controller
-  snapshot, overlaying eligible missing audio mapping and unavailable subtitle
-  facts together. One policy decision preserves audio-first priority and leaves
-  the other allowance available for a later current plan or state. Startup and
-  post-replan paths can supply both facts; current explicit-switch intent
-  validation excludes a planned-unavailable subtitle replacement, so that
-  switch handoff supplies installed audio fallback. The handoff requires the
-  captured controller and prepared identity, current caller authority, and
-  released installation ownership, including an unlocked mutex. Same-item
-  Error Retry supplies current logical activation facts separately from its
-  captured, possibly null installed identity; ViewModel-side diagnostic,
-  speed and style copies alone do not become prepared authority. A controller's
-  own prepared retry copy can qualify through the admission checks below.
-  Ordinary Error Retry also reconsiders a present switch-inadmissible audio
-  descriptor when its exact target still records an executed, unresolved audio
-  fallback. An exact current native Audio confirmation resolves that record,
-  including when the installed index is unchanged or the collector is pending.
-  The switch stamp alone does not invalidate server-approved initial audio. Startup and post-install handoffs keep their existing admission rules.
-  A launch-owned marker blocks recovery during synchronous startup `prepare()`
-  and same-plan native `retry()`. Failed snapshots wait until return; non-Failed
-  status, health and reporting observations continue. The marker clears in
-  `finally`, then the caller rechecks ownership. A reentrant Stop cannot install
-  or play an abandoned startup result. Retry additionally checks the logical
-  plan, selection generation and replan request before health binding and again
-  before its handoff; a newer owner wins. A still-current synchronous Failed
-  clears installed authority and restarts the existing state collector, or
-  starts one when absent, for ordinary failure handling. A replan or accepted
-  backend switch can instead publish Failed from a later command after prepare.
-  Once its lease releases, the existing planned activation handoff runs first.
-  If the request or switch, actual installed controller and prepared-plan
-  identity still own playback, admission is open, and the current Failed has
-  not already been handled, observation refreshes to deliver it through ordinary
-  recovery. This later failure keeps
-  prepared authority; it does not use the immediate-prepare revocation path.
-  A switch that rejects preparation after transferring its replacement instead
-  retains that controller with a null installed plan. After software-switch
-  outcome reporting, current switch/reporting ownership, replacement logical
-  item/source and concrete controller ownership qualify an unhandled Failed
-  observation refresh. Prepared authority remains revoked. Retained outgoing,
-  aborted, stale, already-handled and already-published Error cases keep their
-  existing paths.
-  An owned fast Retry
-  can restore missing installed authority from the controller's `retainedPlan`
-  only after a changed non-null prepare epoch, a non-Failed snapshot, and a
-  matching item and nonblank source. The actual controller snapshot, rather
-  than the logical plan copy, restores seekability, backend selection and
-  quality-change preservation. The captured expected identity advances with
-  that assignment, the screen refreshes immediately, and ownership is checked
-  again before activation fallback. Existing non-null authority is unchanged.
-  Missing/unchanged epochs, unknown retained plans, failed preparation and
-  item/source mismatches do not grant missing authority. This establishes a
-  newly admitted preparation, not native readiness or output. A native Retry
-  that publishes nothing can still rehandle the
-  old Failed snapshot with the reset budgets.
-  Startup captures its request token after the plan becomes authoritative.
-  Startup and accepted same-item Error Retry reconsider current non-Failed
-  native unavailability alongside planned gaps, after binding the returned
-  prepare epoch and arming health observation. Matching native selections are
-  retained by the backend; Retry does not replay every selection.
-  VLCKit's Retry reporting handoff captures the bounded current position before
-  native preparation publishes its temporary paused zero. Immediate activation
-  recovery uses the newly admitted controller-retained target when qualified,
-  otherwise that captured position, and follows ViewModel play intent rather
-  than the transitional pause. Later ViewModel pause/play revisions still win;
-  a prior pause made only through native PiP, an interruption or route loss is
-  not preserved by this recovery replacement. All backends use the common current-position Retry snapshot.
-  Ordinary VLCKit Start/Pause reports at zero and post-replan zero snapshots
-  remain separate from this handoff's corrected Stopped position.
-  A shown Error retains its first cause across later native failures and
-  Content projections. Retry, an accepted queue change and existing explicit
-  Loading transitions reopen the screen. Non-forced replans clear Error only
-  at the guarded replacement install; reused-controller startup clears it at
-  the final owned prepare after timing restoration. A non-forced replan that
-  never installs keeps the first Error. A full Retry that fails before prepare can
-  retain an earlier native cause and its Retry eligibility. Stop or ownership
-  loss after reset does not restore that Error; Loading can remain until the
-  next native update. During restoration, Error can remain visible with Retry
-  refused and Close using deferred Stop. Native observation, reporting and
-  recovery continue; forced-play recovery keeps its existing early Loading.
-  Error retains TV display-mode reset, pins the Kids watch page and hides
-  Up Next; final-item completion can still close the player. Software recovery
-  can overlay Error and refuse Retry. Content projections are still built
-  before the reducer discards them. This handoff does not replay the full state
-  handler or serialize later collector recovery. Like other immediate handoffs,
-  it omits the full
-  collector's terminal RetryScheduled diagnostic; a later collector delivery
-  may report the already-consumed fact normally.
-- **[tvOS]** Startup, post-replan preparation and same-plan Retry hand missing
-  DirectPlay audio descriptors and eligible planned-unavailable subtitles to
-  one audio-first policy decision. The handoff requires the exact installed
-  plan, current item, controller and selected source, with startup admission
-  open; recovery checks admission before spending an allowance. It uses the
-  installed plan's start position for startup/replan; same-plan Retry instead
-  captures the bounded current position before native retry. A changed native
-  prepare epoch and current owner qualify any retained Retry target. This does
-  not confirm native seek arrival. Selected external audio and ambiguous response Audio identities
-  lack an embedded descriptor; this fallback establishes no native codec
-  incompatibility. Retry resets the
-  policy allowance; Retry fallback carries captured pause intent through both
-  audio and subtitle replans, while a newer explicit command wins.
-  Startup and replan failures use a private copy of Compose's planner-error
-  classifier; check both helpers when changing its immediate-cause mapping.
-  Unlike Compose's Audio-fallback catch, tvOS preserves typed classification
-  even though each Audio fallback now captures its own request target.
-  Failed retains its first cause, including a missing native cause, across
-  later failure and state projections while other native fields keep updating.
-  Accepted start/item or recovery Loading clears it; a still-owned replacement
-  installation can also clear a failure that arrived after planning began.
-  Track and quality proposals keep the installed presentation while planning;
-  replacement seeks use the shared pause/Loading contract above. AVPlayer may
-  remain Audio-gated, and failure presentation alone implies no native Stop.
+<a id="why"></a>
 
-  A healthy, current user quality, Audio, Subtitle, local-subtitle or
-  out-of-window seek proposal commits requested fields and persistence only
-  when its replacement is accepted. A planner exception keeps installed playback
-  and shows a typed passive rejection notice only if the proposal displaced no
-  admitted recovery, and only while outgoing reporting has not been stopped for
-  a replacement. If a prior proposal queued Stop before supersession, a later
-  planner or local-read failure retains fatal-with-Retry behavior rather than
-  claiming intact playback. Displacement is inherited by replacement proposals, so
-  rapid choices cannot hide an unresolved activation gap behind a still-Playing
-  native status. An accepted immediate native change settles only the exact
-  recovery it retires; exact current-plan Audio confirmation also settles the
-  matching Audio provenance. Unrelated recovery history remains.
-  Native preparation failure and recovery-displacing planner failure remain fatal.
+### Check recovery admission
 
-  Same-plan Error Retry cancels pending planning and any pre-planning local
-  asset read before resetting recovery allowances and reporting. Cancelled
-  results cannot replace that attempt, and uncommitted choices were never saved.
-  Retry reloads a snapshot of the current absolute position, speed and style,
-  retaining admitted track intent. It starts a new reporting session; Close/Back exits, and remote
-  Play/Pause may control a stream beneath a fatal surface. UnsupportedMedia
-  retains Retry. Successful owned installation resetting an earlier failure is
-  an existing boundary, not a claim that every request is isolated from it.
-
-  Installed-local-subtitle activation failure or deletion remains nonfatal.
-  If a user proposal or exact Audio recovery owns planning, a qualified repair
-  fact waits for that owner to settle instead of absorbing its pending inputs.
-  Repair uses installed choices, turns subtitles Off, persists that intent and
-  shows the unavailable notice; a repair failure republishes current native
-  state without manufacturing Failed. A requested local asset that cannot be
-  read is different: a healthy non-displacing proposal is rejected without
-  mutating installed intent. Exceptional reads settle at the same current-owner
-  boundary with sanitized diagnostics, and cancellation or stale ownership
-  cannot publish a newer attempt's outcome. No local-file path requests
-  ForceEncode. Completion during repair can still project Loading, and native
-  ordering and output remain unqualified.
-
-  The Audio fallback request disables DirectPlay. Any later
-  DirectPlay replan is rejected while its Audio recovery target remains
-  recorded, during the fallback or after it fails, until a new item, an explicit
-  Audio selection, a non-DirectPlay install, or exact native Audio confirmation
-  for the recorded current-plan target and item. The collector retires that
-  record; Retry also samples confirmation before native re-prepare can replace
-  it with Pending. Ordinary Error Retry additionally treats a present
-  switch-inadmissible descriptor as a gap only for that exact unresolved
-  fallback target. Server-approved initial Audio stays exempt without a record;
-  startup and post-install handoffs keep their existing admission rules.
-
-  Each Audio fallback captures its own target. Exact resolution, a changed
-  target or item, or closed/start admission rejects its late planner error,
-  DirectPlay result, and replacement before and after reporting Stop. A current
-  native confirmation also rejects the request before collector delivery.
-  If resolution occurs while reporting Stop is suspended, dropping installation
-  leaves native playback continuing but progress, pause/unpause and final
-  disposal Stop unreported until another install, explicit Retry or item change.
-  Resume can remain at the fallback's captured position. Reporting restart is
-  not part of this handoff. A proposal dropped after Stop, such as a plan-epoch
-  change, or an immediate native change cancelling it can retain the same
-  stopped-reporting boundary until install, Retry or item change. Neither the
-  proposal drop nor the immediate native change restarts reporting. A Failed
-  sample for the exact installed Audio
-  target is deferred while its launched recovery request owns the slot; it
-  cannot start competing network/automatic recovery or an Original prompt.
-  A silent exit releases that ownership and reconsiders current failure once
-  when no replacement owns it. Other health/recovery triggers and native
-  callback ownership retain their separate policies; this is not general
-  serialization of recovery. Retry cancels pending replans.
-- **[all]** Policy-gated decoder, unsupported-media, health, and recovery
-  behavior is owned by [quality policy](playback-policy.md#quality-semantics).
-  A backend-qualified replacement re-plans from its own capability facts and
-  keeps the selected policy; a same-plan network retry remains a separate
-  one-shot retry.
-- **[all]** Same-session explicit `retry()` snapshots the current absolute
-  position, speed and subtitle style before prepare. Position is nonnegative
-  and bounded by a known positive duration. Every adapter retains admitted
-  local subtitle intent, including explicit Off, and re-applies retained audio.
-  Concrete subtitle restoration still requires the complete activation target;
-  an obsolete remote asset is discarded without changing server delivery or
-  offline sidecar ownership. Native restart order and play/pause intent remain
-  controller-owned. Automatic network recovery uses its separate replan path.
-- **[Android LibVLC]** Retry retains timing offsets and applies them once at the
-  current generation's native Playing event, when an input thread exists.
-  A paused Retry waits for eventual playback. Timing commands are unavailable
-  during prepare or pending restoration and never write the outgoing player.
-  Failed native application clears only that channel's displayed offset;
-  replacement, Stop, release and failure invalidate pending restoration.
-  Other timing-capable adapters retain their existing timing application.
-- **[Compose]** Ordinary Retry refuses an active launch while queue identity is
-  unsettled, before changing recovery admission, loading, generations, budgets
-  or native playback. This includes repeated Retry during a full rebuild. A
-  cancelled child request can briefly keep the launch active after Error is
-  published; Retry during that interval is ignored until the job ends. Kids
-  delegates to its own selector before this check. Disposed owners, pending Stop
-  and installation ownership retain their existing refusals.
-  Once the launch ends, unsettled identity forces full startup even when the
-  retained plan names the current item. A failure before the stabilizing plan
-  install keeps its typed Error and unsettled identity. Native preparation can
-  fail after queue identity settles; the existing null-installed-plan recovery
-  path remains unchanged. Settled matching-item Retry keeps the native fast path.
-  Full Retry replaces the existing launch job, so Stop, disposal and newer
-  launches can cancel it. Ordinary online startup records its raw item, source,
-  audio, subtitle and start-position request before resolution. Full Retry
-  snapshots that item and request after admission and reuses them, preserving
-  explicit route choices through failure without turning resolved runtime
-  values into new explicit choices. Every queue handoff, including the current
-  row, records its own omitted source/audio/subtitle choices and zero position;
-  returning to the initial item does not restore the constructor's old choices.
-  Fresh detail and source-qualified stored selections still resolve omitted or
-  invalid inputs under the [selection contract](subtitles.md#selection-and-delivery).
-  Offline full Retry keeps its artifact-track retention. Kids online Retry/Replay
-  carries current playback choices in an attempt-local hint, separate from the
-  target's explicit launch and later accepted in-player track choices. A hint
-  applies only when the same source still resolves; its audio and subtitle values
-  are validated against fresh options or local-asset context. It steers playback,
-  not explicit audio constraints or durable preference writes. Unlike a fresh
-  launch, Retry/Replay can retain a subtitle fallback even when a raw explicit
-  choice becomes valid after metadata changes; only that validated explicit
-  choice is saved. Missing local assets do not turn fallback Off into explicit
-  intent. A changed source discards the hint and uses existing explicit, stored
-  and default resolution with track-membership validation; matching indices do
-  not establish semantic identity across versions. Source selection, played-position
-  proof, Replay zero and offline restart retain their existing owners.
-  Queue settlement does not prove successful native preparation or preserve an
-  outgoing source merely because the item ID matches.
-  Normal detail and planning failures, and offline record, context, backend and
-  install results, recheck cancellation and launch authority before publication.
-  An obsolete install failure after deferred Stop leaves the UI projection
-  intact; current failures retain their errors and diagnostics. These checks
-  qualify named boundaries, not every mutable launch-state write.
-- **[Compose]** Audio, subtitle (including Off), local-subtitle, audio/subtitle
-  offset adjust/reset, quality changes and seeks refuse while queue identity is
-  unsettled, before command switch invalidation, selection/proposal changes,
-  health/progress work, replanning, native commands, reporting or persistence. The
-  existing queue boundary follows the [item-identity contract](player-interactions.md):
-  admission clears stable identity synchronously; only a stabilizing launch
-  restores it. Installation ownership alone does not cover reporting and
-  planning. The local-asset continuation also checks this boundary beside its
-  installation check; entry refusal and existing job cancellation prevent a
-  new outgoing-context read from surviving the queue handoff. Pickers can remain
-  visible while commands are refused. Opening the quality picker and dismissing
-  notices remain presentation actions. Auto-skip refuses before recording its
-  once-per-segment key, leaving it eligible for a later admitted observation.
-  Launches that fail before identity settles keep these commands refused until
-  Retry or another admitted queue launch installs a stabilizing plan. Previous
-  at or past five seconds remains a seek-to-zero and is refused while unsettled;
-  it does not fall through to queue navigation. Queue ownership is never cleared by arbitrary job cleanup or by
-  replaying a retained plan.
-- **[all]** A manual Auto-recovery notice offers **Choose lower quality**, which
-  opens the in-player picker, plus the remaining stream actions and dismissal.
-  A successful automatic quality recovery offers **Keep current quality**, **Try
-  higher quality**, **Choose lower quality**, and **Dismiss**. Neither notice
-  routes to Playback Settings. Any chosen row is current-playback only and a
-  fresh playback resolves its defaults again.
-- **[Compose]** Automatic Compatibility, quality and Android alternate-backend
-  recovery credit is armed only after a replacement is prepared and installation
-  ownership is released. The request, controller and installed plan must still
-  be current, recovery admission open, and native state non-Failed. Quality
-  credit uses the installed Auto session limit; controller replacement alone
-  grants no credit. A current Playing snapshot can complete that request's
-  presentation credit after the activation handoff, without replaying playback
-  failure, reporting or completion handling. Native output remains unverified.
-  Credit is not cleared at ordinary replan entry: a rejected user quality
-  proposal preserves the installed recovery, and credit can survive later
-  ordinary installs or activation continuations. Accepted quality commit,
-  same-item Retry, full start and Stop clear pending credit. PromptUser clears
-  already-armed quality credit but does not cancel an in-flight LowerTo request;
-  a later successful install and Playing can replace that prompt with an applied
-  notice. A retained Auto cap in a Compatibility request grants Compatibility
-  credit only, without a quality-applied notice.
-- **[tvOS]** Compatibility credit and the automatic quality recovery notice are
-  armed only after the recovery request installs and prepares its replacement,
-  then consumed by a later Playing observation. The request's original recovery
-  intent controls credit; a planner-internal forced retry does not turn an
-  ordinary change into automatic recovery. Quality credit uses the installed
-  plan's Auto session limit. A failed, cancelled or rejected replacement cannot
-  credit the still-playing old stream. An admitted ordinary replan clears
-  unconsumed credit, while a subtitle encode continuation and native Retry of
-  the installed recovery preserve it. Same-plan Retry clears a stored action
-  notice before its next publication; it does not dismiss a visible overlay.
-  This changes no Auto budget, cap or quality intent. A retained session cap can
-  constrain a later non-Quality replan without a new recovery-applied notice.
-  Preparation followed by Playing establishes neither audible output nor
-  native video readiness.
-- **[all]** A failed Fixed policy remains user-controlled: it offers **Choose
-  lower quality**, **Try higher quality**, **Try Original**, and **Dismiss**.
-  It never lowers automatically or sends the user to Playback Settings.
-
-- **[all]** Dropped-frame qualification follows
-  [Playback health and guidance](#playback-health-and-guidance).
-- **[all]** A `Network` playback failure gets exactly one automatic
-  position-preserving replan with the default request policy before becoming
-  fatal. Offline plans are excluded. The one-shot flag is per item playback
-  session, reset at playback start and explicit retry, so replacing the
-  installed plan cannot create a loop. Network failures never consume the
-  compatibility-attempt budget; a still-down network surfaces through the
-  replan's planning failure.
-- **[all]** Initial DirectPlay audio mapping alone gates startup. Pending
-  mapping starts its deadline only after native readiness; failure gets one
-  independent DirectPlay-disabled recovery and never consumes decoder or
-  subtitle fallback.
-
-- **[all]** Non-fatal `audioUnavailable` keeps video playing, shows a transient
-  explanation, and retains an audio-off glyph until recovery.
+- Compose closes recovery at the first Stop request, even when native Stop
+  waits for installation, and at disposal. Clear retained PiP work. Drop a
+  Failed sample first handled while closed before Error or suspended diagnostic
+  capture. Reopening does not replay it. This gate uses delivery-time
+  ownership, with generation/controller checks on delayed captures.
+- Only accepted Play, Retry, Kids selection/Replay, manual queue selection
+  or Still Watching confirmation reopens recovery. Reject starts while disposed,
+  installing, install-locked or pending Stop. Software Continue uses Play and
+  keeps the prompt if refused. Invalid choices, automatic Next, Pause and
+  seek-only Previous leave admission unchanged. Obsolete-replan Stop may leave
+  the route and projection in place with recovery closed. Direct settings,
+  track, backend and transcode-seek replans can prepare in that state.
+- Compose automatic and session recovery require settled queue identity.
+  During installation, drop automatic triggers before decisions, budgets,
+  quality, notices or the PiP slot change. Health facts or diagnostics may
+  already be recorded. Initial switch preflight keeps its recovery arbitration.
+  A replan refused during installation leaves switch authority intact.
+- After awaited session recovery, drop a Failed result before publishing
+  terminal outcome, Error, Stop or last status if recovery closed, queue
+  identity became unsettled or launch/selection generation changed. Earlier
+  metadata, health and diagnostic work can already have run.
+- Android alternate-backend fallback rechecks launch/item, queue and
+  Stop/disposal after installation, before replanning, Applied diagnostics or
+  recovered guidance. A waiter that has yet to acquire or declines the lock
+  leaves ownership intact. The fallback may replace its own controller and
+  cancel its collector. Check the captured launch after that replacement.
 
 ### Installation admission
 
-An existing installation attempt rejects another mutation even for the same
-launch owner; matching identity is no reentrancy grant. Jobs, the install mutex,
-deferred Stop, backend-switch state, queued receipts and health suspension have
-independent lifetimes. A current launch waits for the serialized installer and
-rechecks generation/item authority after acquisition; dropping it merely because
-the lock was busy could strand the current item.
+Reject overlapping mutation even for the same launch. Jobs, install mutex,
+deferred Stop, switch state, queued receipts and health suspension have
+independent lifetimes. A current launch waits for the installer and rechecks
+item and generation before proceeding. Compose suspends health during timing
+restore, construction, switch commit and replacement, including final planning
+under install ownership. Initial preflight stays outside. tvOS suspends for
+replacement-seek holds and switch commit. An ordinary tvOS replan record alone
+does not suspend health.
 
-Compose suspends health for timing restoration, construction, switch commit and
-same-controller replacement, including final planning under installation ownership;
-initial switch preflight remains outside. tvOS suspends health for a replacement-seek hold and backend-switch
-commit; an ordinary replan installation record does not itself start suspension.
-Do not infer either shell's health boundary merely from a generic Installing phase.
+### Apply activation checks before failure recovery
+
+`PlaybackSessionRecoveryPolicy` takes immutable item/generation state. A missing
+or wrong-item plan and Offline exit before any activation, server replan or
+backend fallback. For an admitted plan, use this order:
+
+1. Recover an exact current DirectPlay Audio `Unavailable` target once per
+   target. A missing embedded descriptor for selected external Audio or
+   ambiguous response identity is a mapping gap, with no codec verdict. The
+   request disables DirectPlay, preserves current quality and position, and
+   rejects a DirectPlay response.
+2. Recover once per exact Subtitle request when `Unavailable` matches both
+   plan and planned-delivery targets. Respect `allowEncodeFallback`.
+   [Local activation identity](subtitles.md#local-activation-identity) defines
+   the target and backend acceptance. Apply the subtitle outcomes below.
+3. For a later Failed on the exact installed Audio target, return
+   `Deferred` while its launched job/request generation owns the replan
+   slot. This prevents competing network/automatic recovery and Original
+   prompts without spending a budget. An unresolved target alone grants no
+   pending authority. On silent exit, release the slot and reconsider the
+   still-current Failed once if no replacement owns it. Other triggers and
+   callback ownership keep their own rules.
+4. Send typed decoder/unsupported failure through
+   [quality policy](playback-policy.md#quality-semantics). Online `Network` gets
+   one position-preserving default-policy replan, retaining selected quality
+   without spending compatibility credit. A repeated failure is fatal, and a
+   still-down server can fail that replan during planning. Terminal
+   `NoAction` is distinct from `Deferred`.
+
+Reset the independent Audio, Subtitle and network facts on new item,
+playback-session start or explicit Retry. Keep them across same-session plan
+replacement. Carry a typed `PlaybackClientTrigger` on every replan. Compose and
+tvOS execute decisions and own commands, notices, diagnostics and cancellation.
+
+### Distinguish prepare failure from a later Failed
+
+- During Compose synchronous startup `prepare()` or same-plan native
+  `retry()`, a launch-owned marker defers Failed recovery. Non-Failed state,
+  health and [reporting](#progress-reporting) continue. Clear the marker in `finally` and recheck
+  caller authority. Reentrant Stop can abandon startup before install or Play.
+  Startup captures its request token after its plan becomes authoritative.
+- A still-current synchronous Failed revokes installed authority and restarts
+  the state collector, creating one if needed. Queue identity may already be
+  settled despite the null installed plan.
+- A replan or accepted backend switch can publish Failed after prepare from a
+  later command. After releasing the lease, run planned activation first.
+  Refresh observation for unhandled Failed only while request/switch, actual
+  controller, prepared-plan identity and admission remain current. Keep
+  prepared authority in this case.
+- If a switch rejects preparation after transferring its replacement, keep
+  the replacement controller with null installed authority. After software
+  switch outcome reporting, refresh unhandled Failed only with current
+  switch/reporting ownership, replacement logical item/source and concrete
+  controller. Retained outgoing, aborted, stale, already handled and
+  already-published Error paths need no refresh.
+
+### Hand off a newly prepared activation target
+
+- Compose takes one current controller snapshot and overlays eligible missing
+  Audio mapping and unavailable Subtitle together. Startup and post-replan can
+  supply both. Explicit switch validation excludes planned-unavailable
+  Subtitle, so its handoff supplies installed Audio. Require captured
+  controller and prepared identity, current caller and released install
+  ownership including the unlocked mutex.
+- tvOS combines missing DirectPlay Audio and eligible planned-unavailable
+  Subtitle at startup, post-replan and same-plan Retry. Require exact installed
+  plan, controller, item, selected source and open startup/recovery admission
+  before spending an allowance. Use installed start position at startup and
+  replan, and the bounded pre-retry snapshot for Retry unless a current owner
+  and changed prepare epoch qualify the retained Retry target. Native arrival
+  still needs its own evidence.
+- Startup and accepted same-item Error Retry reconsider current non-Failed
+  unavailability alongside planned gaps after binding the returned epoch and
+  arming health. Retry uses logical activation facts even with a null captured
+  installed identity. Leave matching native selections to the adapter.
+  Immediate handoffs apply one decision without replaying the whole handler
+  or serializing later collector recovery. Compose leaves
+  terminal RetryScheduled capture to the collector, which may observe the
+  already-spent fact later.
+- Ordinary Error Retry also treats a present switch-inadmissible Audio
+  descriptor as a gap only for an exact executed, unresolved fallback. Exact
+  current native Audio confirmation resolves it, even when the installed
+  index is unchanged or the collector has yet to run. Sample confirmation
+  before native retry can replace it with Pending. A server-approved initial
+  track without that record stays exempt. Startup and post-install admission
+  retain their own rules.
+
+### Apply or retire a track recovery
+
+- Initial DirectPlay Audio mapping gates startup subject to the
+  [native mapping exceptions](#audio-activation-and-native-mapping). A
+  nonfatal `audioUnavailable` keeps video playing, shows a transient
+  explanation and retains the audio-off glyph until recovery.
+- Both shells recover a failed installed Jellyfin Subtitle at the same
+  position once. Disable the selection and show the six-second token-keyed
+  passive notice “Local subtitles unavailable; switching to server-rendered subtitles.”
+  Request ForceEncode for that normalized format only with DirectPlay and
+  DirectStream disabled. Accept Encode only for the exact failed index.
+  Otherwise keep video and leave subtitles unavailable. New selection, item or
+  Stop/Close cancels stale work. Local-file activation failure instead disables
+  the asset, shows its unavailable notice and keeps video. Neither path takes
+  focus, adds a scrim, appears in PiP or becomes fatal.
+- On tvOS an installed local asset failure or deletion can wait behind a
+  current user proposal or exact Audio recovery without inheriting pending
+  choices. Repair with installed choices, persist Off and show the unavailable
+  notice. On repair failure republish native state. Completion during repair
+  can project Loading. A newly requested unreadable asset follows owned
+  proposal admission, including exceptional reads with sanitized diagnostics.
+  Cancellation/staleness drops its outcome. Local files never request
+  ForceEncode. Native ordering and output still require qualification.
+- On tvOS reject any subsequent DirectPlay replan while the unresolved Audio
+  target remains recorded, even after its fallback fails. A new item,
+  explicit Audio selection, non-DirectPlay installation or exact native
+  confirmation on the recorded current-plan item retires it. An immediate
+  native change settles only the recovery it retires. Exact current-plan Audio
+  confirmation also clears its matching displacement record. Keep unrelated
+  Audio and Subtitle recovery records.
+- tvOS captures each fallback's target. Changed target/item, exact resolution
+  (including before collector delivery) or closed/start admission rejects its
+  late error, DirectPlay response or replacement before and after reporting
+  Stop. If resolution or supersession drops a replacement after Stop, the
+  old stream may continue from its captured resume position without progress,
+  pause/unpause or final disposal Stop reports. A plan-epoch change or an
+  immediate native change cancelling a proposal can leave the same boundary.
+  Reporting resumes only on install, explicit Retry or item change.
+- Apply the [proposal contract](playback-policy.md#quality-semantics) to
+  quality, Audio, Subtitle, local-subtitle and replacement-seek choices.
+  tvOS keeps installed presentation during planning, inherits unresolved
+  recovery displacement across superseding proposals, and preserves fatal
+  Retry after native prepare failure, a recovery-displacing planner failure or
+  a planner/local-read failure after outgoing reporting Stop. A healthy
+  non-displacing rejection keeps installed intent and shows a typed passive
+  notice. AVPlayer can remain Audio-gated beneath the failure presentation.
+
+### Retry the current playback
+
+- All adapters capture absolute current position (nonnegative, bounded by a
+  known positive duration), speed and subtitle style before same-session
+  `retry()`. Restore admitted Audio and local Subtitle intent, including Off.
+  Restore an embedded Subtitle selection only for its complete activation
+  target. Retain a remote subtitle asset only when the complete activation
+  target is unchanged and its kind is `LocalSubtitleKind.ExternalText`.
+  Preserve server delivery and offline sidecar ownership. Native restart and
+  play/pause order remain adapter-owned.
+  Automatic network replan uses its own path.
+- Compose settled, matching-item Retry uses native retry. Recheck logical
+  plan, selection generation and replan request before health binding and
+  again before activation. If prepared authority is missing, restore it
+  only from the actual controller `retainedPlan` after a changed non-null
+  epoch, non-Failed snapshot and a matching item and source. Require a
+  nonblank source. Advance
+  the captured expected identity and refresh immediately so seekability,
+  backend and quality changes use the prepared plan. Recheck ownership before
+  fallback. Keep existing non-null authority. ViewModel diagnostic/speed/style
+  copies, absent or unchanged epochs, unknown retained plans, failures and
+  mismatches cannot restore authority. Admitted prepare establishes neither
+  readiness nor output. A silent native Retry can rehandle the old Failed
+  with fresh budgets.
+- tvOS same-plan Retry cancels pending replans and pre-planning local reads
+  before resetting allowances and reporting. Uncommitted choices stay
+  unsaved. Retry starts a new reporting session and carries captured pause
+  intent through Audio and Subtitle replacements. Newer explicit commands win.
+  Close/Back exits. Remote Play/Pause can still act beneath Failed.
+- Android LibVLC applies retained timing offsets once at current-generation
+  native Playing, when the input thread exists. A paused Retry waits.
+  Disable timing commands during prepare or pending restore and keep writes
+  off the outgoing player. Failed application clears only that displayed
+  channel. Replacement, Stop, release and failure invalidate the restore.
+- VLCKit Retry captures position before native prepare temporarily publishes
+  Paused at zero. Compose immediate fallback uses the admitted retained
+  target or that captured position and follows ViewModel play intent, ignoring
+  the transitional pause. A newer ViewModel revision wins. A prior native-only
+  PiP/interruption/route-loss pause is not carried into that replacement.
+  See [reporting settlement](#report-vlckit-retry) for Stopped position.
+
+### Retry or change an unsettled queue item
+
+- Compose gives Kids its own Retry selector first. Ordinary Retry refuses an
+  active unsettled launch, even a cancelled child still winding down after
+  Error or a repeated full Retry. Refuse before reopening recovery or changing
+  Loading, generations, budgets or the player. Disposal, Stop and installation
+  retain their guards.
+- Once that job ends, unsettled identity requires full startup even if the
+  retained item matches. Full Retry replaces the launch job and remains
+  cancellable by Stop, disposal and newer launches. Failure before the
+  stabilizing install retains typed Error and unsettled identity. Failure
+  after settlement can recover with a null installed plan.
+- Record the raw online start request (item, source, Audio, Subtitle and
+  position) before resolution. Full Retry snapshots it after admission.
+  Queue handoffs, including selection of the current row, record omitted
+  source/track choices and zero. Returning to the original item uses that new
+  request. Resolve omitted or invalid inputs from fresh detail and
+  source-qualified choices under [selection and delivery](subtitles.md#selection-and-delivery).
+  Offline full Retry keeps artifact-track retention.
+- Kids online Retry/Replay uses a separate attempt-local hint from current
+  choices. Use it only on the same resolved source after fresh track or
+  local-asset validation. The hint steers playback, adds no explicit Audio
+  constraint and never persists. A Retry/Replay subtitle fallback can win
+  for playback even when refreshed metadata now validates the raw explicit
+  choice. Only the validated explicit choice is saved. Missing local files
+  cannot make fallback Off explicit. A changed source discards the hint and
+  resolves explicit, stored and default choices by membership. Equal indices
+  alone establish no cross-version identity. Keep source selection, played
+  position proof, Replay zero and offline restart with their owners.
+- Block in-item commands at the [queue identity boundary](player-interactions.md#hold-to-seek-tv-d-padmedia-keys-desktop-keyboard)
+  before switch invalidation, selection/proposal, health, progress, native,
+  reporting or persistence work. This covers Audio, Subtitle including Off,
+  local asset, both offset adjust/reset commands, quality and seeks. Recheck
+  identity and installation after local asset reads. Entry refusal and job
+  cancellation protect the outgoing context. Pickers and notice dismissal
+  remain available. Failed launch keeps the gate until a stabilizing launch
+  installs. Installing a retained plan or cleaning up a job cannot settle it.
+- Recheck cancellation and launch authority before publishing detail/planning
+  failure and offline record, context, backend or install results. An obsolete
+  install failure after deferred Stop preserves the projection. Current
+  failures retain errors and diagnostics. These checks qualify the named
+  boundaries.
+
+### Publish a fatal result
+
+- Compose and tvOS startup/replan classifiers use the immediate cause of
+  `SourceVideoCopyUnsupported`. No cause, `SourceVideoCopyRejected` or
+  `NoSupportedStream` maps to deterministic Unsupported Media. Compose
+  uses `retryable = false` and Close. A forced-transcode
+  `RemoteRequestFailed` with `isNetworkFailure = true` remains retryable
+  Network. Bare copy rejection/no-supported-stream and other unknown or
+  non-planning causes remain Unknown. Update both classifier helpers. tvOS
+  preserves the typed result in its Audio-fallback catch, where Compose's
+  Audio-fallback catch differs. tvOS UnsupportedMedia retains Retry.
+- Compose typed `PlayerUiState.Error` keeps the first cause and Retry
+  eligibility across later failures and Content projections. Full Retry
+  can retain that native cause and eligibility if it fails before prepare. Retry, accepted queue change or explicit Loading
+  can reopen it. Non-forced replan clears at guarded install only. Reused
+  startup clears at the final owned prepare after timing restoration.
+  Forced-play recovery uses early Loading. Stop/ownership loss after reset
+  leaves Loading until the next native update without restoring old Error.
+- During restoration Compose can show Error with Retry refused and Close
+  deferred to Stop. Native observation, reporting and recovery continue.
+  Error keeps display-mode reset on TV, pins Kids playback and hides Up Next;
+  final completion can still close. Software recovery can overlay Error
+  and refuse Retry. Content projections are built before reduction.
+- tvOS Failed keeps its first cause, including a missing native cause,
+  while native fields update. Accepted start/item or recovery Loading
+  clears it. An owned installation can clear a failure received during
+  planning. Failure presentation alone issues no native Stop.
+
+### Report VLCKit Retry
+
+Both shells retain pre-retry position and intended play/pause for one
+reporting installation and its prior prepare epoch. Forward the installed
+controller epoch on admitted samples. Buffering/Playing at a new known
+epoch or explicit seek/play/pause settles the handoff. Null or unchanged
+epochs leave it in place. Transitional Paused emits no Pause edge when Play
+was intended. Failed and Completed retain the target until Stop,
+`stopNow` or disposal reports and consumes it. Installation resets it.
+Ordinary Start/Pause and post-replan zero are valid outside the handoff.
+The corrected Stopped position establishes no native seek arrival.
 
 ## 4. Runtime evidence and recovery ownership
 
-Native observations share teardown ownership: serialize potentially blocking
-getters with native transitions off Main, publish cached state and reject retired
-media/generations. Reduce hot clocks at their source without delaying lifecycle,
-seek confirmation, reporting or recovery edges.
+Serialize potentially blocking native reads with native transitions off
+Main. Publish cached state, reject retired media/generations and reduce hot
+clocks at the source without delaying lifecycle, seek confirmation, reporting
+or recovery.
 
-`PlayerController` reports native facts through narrow contracts:
-
-- state and runtime diagnostics are `StateFlow` snapshots;
-- `retainedPlan` is an optional owner-lane snapshot of the project plan kept
-  for Retry, including controller-made position, speed, style or subtitle-target
-  copies. Stop/release do not clear it, so it is neither current ownership nor
-  readiness proof. Read it immediately after an owned retry with a changed
-  non-null prepare epoch; unknown implementations default to no snapshot;
-- dropped frames and first-video-output observations are event flows scoped to
-  the controller prepare generation;
-- iOS VLCKit prepare/resume/seek observations additionally carry a transition
-  sequence within that generation, so Started, Presented, and TimedOut settle
-  only the exact target transition;
-- the latest accepted native-host seek is an owner-lane snapshot with prepare
-  epoch and sequence, independent of presentation readiness; other controllers
-  default to no snapshot;
-- VLCKit PiP additionally publishes an owner-lane playback-intent snapshot with
-  prepare epoch and sequence for qualifying Play/Pause commands, without native
-  acceptance or output proof; ordinary app verbs and `recordHostPlaybackIntent`
-  do not publish it, and other controllers default to no snapshot;
-- measurement capabilities state whether a fact is reliable and name its
-  evidence class (`NativeFirstOutput`, `DisplayedPictureCounter`,
-  `ReadyForDisplayBridge`, or unsupported).
-
-`PlaybackHealthSessionCoordinator` owns the [health evidence lifecycle](#playback-health-and-guidance),
-including monotonic timers, current generation, first-output deadline and
-sanitized health summaries.
+- State and diagnostics are `StateFlow` snapshots. Optional owner-lane
+  `retainedPlan` can include controller position, speed, style and subtitle
+  target copies. Stop/release leave it intact. Read it immediately after an
+  owned Retry with changed non-null epoch. Unknown adapters default to no
+  snapshot.
+- Dropped frames and first output are prepare-scoped event flows. VLCKit
+  prepare/resume/seek facts also carry a transition sequence, so Started,
+  Presented and TimedOut settle only the exact transition.
+- Owner-lane latest accepted native-host seek carries epoch and sequence.
+  VLCKit PiP also publishes that identity for qualifying play/pause intent;
+  ordinary verbs and `recordHostPlaybackIntent` do not. Other controllers
+  default to no snapshot. Verify acceptance or presentation independently.
+- Measurement capabilities report reliability and evidence class
+  (`NativeFirstOutput`, `DisplayedPictureCounter`, `ReadyForDisplayBridge`,
+  or unsupported). See [health and guidance](#playback-health-and-guidance)
+  for timer and summary ownership and [diagnostics](diagnostics.md#debug-overlay)
+  for evidence and privacy.
 
 ### Mandatory mpv recovery
 
-Android mpv sustained slow-software recovery is separate from optional playback
-health signals and warnings. Its dedicated ViewModel state pauses playback and
-requires an explicit choice: Switch to ExoPlayer, Keep playing with mpv, or Stop
-playback. Back/outside taps cannot dismiss it, and neither warning preferences
-nor diagnostic collection can suppress it. Continue consumes the prompt for the
-current prepare; a fresh prepare can collect fresh evidence. A confirmed switch
-uses the existing explicit backend-switch planner/installer, preserving current
-quality policy, origin and runtime cap; Original is not silently relaxed.
-Selecting Switch immediately hides the dialog and presents the player loading
-spinner while planning/preparing. Planning failure keeps playback paused and
-restores the dialog with a failure explanation and explicit retry/continue/stop
-choices. Stop/disposal/new playback invalidate
-old dialog actions. Thresholds and capture fields live in
-[Android mpv](android-playback.md#android-mpv-backend).
+Android mpv sustained slow-software recovery pauses playback and requires
+Switch to ExoPlayer, Keep playing with mpv, or Stop playback. Back and outside
+taps cannot dismiss it. Warnings and diagnostic preferences cannot suppress it.
+Continue consumes the prompt for that prepare. Fresh prepare can measure again.
+Switch preserves current quality, origin and cap through the explicit switch
+planner, including Original. It immediately replaces the dialog with the
+loading spinner. Planning failure keeps playback paused and restores the dialog
+with the cause and retry/continue/stop choices. Stop/disposal/new playback
+invalidate old actions. See [Android mpv thresholds](android-playback.md#android-mpv-backend)
+and [player overlay layers](ui.md#player-overlay-layers).
 
 ### Recovery coordinator ownership
 
-The `playback-policy` module owns these recovery/health coordinators and their
-request-policy values; presentation owners supply scope, clock and callbacks.
+The `playback-policy` module owns the pure coordinators and request-policy
+values. `PlayerViewModel` and `TvPlaybackSessionPresenter` supply scope,
+clock and callbacks and own position, persistence, notices and stale-work
+cancellation. `AutoPlaybackRecoveryCoordinator`
+owns one compatibility and one quality budget. It returns
+`CompatibilityReplan`, `LowerTo`, prompt, recovered notice or no action.
+`LowerTo` requires typed explicit-session Auto, while inherited Auto prompts
+without spending quality credit. Keep coroutines, controllers, persistence,
+navigation and strings in the presentation/execution owners.
 
-`AutoPlaybackRecoveryCoordinator` is pure common-domain logic: it has no
-coroutines, controller references, persistence calls, navigation, or strings.
-It owns the two one-shot budgets and produces `CompatibilityReplan`, `LowerTo`,
-a user prompt, a recovered notice, or no action. `LowerTo` requires the typed
-explicit-session-Auto authorization; inherited Auto receives the typed manual
-choice prompt without spending the quality budget. The ViewModel and
-`TvPlaybackSessionPresenter` own execution, position preservation, policy
-persistence, notice state, and stale-work cancellation. While the Compose
-ViewModel owns a controller installation or queue item identity is unsettled,
-automatic triggers are ignored before recovery decisions, budget, quality,
-notice or PiP-slot changes, including manual prompts. Session recovery also
-requires settled queue identity. Health signals, first-output state and their
-diagnostics may already have been recorded before the trigger gate. A replan
-rejected during installation leaves backend-switch authority intact. Initial
-switch preflight retains its existing recovery arbitration.
+Compose PiP retains one strongest admitted trigger while installation is
+released and queue identity settled. Use this order from strongest to weakest:
+DecoderFailure, UnsupportedMedia, NoVideoOutput, CumulativeBuffering,
+RepeatedStalls, DroppedFrames. First wins ties. Exit consumes it once and
+discards it if blocked by installation or queue identity. New item or queue
+launch, Retry, actual controller release, Stop and session end clear it.
+Rejected/cancelled switch planning that keeps the controller also keeps its
+evidence unless PiP exit consumed it. Settlement preserves evidence retained
+for the replacement. Presentation deferral leaves measurement active.
+Replay through the same coordinator with Original and inherited Auto
+permissions intact.
 
-The Compose owner closes automatic and session recovery at the first Stop
-request, even when native Stop must wait for installation, and at disposal.
-Stop also clears retained PiP recovery. A `Failed` snapshot first handled while
-closed is discarded before publication or suspended diagnostic capture; it is
-not automatically redelivered when recovery reopens. Existing generation and
-controller checks still reject captures invalidated by Stop. This is an
-admission-time boundary, not proof of when a delayed native event was emitted.
-After session recovery returns, a `Failed` result is also discarded if queue
-identity is unsettled, Stop/disposal closed ownership, or the captured launch or
-selection generation changed. Queue refusal must not publish an outgoing Error;
-an awaited backend recovery must not publish a displaced result. This check
-precedes terminal outcome, Error, Stop and last-status publication, but does not
-isolate earlier metadata, health or diagnostic work. Queue identity settles when
-a stabilizing plan is installed, before native prepare; current synchronous
-failure and settled Retry can still recover with a null installed plan.
+### Credit a recovery and offer actions
 
-Android alternate-backend fallback rechecks its captured launch/item and
-queue/Stop/disposal ownership after controller installation, before replanning,
-Applied diagnostics or recovered guidance. Merely handing the lock to a waiter
-is not displacement: a waiter that has not run or declines leaves current
-fallback able to replan. Successful installation may intentionally cancel the
-fallback's collector and replace its controller, so neither collector activity
-nor old-controller identity determines this continuation's authority.
+- Compose arms Compatibility, quality or Android alternate-backend credit
+  only after prepare and lease release with current request/controller/plan,
+  open recovery and non-Failed state. Use the installed Auto session limit for
+  quality. A current Playing snapshot after activation can credit without
+  replaying failure, completion or reporting. Ordinary replan entry and
+  rejected quality proposals preserve credit. It can survive ordinary installs
+  and activation continuations. Accepted quality commit, same-item Retry, full
+  start and Stop clear it. PromptUser clears armed quality credit while an
+  in-flight LowerTo may still install, Play and replace the prompt.
+  Compatibility carrying a retained cap grants Compatibility credit only.
+- tvOS arms credit after an owned recovery replacement is installed and
+  prepared and consumes it on later Playing. Use the request's original
+  recovery intent and the installed Auto limit. Planner-internal forced retry,
+  failed, cancelled or rejected replacement and a carried cap give no new
+  applied notice. An admitted ordinary replan clears unconsumed credit.
+  Subtitle encode continuation and native Retry preserve it. Same-plan Retry
+  clears a stored action notice before the next publication and leaves a
+  visible overlay, budgets, cap and intent intact.
+- The notice can offer Auto, Keep current quality, Try higher quality, Choose
+  lower quality, Try Original, Retry, Settings, Close or Dismiss. Forward only
+  the supplied actions.
+- Prepare plus Playing establishes no audible or native video readiness.
+  Manual Auto notices offer **Choose lower quality**, remaining stream actions
+  and dismissal. A successful quality recovery offers **Keep current quality**,
+  **Try higher quality**, **Choose lower quality**, and **Dismiss**. Failed Fixed
+  offers **Choose lower quality**, **Try higher quality**, **Try Original**, and
+  **Dismiss**. Keep these actions in the current player. Lower opens its picker.
+  Fresh playback resolves defaults. See [quality semantics](playback-policy.md#quality-semantics)
+  for each action's authority.
 
-Only an accepted explicit Play, Retry, Kids selection/replay, manual queue
-selection, or Still Watching confirmation reopens recovery. Starts refuse
-disposed, installing, locked-installation, or pending-Stop ownership before
-mutating their caller state; valid software Continue delegates to Play and keeps
-its prompt when admission refuses. Invalid selection, automatic Next, Pause,
-and seek-only Previous never reopen it. Previous retains its existing seek
-behavior and applies the fuller start guard only to actual queue selection.
-Ordinary Retry also refuses an active unsettled launch before reopening recovery.
-Pending Stop must drain first. The internal obsolete-replan abort can call Stop
-without leaving the route: its existing projection remains, with recovery and
-`Failed` publication closed until an accepted explicit action. Direct settings,
-track, backend, and transcode-seek replans can still prepare without reopening
-recovery; this contract does not add a retained-screen restart or state replay.
+### Qualify diagnostics and resource limits
 
-While the ViewModel is in PiP, with installation released and queue identity
-settled, its recovery slot retains the strongest trigger
-in this locked order: DecoderFailure, UnsupportedMedia, NoVideoOutput,
-CumulativeBuffering, RepeatedStalls, then DroppedFrames. Equal severity keeps
-the first trigger. Leaving PiP consumes one retained trigger; if installation is
-busy or queue identity is unsettled, it is discarded without execution or a
-later retry. New item or queue
-launch, retry, actual controller release and session end clear retained work.
-Rejected or cancelled switch planning that keeps the outgoing controller also
-keeps its pending evidence, unless PiP exit has already consumed it. Installation
-settlement preserves evidence retained for the replacement. PiP presentation
-deferral alone keeps health measurement active; controller installation suspends evaluation as
-[described above](#playback-health-and-guidance). An admitted retained trigger enters
-`AutoPlaybackRecoveryCoordinator`; arbitration grants no new
-stream-change authority, so Original and inherited Auto keep their existing
-manual prompt contracts.
+Diagnostics are allowlisted. Record policy, constraint/client limiter, wire
+representation, capability result/reason, effective transcode cap, VLC
+default state, recovery intent/result and backend-qualified first-output
+evidence. Render disabled and no-cap explicitly. A readiness record may name
+the closed resource policy and bound applied. Only claim a decoder module if
+its API exposes it. Omit URLs, headers, tokens, server/user IDs, titles, paths
+and raw native errors. Keep debug-row presentation and layering in
+[UI](ui.md#player-overlay-layers).
 
-The [session recovery policy](#error-and-audio-recovery) owns exact-target
-precedence and the independent retry budgets; shells retain execution ownership.
-
-The [reporting owner](#progress-reporting) consumes Compose's stable shared state
-projection across replacements. tvOS creates reporting only after concrete
-installation and observes that installed controller flow. Both shells retain
-completion, queue, navigation and native-command ownership.
-
-For Compose and tvOS same-item VLCKit Retry, reporting temporarily retains the bounded
-current position captured before Retry and the intended play/pause state. The transition belongs to
-one reporting installation and its prior native prepare epoch. A new known
-epoch's Buffering or Playing sample, or an explicit user seek/play/pause,
-settles it. Transitional Paused does not report a Pause edge when play was
-intended. Failed and Completed retain the target until Stop, stopNow or dispose
-reports and consumes it; installation resets it. Real zero positions after
-settlement remain valid. This is a reporting contract, not evidence of native
-seek arrival. Both shells forward the installed controller's native prepare
-epoch on admitted reporting samples; a null or unchanged epoch cannot settle it.
-
-An exact pending Audio fallback defers a later Failed sample from the same
-installed target before network or automatic recovery. The pure policy returns
-`Deferred`, distinct from terminal `NoAction`, without spending another budget.
-Each shell supplies the target only while its exact launched job or request
-generation owns the replan slot. A silent exit releases that ownership and
-reconsiders the still-owned native failure once when no replacement owns it.
-A retained unresolved target alone is not pending-request authority.
-
-Diagnostics are allowlisted and backend-qualified. They state policy,
-constraint/client limiter, wire representation, capability result/reason,
-effective transcode cap, configured VLC default state, recovery intent/result, and
-first-video-output evidence/observation. A backend-readiness record may state
-the closed resource policy and bounded value that were applied, but must not
-claim a native decoder module the backend API cannot expose. Disabled and
-no-cap states are rendered explicitly; a protocol sentinel is never presented
-as a user quality. Diagnostics never include stream URLs, headers, tokens,
-server/user IDs, titles, paths, or raw native errors.
-
-Native cache and decoder budgets remain execution policy, separate from stream
-quality and capability claims. Media3's time/byte load-control bounds and Android
-mpv's forward/backward cache bounds limit different native allocations; desktop
-mpv retains engine defaults. Their objective is bounded memory with usable
-startup/rebuffer behavior, not numerical equality. They remain configuration
-choices without fresh cross-engine performance acceptance. Android VLC's dav1d
-frame-thread bound addresses a recorded resource-failure candidate; Android TV
-mpv's GPU route addresses a recorded shader-link failure. Their owning
-[Android contracts](android-playback.md) retain
-the affected routes. Change or retire those exceptions only after the same
-route demonstrates memory, startup, rebuffer and output behavior without the
-original failure. A shared source plan alone is not that evidence.
+Media3 time/byte load control and Android mpv forward/backward cache bound
+different allocations. Desktop mpv keeps engine defaults. Qualify bounded
+memory, startup and rebuffer separately from quality/capability and
+cross-engine performance. The [Android contracts](android-playback.md) own
+the dav1d frame-thread limit for a recorded resource-failure candidate and the
+TV mpv GPU route for a recorded shader-link failure. Retire either only after
+the affected route demonstrates memory, startup, rebuffer and output without
+the original failure. A common source plan supplies no such proof.
 
 ## VLC terminal policy
 
-- VLC-family end-of-stream decisions are owned by the pure commonMain kernel
-  `resolveVlcTerminalStatus` (+ `hasVlcPlaybackProgressed`), never by live
-  native reads: at `EndReached` libvlc's clock is already stopped and reports
-  -1.
-  - libvlc emits `Stopped` immediately after `EndReached`. That trailing
-    `Stopped` must **preserve** a `Completed` status; mapping it to `Buffering`
-    cancels the Up Next countdown keyed on `Completed`.
-  - The sample that **resolves** a seek is discarded via
-    `VlcEndOfStreamEvidence.ignoreNextSample()`, because a resume seek can
-    overshoot its target by seconds and that position is seek-derived, not proof
-    of playback. Every path that clears the pending-seek state must call it —
-    the controller resolves seeks both in the position-event handler and in the
-    fallback probe, and only a later, purely playback-driven sample may arm the
-    latch.
-  - `EndReached` is accepted as completion only when playback **provably
-    progressed** past the prepared/resume baseline (`VlcEndOfStreamEvidence`
-    tracks a durable `progressBaselineMs`, and progress requires the player to
-    be playing with no seek in flight). `isVlcEndedNearCompletion` alone is not
-    enough — it accepts an unknown duration, and a resume seeded near the end
-    satisfies any "position > 0" check before a frame renders.
-  - A rejected `EndReached` publishes `Paused` at the preserved position (which
-    also stops the progress ticker so it cannot overwrite that position) with no
-    automatic recovery, and a one-shot flag makes the immediately following
-    `Stopped` preserve that state while any later, unrelated `Stopped` still
-    maps normally.
-  - A genuine completion publishes the duration as its position. Reporting a
-    finished item as stopped at zero would clear its watched state on the
-    server.
+Use the pure commonMain `resolveVlcTerminalStatus` and
+`hasVlcPlaybackProgressed` with cached evidence. At `EndReached` the native
+clock already returns -1.
 
-<a id="why"></a>
-See the rationale beside admission, activation, health and reporting rules above.
+- Arm `VlcEndOfStreamEvidence` only from playing progress beyond its
+  durable prepared/resume `progressBaselineMs`, with no seek pending.
+  `isVlcEndedNearCompletion` accepts unknown duration and a near-end resume
+  can start above zero without playback. Neither establishes progress.
+- On every pending-seek clearance, call
+  `VlcEndOfStreamEvidence.ignoreNextSample()`, including the native position
+  handler and fallback probe. The seek-resolving sample can overshoot by
+  seconds. Only later playback-driven evidence can arm completion.
+- On qualified `EndReached`, publish `Completed` at duration so reporting
+  preserves watched state. The trailing `Stopped` keeps `Completed` so the
+  Up Next countdown survives.
+- On rejected `EndReached`, publish `Paused` at the preserved position,
+  stop the progress ticker and skip automatic recovery. A one-shot flag
+  preserves Paused through the immediately trailing `Stopped`. Later
+  unrelated `Stopped` events map normally.

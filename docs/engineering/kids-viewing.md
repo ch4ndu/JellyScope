@@ -1,8 +1,6 @@
 # Kids Viewing Engineering
 
-Engineering contract. See the [documentation map](../README.md) for related
-owners and the [user guides](../USAGE.md) for usage instructions.
-
+<a id="why"></a>
 ## Kids Account Playback
 
 - `Session.maxParentalRating` and its stored projection retain Jellyfin's nullable
@@ -18,74 +16,69 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   There is no polling. Eligibility is captured at the next Player route entry,
   so a refresh never changes an active video's layout. Old envelopes default to
   null offline until a successful refresh or login.
-- The catalogue uses one captured account/session/epoch across accessible real
-  video libraries, excluding Music and system views. Bounded recursive pages
-  request only Movie/Episode card metadata, use supported SortName ascending
-  order, terminate from raw page size, and deduplicate IDs. Concurrent changes
-  or equal sort names remain best effort under server pagination. Any failure
-  discards the partial load. The existing `DiscoveryCache` stores only completed
-  successful catalogues in RAM under a distinct key and retains account cleanup;
-  callers also reject stale returns after loading. No Jellyfin recommendation,
-  Similar, Suggestions, Next Up, or random endpoint feeds this page.
-- The watch state owner shuffles locally off Main, keeps current items in the
-  pool while excluding them from displayed rows, and preserves order through
-  playback and layout changes. The watch page has one shuffled list, without a
-  separate watch-history shelf or additional history requests. Only
-  artifact-unavailable errors remove a local card; decoder or backend failures
-  do not invalidate its files.
-- Accepted external Play requests select the remote or offline catalogue mode.
-  Same-mode launches keep the shuffled pool. Entering offline mode cancels and
-  invalidates remote loading and projection; returning to remote mode reloads it.
-  Explicit offline watch entries make no catalogue/history requests. Their pool
-  contains current-account Completed Movie/Episode records whose artifacts pass
-  `GetOfflinePlaybackPlanUseCase`; missing or changed generations invalidate
-  qualification, and explicit retry rechecks. Playback always revalidates a tap.
-  The newest valid download per media item supplies metadata, and surviving cards
-  retain their order across progress updates. Snapshots contain no artwork. A failed remote
-  catalogue can expose the same qualified local fallback, gated by the existing
-  download permission; no connectivity monitor or remote fallback is added.
+<a id="kids-catalogue-and-history"></a>
+### Build the watch catalogue
 
-Presentation belongs to [Kids watch page](#kids-watch-page); direct selection,
-completion, and from-beginning replay belong to [single-asset playback](#single-asset-kids-playback).
+- Capture one session and epoch for accessible video libraries. Exclude Music
+  and system views. Request only Movie/Episode card fields in bounded
+  recursive pages ordered by SortName ascending. Stop on raw page size and
+  deduplicate IDs.
+  Concurrent edits and equal sort names remain best effort. Discard partial
+  loads on failure. `DiscoveryCache` stores only complete successful
+  catalogues in a distinct account-scoped RAM key. Callers reject stale
+  returns. No recommendation, Similar, Suggestions, Next Up or random
+  endpoint feeds the page.
+- Shuffle off Main. Keep the current video in the pool but hide its card.
+  Preserve order through playback and layout changes in one list. Skip history
+  requests, history shelves and inferred recommendation categories. Only
+  artifact-unavailable errors remove a local card. Decoder and backend failures
+  leave downloaded files valid.
+- An accepted external Play request selects remote or offline mode. Same-mode
+  requests keep the shuffled pool. Entering offline mode invalidates and cancels remote loading
+  and projection. Returning to remote mode reloads the catalogue.
+- For explicit offline entry, use current-account Completed Movie/Episode
+  records whose artifacts pass `GetOfflinePlaybackPlanUseCase`. Recheck tap
+  and explicit retry, and invalidate missing or changed generations. Use the
+  newest valid download per item and keep surviving cards ordered as progress
+  changes. Snapshots carry no artwork. Make no catalogue or history request.
+  A failed remote catalogue may show this qualified local pool if download
+  permission allows it. There is no connectivity monitor or remote fallback.
 
 ## Single-asset Kids playback
 
-`PlayerLaunchPolicy` defaults to normal queue playback. A qualifying mobile
-route selects `KidsSingleAsset`: incoming queues, episode derivation, playlist
-metadata, Next/Previous/Shuffle, Up Next, automatic advance, and still-watching
-countdowns are suppressed. Recommendation cards never become queue entries.
-Completion settles reporting and keeps the selected asset displayed for Replay.
+`PlayerLaunchPolicy` defaults to normal playback. Qualifying mobile routes
+choose `KidsSingleAsset` and suppress incoming/derived queues, playlist metadata,
+Next/Previous/Shuffle, Up Next, auto-advance and still-watching countdowns.
+Recommendations stay outside the queue. Completion settles reporting and leaves
+the video ready for Replay.
 
-The account shell owns one active Kids playback session with a dedicated
-ViewModel store. A Player route transfers its complete request once and pops
-only its own navigation entry. The shell retains the same PlayerScreen, native
-surface, and platform effects across browsing, minimization and restoration.
-Constructor arguments remain the session's first request; later Play actions use
-an explicit acceptance API, including same-title requests with new options.
-Closing or leaving the account clears the store. A later session gets a fresh
-identity; stale callbacks cannot close it. A normal Player route clears the Kids
-session before constructing its own owner.
+### Retain the player across browsing
 
-Direct selection retains the existing release-first installation path. External
-requests cancellably wait at the installer mutex, release that barrier, then
-check freshness and dispatch through the existing selection path without another
-suspension. Newer requests, accepted selections, stop and disposal invalidate old
-waiters. Selection invalidates outgoing seek/plan/source/track state and settles
-reporting before installation. The accepted target retains its resume, source,
+The account shell owns one Kids session and its ViewModel store. A Player
+route transfers the complete request once and pops its own entry. Browsing,
+minimizing and restoring keep the same PlayerScreen, native surface and
+platform effects. Constructor arguments describe the first request. Later Play
+actions use explicit acceptance, even for the same title with new options.
+Close or account exit clears the store. A new session has a fresh identity so
+stale callbacks cannot close it. A normal Player route clears Kids first.
+
+### Install or replay the selected asset
+
+Use release-first installation. An external request waits cancellably at the
+installer mutex, releases it, then checks freshness and dispatches without
+another suspension. New requests, accepted selections, stop and disposal
+invalidate older waiters. Invalidate outgoing seek, plan, source and track state
+and settle reporting before installation. Preserve accepted resume, source,
 audio, subtitle and offline restart intent through planning failure and Retry.
-Retry uses a controller position only after that target has actually played.
+Use controller position on Retry only after that asset has played.
 
-Remote recommendation cards begin at zero; ordinary local cards use saved local
-resume. Replay explicitly starts from the beginning, including
-a zero effective local-resume input when building an offline plan. Replay does not
-erase durable progress to construct that plan. A pending from-beginning launch
-keeps that intent through Retry until the matching asset actually starts playing;
-a different target or disposal clears it. Meaningful current source/track
-choices are preserved for replay, with online playback retention kept separate
-from [explicit preference intent](playback-runtime.md#error-and-audio-recovery).
-Account/catalogue ownership belongs to
-[Kids account playback](#kids-account-playback), and layout/input
-to [Kids watch page](#kids-watch-page).
+Start remote cards at zero and ordinary local cards at saved resume. Replay
+starts from zero, including the effective input to offline planning, without
+erasing durable progress. Preserve that intent through Retry until the matching
+asset plays. A new target or disposal clears it. Online Replay keeps meaningful
+source and track choices without making them [explicit preferences](playback-runtime.md#error-and-audio-recovery).
+Offline Replay retains valid audio and subtitle choices from the download,
+including a matching sidecar.
 
 ## Kids watch page
 
@@ -93,72 +86,65 @@ to [Kids watch page](#kids-watch-page).
   Presentation is selected at Player route entry and retained for the active
   session on Android/iOS phones and tablets; TV and desktop keep normal playback. There is no app toggle, Kids
   home redesign, parent approval, or viewing timer.
-- The [selected touch mockups](../design/kids-mode/player-mockups/README.md)
-  define video placement and control hierarchy. Recommendations use the vertical
-  grid described below, superseding the mockup carousels and featured first card.
-  Portrait uses the full available video width with no horizontal outer padding,
-  above the recommendation grid.
-  Landscape uses a left-aligned player and a fixed, normally scrolling right
-  recommendation region; this follows window orientation, not the 840 dp tier.
-  The 16:9 viewport uses Fit to preserve source aspect, never stretching into
-  a column. Fullscreen/PiP fit and
-  center that viewport in the available canvas without replacing its native owner.
-  Portrait and landscape fullscreen entry/exit animate the same 16:9 viewport
-  over 250 ms; recommendations slide and fade out, then return on exit. Rotation
-  uses 500 ms to resize the video around the destination pane center while
-  recommendations move to their new region beneath the video layer. Old screen
-  coordinates never drive the rotating video's center. Center and size have
-  separate animation state, so a fullscreen toggle during rotation continues
-  from the visible center. The native player stays
-  installed. Safe spacing follows system-bar changes; animation and drag values are
-  read during layout/placement. Rapid toggles retarget the current animation.
-  PiP uses direct geometry. Geometry changes never replan or restart playback.
-- Inline layout consumes the top safe-drawing inset once above the video.
-  Cutout/navigation insets protect overlaid controls and recommendation content,
-  without becoming horizontal video margins. Landscape sizing leaves the bottom
-  system area clear. Fullscreen retains native bar hiding and safe control insets.
-- The current title is compact and single-line below the portrait video, and
-  below the landscape video when vertical space permits. One More to watch
-  heading covers online or offline recommendations. A single shuffled pool
-  is projected off Main into one vertically scrolling adaptive grid on all phone
-  and tablet orientations. Columns adapt to the available recommendation width
-  and tile-size preference; every asset occupies one equal-width cell. There are
-  no horizontal ribbons or special first-card spans. Every card uses 16:9 artwork,
-  a one-line ellipsized title, and an optional
-  duration badge when metadata exists. No subtitle/metadata row adds tile height.
-  The current asset is excluded; there is no history shelf, inferred recommendation
-  category, or autoplay queue. Scroll positions survive orientation/fullscreen.
-- Initial preparation and buffering show a centered compact loading indicator,
-  including when controls are hidden. Play/Pause/Replay replaces the indicator
-  only after preparation or buffering ends; terminal failures use the shared typed
-  error/recovery presentation without a Play action. PiP omits the custom center
-  control. Media-button toggles use the shared play-intent and Replay policy.
-  Centered play/pause or Replay and top Back/options overlay the video. Elapsed
-  time, seek, duration, and fullscreen share one compact bottom row. The primary
-  button uses the active theme accent; timestamps retain contrast on bright video.
-  All buttons retain 48 dp or larger targets. Audio, Subtitles, Quality, and
-  recovery use the existing UI; open options suspend auto-hide. Inline gestures
-  do not intercept list scrolling. Existing loading/error/retry and permitted
-  Downloads actions remain available. No social or duplicate below-video controls
-  are added. Audio-unavailable, subtitle, and backend notices use existing shared
-  banners and timeout constants; the audio warning can be dismissed and returns
-  on control interaction, with a glyph while controls are hidden. Gesture HUDs
-  expire using the shared timeout.
-- Dragging the watch-page video upward enters fullscreen; dragging fullscreen
-  upward or downward returns to the watch page. Dragging downward on the watch page minimizes, as does
-  the watch-page minimize button. Direction is latched after touch slop. Either
-  direction follows the finger up to 50% of the
-  watch screen height, allowing the video to move off-screen. The release
-  threshold in both directions is 20% of the measured video viewport height at
-  pointer-down, fixed for that gesture even if its size changes. Releasing at or
-  beyond that distance in the active direction commits the animated transition;
-  a shorter or cancelled drag animates back. Reversing before release uses the final
-  displacement. The gesture starts on the video, not the recommendation grid;
-  inline taps still toggle controls without double-tap seek or hold speed.
-  Rotation/PiP or an external fullscreen change cancel the drag;
-  system gesture edges and overlaid controls keep their input ownership. Kids
-  disables brightness/volume swipes on both sides without acquiring the native
-  brightness controller. Fullscreen tap, double-tap seek, and hold speed remain.
+
+### Size and animate the video
+
+- Follow the [touch mockups](../design/kids-mode/player-mockups/README.md) for
+  video and control placement. Use the grid below in place of carousels or a
+  featured first card. Portrait gives video the full width above the grid.
+  Landscape puts video left of a fixed, vertically scrolling recommendation
+  region based on window orientation, independent of the 840 dp tier.
+- Fit source aspect inside a 16:9 viewport. Center it in fullscreen/PiP
+  without replacing the native owner. Animate fullscreen entry/exit over
+  250 ms with recommendations sliding/fading away and back. Rotate over
+  500 ms around the destination pane center, with recommendations moving
+  beneath the video. Animate center and size separately and retarget rapid
+  toggles from visible geometry. Read animation and drag values during
+  placement. PiP places directly. Geometry changes never restart or replan.
+- Consume the top safe-drawing inset once above inline video. Apply cutout
+  and navigation insets to controls and recommendations without widening video
+  margins. Leave landscape bottom system space clear. Fullscreen hides native
+  bars and keeps safe control insets. Follow live system-bar spacing.
+
+### Render the watch grid and controls
+
+- Show a compact single-line title below portrait video and below landscape
+  video when height permits. Put one More to watch heading over one vertically
+  scrolling adaptive grid. Project the shuffled pool off Main. Adapt columns
+  to width and tile-size preference. Give equal-width tiles 16:9 art and one
+  ellipsized title line. Show the duration badge only when known. Extra metadata
+  rows must not increase tile height. Keep scroll position through orientation
+  and fullscreen changes.
+- Center a compact preparation/buffering indicator even with hidden controls.
+  Show Play/Pause/Replay there only after loading. Use shared typed recovery
+  for terminal failures without a Play action. Omit custom center controls
+  in PiP. Media buttons follow shared play-intent and Replay rules.
+- Overlay Back/options at the top and elapsed time, seek, duration and
+  fullscreen in one bottom row. Use the theme accent for the primary button,
+  readable timestamps on bright video and targets of at least 48 dp.
+  Keep existing Audio, Subtitles, Quality, recovery and permitted Downloads
+  actions. Open options suspend auto-hide. Inline gestures leave grid
+  scrolling alone. Avoid social and duplicate below-video controls.
+- Use shared audio, subtitle and backend banners/timeouts. Dismissed audio
+  warnings return on control interaction and leave a glyph with hidden
+  controls. Gesture HUDs use the shared timeout.
+
+### Change watch mode with a drag
+
+- On inline video, drag up for fullscreen or down to minimize. The minimize
+  button does the same. Drag fullscreen up or down to return. Latch direction
+  after touch slop. Follow the finger up to 50% of watch-screen height, even
+  when that moves video off-screen.
+  Commit at 20% of the pointer-down viewport height in the active direction
+  using final release displacement. Short or cancelled drags animate back.
+- Start on video only. System edges and overlay controls keep input ownership.
+  Rotation, PiP and external fullscreen changes cancel dragging. Inline taps
+  toggle controls, with no double-tap seek or hold speed. Fullscreen keeps
+  tap, double-tap seek and hold speed. Disable brightness/volume swipes
+  on both sides and leave the native brightness controller unacquired.
+
+### Dock and restore the mini-player
+
 - The 16:9 mini-player first docks bottom-right and later retains the chosen
   corner. Every phone and tablet prefers 40% of the usable width, with a soft
   limit of 50% of the usable height. The minimum width is 240 dp, never below
@@ -177,6 +163,9 @@ to [Kids watch page](#kids-watch-page).
   the watch page without relaunching; local controls provide play/pause, Replay
   and close. Loading stays visible. Expanded playback covers the browse screen
   and excludes it from accessibility and focus; minimizing makes it available.
+
+### Leave the watch page or enter PiP
+
 - Expanded Back returns within or closes a picker, exits fullscreen, then stops
   and clears the hosted session. Minimized Back belongs to browsing. Close and
   background/PiP stop never pop a browsing destination. Settings/Downloads
@@ -188,7 +177,3 @@ to [Kids watch page](#kids-watch-page).
 - Offline cards use saved snapshot metadata and artwork. Legacy downloads and
   missing images use placeholders; cached remote thumbnails do not imply offline
   availability. Download permission and artifact qualification remain governed by the [download contract](downloads.md#downloads-and-offline).
-
-<a id="why"></a>
-<a id="kids-catalogue-and-history"></a>
-See the account, single-asset and watch-page rules above.

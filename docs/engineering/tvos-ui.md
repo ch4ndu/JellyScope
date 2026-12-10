@@ -1,35 +1,40 @@
 # Native tvOS UI
 
-Engineering contract. See the [documentation map](../README.md) for related
-owners and the [user guides](../USAGE.md) for usage instructions.
+[Documentation map](../README.md) · [User guides](../USAGE.md)
+
+<a id="why"></a>
 
 ## Native tvOS screens
 
-The SwiftUI shell uses `TabView`/`NavigationStack`, with a tvOS 18 sidebar and
-tvOS 17 tabs ordered Home, Favorites, Libraries, Search, Requests, Downloads, Settings.
-Favorites has its own history and reuses View All. Refresh keeps cards mounted,
-reports failure inline, restores surviving focus, and supersedes older re-entry
-refreshes. System Back pops the current destination. Browsing state follows the
-[shared account lifecycle](accounts-and-persistence.md#account-boundary-and-lifecycle).
-App-global appearance watches live outside the account-keyed subtree: Ocean,
-Midnight and Ember colors and Small/Medium/Large card sizes update browsing and
-settings through a native environment. Resizing preserves aspect ratios, clipped
-viewports, focus reserve and stable media identity; player video remains black.
+Use SwiftUI `TabView`/`NavigationStack`: a sidebar on tvOS 18 and tabs on
+tvOS 17, ordered Home, Favorites, Libraries, Search, Requests, Downloads, Settings.
+Favorites owns history and reuses View All. On refresh, retain cards and surviving
+focus, report failures inline and supersede older re-entry refreshes. System Back
+pops the current destination. Follow the [shared account lifecycle](accounts-and-persistence.md#account-boundary-and-lifecycle).
 
-Requests has its own navigation history and uses the current account's boundary
-epoch. Native Seerr views present connection, discovery/search, details, explicit
-request confirmation and My Requests through `TvSeerrPresenter`. Browse uses native
-Library card geometry; detail replaces its section header and retains separate
-season, cast and similar ribbon positions. Similar drill-down restores the
-previous detail before returning to the feed. External artwork
-uses plain `AsyncImage`, never the Jellyfin-authenticated image fetcher. A verified
-library match opens the existing media destination. Seerr rules and limits belong
-to the [API contract](api-and-caching.md#seerr-requests).
+Watch Ocean, Midnight and Ember colors and Small/Medium/Large card sizes outside
+the account subtree. Pass them to browse and Settings through the native
+environment. Preserve aspect ratio, clipping, focus reserve and media identity
+when resizing. Keep player video black.
+
+### Requests and Seerr
+
+Requests owns its history and uses the current account epoch. Use
+`TvSeerrPresenter` for connection, discovery/search, detail, explicit request
+confirmation and My Requests. Browse uses Library card geometry. Detail replaces the
+header and retains independent season, cast and similar ribbon positions.
+Back from Similar returns to the previous detail before the feed. Load external
+artwork with unauthenticated `AsyncImage`. Open verified matches in the existing
+library destination. See the [Seerr API contract](api-and-caching.md#seerr-requests).
+
+### Home ribbons
 
 Home orders Continue Watching, Favorites, Next Up, Recently Added. Ribbons load
 and retry independently; empty rows collapse and refresh retains cards. The hero
 follows settled media focus, remains above the clipped shelves, preserves its
 last item during control focus, and respects Reduce Motion.
+
+### Library views and focus
 
 Libraries opens a collection-specific hub with Recommended and Library views
 where supported. Recommendation sections load and retry independently. The
@@ -45,6 +50,8 @@ focus, falling back within its ribbon. Select opens detail; Play/Pause starts a
 movie/episode at resume. View All uses the bounded query. Swift owns rendering
 and native focus; Kotlin owns business projection. Android focus belongs to the
 TV UX guide.
+
+### Detail and episode actions
 
 Item detail presents readable metadata, source-qualified version/audio/subtitle
 choices, media information, people, and related titles. Play, Resume, and
@@ -68,18 +75,23 @@ retryable. Person links open a header and paged Movies/Shows filmography.
 Detail headers scroll with content; the fixed browsing hero is specific to
 Home and Libraries.
 
-Search uses the system field and keyboard for the full Find query: text/year,
-person, genre, runtime, and watched status. Person and filter-only requests work
-without free text; keyboard edits clear a person selection while retaining
-questionnaire filters. All, Movies, Shows, and Episodes select cached result
-sections. Query, filters, results, focus, and navigation survive detail/player
-return and tab changes. Recent queries are account-scoped and recorded on
-submit, recent selection, or person selection; filter edits never add blank
-recents. Failed searches retain useful results with Retry.
+### Find and recent queries
+
+Use the system field and keyboard for text/year, person, genre, runtime and
+watched status. Accept person and filter-only queries. Typing clears person
+selection and keeps questionnaire filters. All, Movies, Shows and Episodes
+select cached sections. Retain query, filters, results, focus and navigation
+across detail/player return and tab changes. Record recents per account on
+submit, recent selection or person selection. Filter edits add no blank recents.
+Keep useful results and offer Retry after failure.
+
+### Image quality
 
 Image quality is available in Appearance and follows the shared High/Medium/Low
 policy in [UI](ui.md); remote and downloaded artwork use measured bounds for
 reduced quality.
+
+### Settings and accounts
 
 Settings uses native forms and navigation-link pickers for supported playback,
 language, segment, browsing, appearance, subtitles, diagnostics, and account
@@ -97,15 +109,19 @@ cancel a consumed confirmation; Cancel and Back still release an unconfirmed
 preview. Add Account presents
 the same login flow, with cancellation preserving the session.
 
-Login keeps manual entry beside capability-gated discovery. Sign-in offers Quick
-Connect or password. Back cancels sign-in, clears the password, and returns while
-retaining discovered rows. Idle discovery offers Search Again; failure offers
-Retry and never blocks manual entry. Shared session state owns successful routing.
+### Login and discovery
 
-Player components separate the installed native host, transport and panels.
-Queue offers the current item, direct selection, previous/next and shuffle.
-Next-up offers identity/artwork, Play Now and Dismiss; completion countdown and
-still-watching semantics are owned by
+Keep manual entry available during capability-gated discovery and its failures.
+Offer Search Again when idle and Retry on failure. Sign in with Quick Connect
+or password. Back cancels sign-in, clears the password and retains discovered
+rows. Route after success from shared session state.
+
+### Player panels and Back
+
+Keep the native host mounted separately from transport and panels. Queue shows
+the current item and offers direct selection, previous/next and shuffle. Next Up
+shows item identity and artwork with Play Now and Dismiss. Follow countdown and
+Still Watching policy in
 [native tvOS playback](apple-playback.md#tvos-native-player). Modal precedence is
 action/error, still-watching, a user-opened panel, then next-up. Back closes the
 topmost panel and returns focus to its invoker. When a passive playback notice
@@ -118,12 +134,16 @@ Progress updates do not steal focus or rebuild AVKit menus. Controls expose
 speed, supported subtitle style, AVKit video sizing and sanitized diagnostics.
 Timing and VLC video sizing are explicitly unavailable.
 
+### OpenSubtitles
+
 OpenSubtitles settings provide a masked consumer-key editor, result preference
 and confirmed local-asset clearing. Movie/episode detail and online playback
 open account/item/source-qualified search. Results show loading, empty, failure,
 unsupported, quota and installation states; local rows offer Select, Delete and
 Retry Sync. Off clears selection. Offline playback has no remote subtitle-search
 entry or arbitrary file import.
+
+### Offline downloads
 
 Downloads has its own tab and navigation path. Movie/episode detail previews the
 current version and track selection for Original or supported converted quality
@@ -134,6 +154,3 @@ Cancel/Delete and storage allocation controls. Destructive actions confirm and
 respect active leases. Retained-account access survives server failure; the UI
 explains Apple TV's reclaimable storage and app-active transfer limit. The
 [download contract](downloads.md#downloads-and-offline) owns those rules.
-
-<a id="why"></a>
-See the native ownership and Back contracts above.

@@ -1,282 +1,242 @@
 # Subtitle Selection And Assets
 
-Engineering contract. See the [documentation map](../README.md) for related
-owners and the [user guides](../USAGE.md) for usage instructions.
+See the [documentation map](../README.md) and [user guides](../USAGE.md).
 
 ## Direct OpenSubtitles And Local Subtitle Assets
 
-- JellyScope talks directly to `https://api.opensubtitles.com/api/v1` through a
-  dedicated `OpenSubtitlesApi`/repository boundary. The API lives in `transport`;
-  the account-qualified repository and configured clients remain in core. API requests send only the
-  persisted user-supplied consumer key, or the local development fallback when no
-  persisted key exists, and the JellyScope HTTP client identification header; the separate download
-  client never receives OpenSubtitles or Jellyfin credentials. Download links
-  must remain HTTPS on an allowlisted OpenSubtitles host across at most three
-  redirects. Search follows at most one canonical redirect only when it remains
-  HTTPS on the exact API host and search path; the consumer key is never sent to
-  an unvalidated destination. Neither URLs, keys, response bodies, titles, nor
-  file paths may be logged. Search diagnostics may log only the closed request
-  operation and identity-free query shape, numeric HTTP status, coarse
-  content-type category, result and query counts, and exception and
-  immediate-cause type names.
-- OpenSubtitles configuration is device-global and survives Jellyfin logout.
-  The consumer key is the only secret value; the result-order preference is
-  persisted beside it as `NoPreference`, `PreferHearingImpaired`, or
-  `PreferForced`, with missing or unknown values falling back to `NoPreference`.
-  It uses the existing platform `SecureStore` implementations, including their
-  documented platform limitations. The optional ignored repo-root development
-  property is a local runtime fallback only: it never changes the persisted
-  getter or settings surface, and it is never logged. Search starts from movie
-  or concrete episode detail, prefers IMDb plus season/episode identity, falls back to movie
-  title/year or series title/season/episode identity, normalizes the preferred
-  language to OpenSubtitles codes, and keeps search out of the in-player picker.
-  Episode title fallback omits the episode's production year because the
-  provider interprets a title-query year as the series year.
-- Results are ranked before display, never left in server order: query
-  specificity first (IMDb plus season/episode outranks IMDb alone, which
-  outranks the title fallback), then installable results ahead of
-  unavailable ones, then an explicit hearing-impaired or forced preference
-  match, normalized release-name similarity to the selected source basename,
-  OpenSubtitles' trusted flag, rating, download count, and original API
-  encounter order as the final deterministic tie-breaker. Preference and
-  basename evidence are neutral when absent. The preference only reorders; it
-  never filters results. Nullable optional provider flags default false at the
-  DTO boundary, and incomplete result or file rows are skipped without failing
-  valid siblings. The selected source's full path is reduced to a
-  basename at the DTO-to-domain boundary and is never sent to OpenSubtitles,
-  logged, diagnosed, displayed, or persisted. The first result is only the
-  best-ranked candidate. JellyScope never presents it as a confirmed match for
-  the item, never auto-installs it, and always leaves the choice with the user.
-- The consumer key is supplied per installation: embedding a shared key would
-  expose shared quota and require distribution, rotation and revocation policy.
-  The ignored development fallback is not distributable configuration.
-- Search state retains raw keyed results. `LazyColumn.items` receives those
-  results directly with provider file-ID keys, and localization plus row-model
-  materialization happens only inside the composed item content. This preserves
-  ordering, quota, focus, errors, and install behavior without eagerly mapping
-  offscreen rows.
-- Quota handling treats the API's returned remaining-download/reset values as
-  authoritative; never hardcode authenticated quota counts. Anonymous guidance
-  is five downloads per 24 h per IP (version-bound to OpenSubtitles' current
-  public policy). Surface quota state to the user after a download.
-- Only single-file SRT and WebVTT results are installable. Downloads are capped
-  at 5 MiB, reject empty/HTML/unknown content, decode supported UTF encodings,
-  and normalize to canonical UTF-8 WebVTT in persistent app-private storage.
-  Local payload decode/canonicalization and final install WebVTT byte encoding,
-  fetched-server canonicalization, and upload Base64 all run on the injected
-  worker dispatcher. Network calls remain outside those CPU blocks and the
-  mutation owner. The raw `ByteArray` download carrier is data-owned, never a
-  compiler-declared stable domain model. Remote filenames are never used as
-  paths. Metadata and selection are keyed by server, user, item, and media
-  source; the file and Room row survive Jellyfin logout until explicit per-file
-  or settings-wide deletion.
-- Asset metadata retains source/account ownership, provider identity, opaque file
-  identity, display/format flags, usage timestamps and sync confirmation/baseline.
-  Add fields only with behavior that reads them. Source FPS remains transient
-  search metadata; raw source paths never enter the row.
-- A local selection is `SubtitleSelectionIntent.LocalAsset`, not a synthetic
-  Jellyfin stream index. The plan carries a sealed `SubtitleAsset` that
-  distinguishes authenticated `JellyfinRemote` resources from verified
-  `LocalFile` assets. Android resolves local files into Media3 subtitle
-  configurations, iOS inserts a local WebVTT legible track into its AVFoundation
-  composition, and desktop passes the app-owned path to mpv `sub-add`; no path
-  receives Jellyfin headers. Off removes the local track immediately. A local
-  activation failure is nonfatal and never enters Jellyfin ForceEncode because
-  the server does not own the file.
-- One application-scoped `LocalSubtitleMutationCoordinator` FIFO actor is the
-  sole writer of local subtitle files, asset metadata, and selections. The raw
-  platform Room selection store is qualified in DI; the ordinary
-  `SubtitleSelectionStore` contract is a coordinator-backed facade so normal
-  writes and account/server/full cleanup cannot bypass the owner. Immediate
-  work reserves its monotonic logical ticket and enters the FIFO in one short
-  lock-protected submission step. Physical FIFO order governs persistence,
-  while per-key intent tickets and key/account/server/global barriers govern
-  whether delayed work remains valid.
-- Install reserves before download and normalization, then writes file -> asset
-  -> conditional selection. A genuinely newer selection prevents auto-select
-  but keeps a successfully installed asset; a newer delete, clear, account,
-  server, repair, or reconciliation barrier prevents an older delayed write
-  from resurrecting state. Delete and missing-file repair clear the matching
-  selection before asset metadata and file. Reconciliation snapshots and
-  mutates in one actor request, and duplicate metadata whose file is missing is
-  repaired by recreating the file rather than returning a dangling asset. Each
-  platform file store treats an already-absent target as successful deletion;
-  when deletion reports failure and the target remains, it throws exactly
-  `Unable to delete local subtitle file.` without a file identity or path.
-- Mutation requests distinguish queued, started, cancelled, and completed
-  state. Cancellation before start skips persistence. Cancellation after start
-  waits for non-cancellable in-actor compensation, which attempts every
-  applicable cleanup, clears only the matching selection, preserves the
-  original failure or cancellation, and settles before the caller rethrows. A
-  failed or cancelled sync-state upsert restores its exact captured prior row
-  only while the same asset generation and exact claim/order still own it;
-  for terminal or inapplicable updates, committed success and compensation share
-  one finalization winner, and only that winner owns release. Shutdown and
-  undelivered work complete terminally without leaving a FIFO gap.
-- Newly installed assets enter an app-scoped, sequential Jellyfin sync
-  coordinator. Automatic upload is limited to a single source or the selected
-  primary source because Jellyfin's upload endpoint has no media-source
-  parameter; alternate sources remain `LocalOnlyAlternateSource`. Permission is
-  checked from the current-user policy. Before POST and after any successful or
-  ambiguous dispatch, compare candidate server WebVTT by canonical content and
-  language/forced/hearing-impaired flags. Stale Uploading and Reconciling work
-  only reconciles automatically and never repeats the POST. Each logged-in
-  boundary takes one bounded current-account snapshot pass that admits
-  `UploadedUnconfirmed` through the ordinary lease/reconciliation route; it is
-  absent from the live pending query, cannot self-loop, and never reaches an
-  automatic POST. Manual Retry also reconciles first and posts only after a
-  conclusive no-match. Current playback remains local; a later stored launch may
-  prefer the confirmed server stream while retaining the local fallback.
-- Sync network work remains outside the mutation actor. One exact
-  asset-generation/order claim is active at a time; every returned state update
-  re-reads and conditionally validates that claim inside the actor, so a stale
-  response cannot replace an asset deleted, cleared, or reinstalled while the
-  request was in flight. The sole app-scoped startup owner awaits storage
-  reconciliation before observing sessions or pending assets. A
-  non-cancellation reconciliation failure settles after one fixed sanitized
-  diagnostic before observation begins; cancellation is rethrown and prevents
-  observation. It then runs one network job at a time, cancels on account
-  switch, and resumes stale work on the next launch. Do not hand subtitle sync
-  to an operating-system background scheduler — no WorkManager job, no
-  `BGTaskScheduler` task, no desktop daemon. The prohibition is scoped to
-  subtitle sync and says nothing about unrelated scheduled work such as the
-  Android TV Watch Next job.
+<a id="why"></a>
+<a id="subtitles-and-opensubtitles"></a>
+
+### Authenticate search and downloads
+
+- Call `https://api.opensubtitles.com/api/v1` through `OpenSubtitlesApi` in
+  `transport` and the account-qualified repository/core clients. Send
+  the consumer key and JellyScope client identification header. Use a
+  separate credential-free download client.
+- Keep downloads on HTTPS allowlisted OpenSubtitles hosts across at most
+  three redirects. Search can follow one canonical redirect to the exact
+  HTTPS API host and search path. Validate before sending the key.
+- Log only the closed operation, identity-free query shape, numeric HTTP
+  status, coarse content type, result/query counts and exception/immediate
+  cause types. Omit URLs, keys, response bodies, titles and paths.
+- Keep device-global settings across Jellyfin logout. Store the per-install
+  consumer key, the only secret, using existing `SecureStore` with its
+  platform limits. Persist `NoPreference`, `PreferHearingImpaired` or
+  `PreferForced`. Unknown or absent preference means `NoPreference`.
+  The ignored repo-root development property supplies a local runtime default
+  only with no persisted key. Keep it out of the getter, settings, logs and
+  distribution. A shared embedded key would expose quota and require rotation
+  and revocation policy.
+
+### Rank and display search results
+
+- Search from movie or concrete episode Detail. Prefer IMDb and season/episode
+  identity. Fall back to movie title/year or series title/season/episode.
+  Omit the episode production year because the provider interprets it as
+  the series year. Normalize preferred language to OpenSubtitles codes.
+- Sort by query specificity (IMDb plus season/episode, IMDb alone, title),
+  installability, requested hearing-impaired or forced match, normalized
+  release-name similarity to the selected source basename, trusted flag,
+  rating, downloads and original API encounter order. Missing preferences
+  or basename evidence are neutral. Preference never filters.
+- Default nullable provider flags to false at the DTO boundary and skip
+  incomplete result/file rows independently. Reduce source path to basename
+  at DTO mapping. Keep full paths out of requests, logs, diagnostics, UI and
+  storage. The top candidate is ranked only. The user chooses whether to
+  install it.
+- Keep raw results keyed by provider file ID in `LazyColumn.items`. Localize
+  and build each row inside its composed item. See
+  [picker actions and row data](player-interactions.md#controls-overlay).
+- Use returned remaining-download and reset values and show quota after a
+  download. Never hardcode authenticated quota. Anonymous guidance is
+  five downloads per 24 h per IP under the provider policy at qualification.
+
+### Install and apply a local asset
+
+- Accept single-file SRT/WebVTT up to 5 MiB. Reject empty, HTML and unknown
+  payloads. Decode supported UTF and normalize to UTF-8 WebVTT in persistent
+  app-private storage. Run decode, canonicalization, final byte encoding,
+  server-file canonicalization and upload Base64 on the injected worker.
+  Keep network calls outside those CPU blocks and the mutation owner.
+  Keep raw `ByteArray` as a data-owned carrier without stable domain annotation.
+- Key metadata and selection by server, user, item and media source.
+  Keep files and Room assets across logout until explicit deletion.
+  Store opaque file/provider identifiers, display/format flags, usage and
+  sync baseline/confirmation. Add fields only with a consumer. Generate
+  paths locally and keep source FPS transient to search.
+- Allow dismissal during install. The accepted install conditionally selects
+  the durable asset for Play. Detail keys its selection owner by server,
+  user, item and media source, and advances the revision on explicit selection
+  changes. Dismissal or reopening alone leaves the choice current.
+  `OpenSubtitleSearchDialog` captures the owner and revision in
+  `DetailSubtitleSelectionToken` at Install. On acknowledgement, the dialog
+  passes only the asset to the current callback when that token still matches
+  the current token. A newer explicit choice keeps its selection even if the
+  earlier asset was installed.
+- Use `SubtitleSelectionIntent.LocalAsset` without a synthetic stream
+  index. The sealed `SubtitleAsset` distinguishes authenticated
+  `JellyfinRemote` from verified `LocalFile`. Resolve locals through
+  Media3 configurations, AVFoundation WebVTT legible composition or desktop
+  mpv `sub-add` without Jellyfin headers. Off immediately removes a local
+  track. [Runtime](playback-runtime.md#apply-or-retire-a-track-recovery) owns
+  nonfatal activation repair and server fallback.
+
+### Serialize file and selection changes
+
+- Use one app-scoped FIFO `LocalSubtitleMutationCoordinator` for files,
+  assets and selections. Qualify raw Room storage in DI and expose the
+  coordinator-backed `SubtitleSelectionStore` for ordinary writes and
+  account/server/global cleanup. Immediate work reserves its monotonic
+  ticket and submits under one short lock. FIFO governs persistence.
+  Per-key tickets and key/account/server/global barriers qualify delayed work.
+- Reserve install before download/normalize. Write file, asset, then
+  conditional selection. A newer selection preserves the installed asset
+  without auto-selecting it. A newer delete, clear, account, server, repair
+  or reconciliation barrier prevents resurrection. Delete or repair clears
+  matching selection before metadata and file. Reconcile snapshot and
+  mutation in one request. Recreate a missing file when deduplication
+  finds its metadata.
+- File deletion succeeds if already absent. If deletion fails and the file
+  remains, throw exactly `Unable to delete local subtitle file.` without
+  path or identity.
+- Cancellation before start skips persistence. After start, wait for
+  non-cancellable in-actor compensation before rethrowing the original
+  failure/cancellation. Attempt every applicable cleanup and clear only the
+  matching selection. Failed/cancelled sync upsert restores its exact prior
+  row only under the same asset generation and claim/order. Terminal or
+  inapplicable updates give commit and compensation one finalization winner
+  and only that winner releases. Shutdown and undelivered work settle without
+  leaving FIFO gaps.
+
+### Reconcile and sync with Jellyfin
+
+- Sync uploads sequentially in the app. Check current-user permission.
+  Jellyfin upload cannot name a source, so only a single or selected primary
+  source is eligible. Alternate sources stay `LocalOnlyAlternateSource`.
+- Compare canonical server WebVTT and language/forced/hearing-impaired flags
+  before POST and after successful or ambiguous dispatch. Automatically
+  reconcile stale Uploading and Reconciling without repeating POST. At each
+  login boundary, one bounded current-account snapshot admits
+  `UploadedUnconfirmed` through ordinary lease/reconciliation. Keep it out
+  of the live pending query and automatic POST. Manual Retry posts only after
+  reconciliation conclusively finds no match. Current playback stays local;
+  later stored launch can prefer the confirmed server track with local fallback.
+- Run network work outside the actor with one active asset-generation/order
+  claim. Re-read and validate it inside the actor on each returned state update
+  to reject results after delete, clear or reinstall. One startup owner
+  awaits storage reconciliation before observing sessions or pending assets.
+  Non-cancellation failure logs one fixed sanitized diagnostic before
+  observation. Cancellation rethrows and stops observation.
+- Run one network job at a time, cancel at account switch and resume stale
+  work next launch. Keep subtitle sync off WorkManager, `BGTaskScheduler`
+  and desktop daemons. Unrelated jobs such as Android TV Watch Next retain
+  their own scheduling.
 
 ## Selection and delivery
 
-- Selectable Subtitle identities are resolved over the complete Subtitle list,
-  including external and unsupported entries. A nonnegative actual index is
-  used directly; a missing index falls back to its original position in that
-  list. Negative indexes and repeated resolved identities produce no choice,
-  including an actual index colliding with another entry's position fallback.
-  Omission never shifts later positions or rewrites raw metadata. Detail,
-  startup and queue defaults, in-player pickers, and download draft resolvers
-  use this projection. Off and local assets remain separate intents.
-- A position fallback is a client/playback identity, not an authenticated
-  download identity. Original and Fixed admission require a unique actual
-  index; a missing-index choice can still be refused as `SourceChanged`.
+### Resolve launch and stored choices
 
-- Subtitle launch intent has four states: omitted `Unspecified`, explicit `Off`
-  (`SubtitleStreamIndex=-1`), `Track(index)`, and `LocalAsset(assetId)`. Startup
-  resolves explicit intent first, then the durable selection keyed by
-  server/user/item/media source, preferred subtitle language, Jellyfin's default
-  subtitle, and finally Off. Invalid stored tracks are deleted and fall through;
-  invalid route values are ignored and never persisted. Detail launches send
-  their current Off/Track choice explicitly, while shuffle, autoplay, and queue
-  transitions omit it and resolve each new item/source independently.
-- Explicit launch and in-player choices persist through the Room-backed subtitle
-  store. Additive version-2-to-3-to-4 migration preserves existing rows. Logout
-  clears Jellyfin Off/Track intent for the affected server but retains local
-  asset rows and LocalAsset selections; explicit deletion clears them. Writes
-  are serialized so rapid choices cannot finish out of order. Process-local
-  playback memory retains audio choice only; session quality is separate.
-- PlaybackInfo always receives the resolved subtitle index, including `-1` for
-  Off or a local asset and the real Jellyfin index for remote external tracks.
-  `PlaybackPlan` carries response-derived embedded audio descriptors and a
-  response-authoritative `PlannedSubtitle`: Off, a track with an optional
-  embedded descriptor, delivery method (Drop, Embed, External, HLS, or Encode),
-  text/bitmap kind, optional external resource, and local activation target, or
-  Unavailable. Each embedded descriptor records Jellyfin stream index, filtered
-  container ordinal, nullable response-authoritative cohort size, codec,
-  normalized language, and label; detail-metadata fallback descriptors leave
-  that cohort size unknown. Filtered container ordinals exist because
-  Jellyfin's `MediaStream.Index` is a global response index that lists
-  external streams first (an external SRT can be index 0) — it never reliably
-  equals a player's container track position, so no bridge may use a Jellyfin
-  index directly as a native track ordinal (probe-verified on Jellyfin 10.11).
-  Subtitle descriptors
-  canonicalize only known Jellyfin/native codec and MIME alias families,
-  including `mov_text`, `tx3g`, and `application/x-quicktime-tx3g`; BOTH
-  kinds use the raw source `Title` as comparable identity — never the
-  server-synthesized DisplayTitle, which cannot equal a native candidate's
-  container track title and would force TitleConflict transcodes (readable
-  display labels are UI-only). Audio compares codec families only during native
-  mapping, and track languages canonicalize through the complete ISO
-  639-1→639-2/T table plus the 639-2 B→T variant pairs, so `te`/`tel` or
-  `fre`/`fra` style taggings never conflict. The unknown-language family (`und`,
-  `unknown`, `undetermined`, `mul`, `zxx`) canonicalizes to null, so it never
-  creates a language conflict with a real tag; other unknown subtitle/audio
-  codec and language values stay isolated rather than being guessed into a
-  family. Successful PlaybackInfo plans build descriptors from the selected
-  response media source, retaining capability-approved detail-derived embedded
-  subtitle descriptors for indexes absent from the response's Embed descriptors.
-  A failed PlaybackInfo request returns no plan. Audio descriptors exclude
-  external audio; response-derived subtitle ordinals include only approved
-  Embed/HLS streams, so
-  External, Encode, and Drop entries never shift them. Transcoding URLs carry
-  only the resolved requested subtitle intent: when a server-attached
-  `SubtitleStreamIndex` differs from that intent (including Off or a local
-  asset), the planner strips it and `SubtitleMethod` before the plan reaches a
-  controller. The strip exists because the server attaches these parameters on
-  its own — the user's server-side `SubtitleMode` setting can add
-  `SubtitleStreamIndex=N&SubtitleMethod=Encode` to a transcode URL even when
-  the request omitted a subtitle or sent `-1` — and burn-in forces a full
-  video re-encode while rendering subtitles the user never selected in-app;
-  stripping the two parameters restores video stream copy on the same asset
-  (probe-verified on Jellyfin 10.11). The response's
-  `DefaultSubtitleStreamIndex` never becomes
-  installed subtitle truth. Matching user-selected bitmap subtitles retain their
-  server-selected burn-in path during transcodes. Stream mode never determines
-  subtitle rendering. Every platform controller disables native subtitle
-  auto-selection during prepare before loading or playing new media; Embed/HLS
-  activation applies in direct play, direct stream, or transcode plans. Only
-  confirmed local text is styleable.
-- MOV_TEXT/TX3G canonical identity supports strict embedded matching; parser
-  support does not qualify raw TX3G sidecars or HLS delivery.
-- Subtitle selectors remain available when exactly one real server or app-local
-  track is present because Off and that track are two distinct choices. One
-  shared predicate controls CC visibility and picker dismissal; the picker
-  closes only when both lists become empty.
-- Device profiles always enumerate a `SubtitleProfiles` delivery method for
-  every subtitle format the platform can render, because the server plans
-  burn-in for a default-flagged or auto-selected subtitle whose format has no
-  advertised delivery — denying direct play for the entire item, not just that
-  track (probe-verified on Jellyfin 10.11). Normal device profiles advertise
-  local subtitle methods before Encode: Android
-  Media3 supports its verified text formats, VTT HLS, and bitmap Embed only
-  where `DefaultSubtitleParserFactory` confirms the MIME. Its separate
-  `mov_text` profile advertises Embed only when that factory supports TX3G,
-  followed by Encode; it advertises neither External nor HLS. Desktop libmpv
-  supports broad embedded text/bitmap and authenticated external text; iOS
-  limits AVPlayer text delivery to Embed (direct-play container tracks matched
-  by stable index) and Encode. It advertises NO External (unreliable
-  `AVMutableComposition` sidecar splice) and NO HLS text (transcode text tracks
-  carry no stable source index, so native selection false-conflicts on the
-  manifest language string), so text subtitles are burned in (Encode) during a
-  transcode — ForceEncode forces one on a direct-play video — and render with no
-  native track selection. The iOS VLCKit profile uses the SAME text policy
-  (Embed + Encode, no External/HLS): VLC renders embedded container tracks
-  natively on direct play, but an external subtitle slave is not rendered over
-  an HLS/transcode stream, so text subtitles burn in (Encode) on a VLCKit
-  transcode just like AVPlayer. VLCKit bitmap subtitles
-  remain Embed + Encode. Each device profile lists Jellyfin's equivalent codec
-  spellings separately (`vtt`/`webvtt`, `srt`/`subrip`, `ass`/`ssa`, and bitmap
-  aliases) while applying the same platform policy to each. Do not collapse
-  aliases in the request profile because exact format names participate in
-  server delivery negotiation. Capability lookups use canonical subtitle-format
-  equivalence, so a provider advertising one spelling still matches an
-  equivalent stream spelling. External subtitle files are sideloaded from the
-  response `DeliveryUrl`; missing/unknown MIME or URL is unsupported and never
-  guessed as SubRip. Server-relative delivery URLs are resolved against the
-  active session server URL. Platform bridges should treat unsupported sidecar
-  formats as non-fatal: keep video playback alive, leave that sidecar
-  unselected, and log only sanitized diagnostics.
-- Non-direct audio changes, External/Encode subtitle transitions, local activation
-  fallback, and all quality cap changes re-request PlaybackInfo at the current
-  position with the selected stream fields; External, transcoded and burned-in
-  transitions close the picker. Before installing a successful replacement, the
-  old progress-reporting session is stopped exactly once at the captured position;
-  play/pause intent is preserved.
-  Off is immediate only for a locally selected track. Removing an External or
-  Encode selection re-plans with `SubtitleStreamIndex=-1`.
-- Requested subtitle memory updates immediately, but picker selection, debug
-  state, and styleability remain derived from the installed `PlaybackPlan`.
-  During a re-plan the old track therefore stays active until the replacement
-  plan is installed; a PGS/external/off request must not be classified as failed
-  merely because it is being compared with the previous plan. A newer subtitle
-  choice cancels any older pending re-plan so a stale response cannot overwrite
-  the latest request. None is selected only when subtitles are actually Off; a
-  local row becomes selected/styleable only after exact activation confirmation.
+- Build selectable identities over the complete Subtitle list, including
+  external and unsupported entries. Use a nonnegative actual index or the
+  original list position when missing. Omit negative and all colliding
+  identities, including collisions between actual and fallback. Keep
+  positions and metadata intact across Detail, startup, queues, player
+  pickers and download drafts. Off and local assets are separate.
+- Position fallback is playback identity only. Original and Fixed download
+  admission need a unique actual index; a fallback can fail as `SourceChanged`.
+- Resolve `Unspecified`, explicit Off (`SubtitleStreamIndex=-1`),
+  `Track(index)` and `LocalAsset(assetId)` in this order of precedence:
+  valid explicit, durable server/user/item/source choice, preferred
+  language, Jellyfin default, Off. Delete invalid stored tracks and ignore
+  invalid route choices without writing them. Detail sends Off/Track explicitly
+  and selects local assets through a separate action keyed by asset ID.
+  Shuffle, autoplay and queue transitions resolve omitted intent
+  per item/source.
+- Persist explicit launch and player choices through serialized Room
+  selection writes. Additive version-2-to-3-to-4 migration preserves rows.
+  Logout clears Jellyfin Off/Track on that server. LocalAsset selections
+  survive until explicit deletion. Process memory retains Audio only;
+  session quality is separate.
+- After asset deletion, re-read durable choice and reproject from current
+  options with the shared resolver before refreshing the server. Deleting
+  an unselected asset preserves selection and highlight.
+
+### Negotiate and map delivery
+
+- Send the resolved index in PlaybackInfo, including `-1` for Off/local
+  asset and the real Jellyfin index for remote external. `PlannedSubtitle`
+  carries Off, Unavailable or a track with optional embedded descriptor,
+  Drop/Embed/External/HLS/Encode method, text/bitmap kind, optional external
+  resource and activation target. The response
+  `DefaultSubtitleStreamIndex` never becomes installed truth.
+- Build embedded Audio and Subtitle descriptors from the selected response.
+  Preserve approved detail-derived embedded Subtitle descriptors absent
+  from response Embed, with unknown cohort size. A descriptor records stream
+  index, filtered ordinal, nullable response cohort size, codec, normalized
+  language and label. Exclude external Audio; count only approved Embed/HLS
+  in response Subtitle ordinals. Never treat global `MediaStream.Index`
+  (external SRT can be 0) as a native ordinal (probe-verified on Jellyfin 10.11).
+- Compare raw source `Title` for both kinds. Synthesized DisplayTitle is
+  UI-only and can cause TitleConflict. Canonicalize known Subtitle MIME
+  and codec families including `mov_text`, `tx3g` and
+  `application/x-quicktime-tx3g`. Canonical identity and parser support
+  alone do not qualify raw TX3G sidecars or HLS. Normalize languages with
+  the full ISO 639-1→639-2/T and B→T tables. Map `und`, `unknown`,
+  `undetermined`, `mul`, `zxx` to null. Keep other unknown values
+  isolated. Alias Audio codecs only during native mapping.
+- Strip `SubtitleStreamIndex` and `SubtitleMethod` from the transcode URL
+  when the server-attached index differs from requested intent, including
+  Off or a local asset. Jellyfin `SubtitleMode` can attach
+  `SubtitleStreamIndex=N&SubtitleMethod=Encode` even with omitted or `-1`
+  input. Stripping avoids unintended burn-in and restores
+  video copy on the same asset (probe-verified on Jellyfin 10.11). Retain
+  matching user-selected bitmap burn-in.
+- Disable native subtitle auto-selection before loading or playing new
+  media. Activate response Embed/HLS regardless of DirectPlay, DirectStream
+  or Transcode. Confirm local text before enabling style.
+- Advertise `SubtitleProfiles` for every renderable format. Normal profiles
+  list local methods before Encode. [Forced recovery](playback-runtime.md#apply-or-retire-a-track-recovery)
+  advertises only Encode for the failed format and its aliases. Missing delivery
+  for a default-flagged or auto-selected track can force burn-in and deny direct play for the whole
+  item (probe-verified on Jellyfin 10.11). List exact Jellyfin aliases
+  separately (`vtt`/`webvtt`, `srt`/`subrip`, `ass`/`ssa` and bitmap).
+  Use canonical equivalence for local capability lookups.
+- Media3 declares verified text and VTT HLS, and bitmap Embed only with
+  `DefaultSubtitleParserFactory` MIME support. Its `mov_text` profile
+  offers Embed when the factory supports TX3G, then Encode, with no
+  External/HLS. Desktop libmpv supports broad embedded text/bitmap and
+  authenticated external text.
+- iOS AVPlayer and VLCKit advertise text Embed and Encode only. AVPlayer
+  matches embedded container tracks by stable identity. Its server-external
+  `AVMutableComposition` splice is unreliable; HLS text lacks stable index and can
+  false-conflict on manifest language. VLCKit renders embedded text on
+  direct play but cannot render an external slave over HLS/transcode.
+  Both burn text into transcodes without native selection. ForceEncode
+  can force transcode for direct-play video. VLCKit bitmap remains
+  Embed + Encode.
+- Resolve external `DeliveryUrl` against the active server. Missing or
+  unknown MIME or URL is unsupported; never guess SubRip. Leave unsupported
+  sidecars unselected, keep playing and log sanitized diagnostics.
+
+### Change tracks in playback
+
+- Switch response-approved Embed/HLS locally in any video mode. A DirectPlay
+  plan with subtitles Off retains approved embedded text descriptors. Selecting
+  one switches locally without a new PlaybackInfo request or reprepare.
+  Off-to-track Bitmap, External, HLS, unsupported, missing-descriptor,
+  DirectStream and Transcode cases replan.
+  Off is immediate for locally selected tracks. Removing External or Encode
+  replans with `SubtitleStreamIndex=-1`.
+- Replan at the current position with the selected fields for non-direct
+  Audio, External/Encode Subtitle, activation fallback and quality cap
+  changes. Stop outgoing reporting once at the captured position before
+  installing a successful replacement. Preserve play/pause. See the
+  [proposal rules](playback-policy.md#quality-semantics).
+- Keep requested subtitle memory separate from installed plan truth.
+  A PGS/external/off proposal cannot fail just because it differs from the
+  old plan. Cancel older work on a newer selection. See
+  [picker behavior](player-interactions.md#controls-overlay) and
+  [debug presentation](ui.md#player-overlay-layers).
 
 ## Response-authoritative delivery
 
@@ -293,52 +253,28 @@ owners and the [user guides](../USAGE.md) for usage instructions.
 
 ## Local activation identity
 
-- Local subtitle state uses a project-owned request identity containing request
-  id, item id, local kind, and either a Jellyfin stream index or local asset id.
-  `PlaybackPlan` carries the expected target and `PlaybackState` carries
-  `Pending`, `Active`, or `Unavailable` for that target. Shared render
-  diagnostics accept only an exact target match; stale platform callbacks remain
-  pending and cannot enable subtitle styling. Media3 may prefix a sidecar
-  `Format.id` with its media-period identifier, so Android matches the complete
-  configured activation id after that delimiter; partial or suffix-collision
-  matches remain invalid. Confirmation budgets begin at backend-qualified
-  readiness; an expired budget turns a pending target into `Unavailable`.
-  An exact Jellyfin-track local failure disables the failed
-  selection and publishes the six-second token-keyed passive notice
-  “Local subtitles unavailable; switching to server-rendered subtitles.”
-  It re-plans once at the same position with only Encode exposed for that
-  normalized format. That
-  server-burn-in fallback MUST disable both direct play and direct stream in its
-  request policy so the server performs a real transcode; Encode delivery
-  renders only inside the transcoded video. This invariant applies to both the
-  shared-UI and tvOS fallback paths. A local-file failure instead disables that
-  app-owned asset, shows a passive unavailable notice, keeps video playing, and
-  never requests ForceEncode. Neither notice takes focus, adds a scrim, appears
-  in PiP, or becomes fatal. A newer selection cancels either path; stale targets
-  are ignored. The Jellyfin retry
-  must return Encode for the exact failed stream index. Failure retains the
-  playing video, leaves the subtitle unavailable, and never loops or becomes a
-  fatal error. `PlaybackSessionRecoveryPolicy` owns the one-shot,
-  generation/item-scoped decision and exact request identity for both shared UI
-  and tvOS; each shell still owns its suspended request and cancels it when a
-  newer choice/item or stop/close makes the result stale.
-
-The activation fallback above concerns the installed target. Reading a newly
-selected local asset follows the [proposal contract](playback-policy.md#quality-semantics):
-a healthy rejection preserves installed selection; an unsafe held seek fails
-with its latest target retained rather than committing Subtitle Off.
-
-`Active` means the exact requested target reached the adapter's native
-acceptance boundary; it does not prove subtitle pixels were displayed. Native
-track identity/readback is preferred where available. Apple VLC waits for
-external-track discovery without a discovery timeout: an earlier timeout caused
-Encode/reprepare loops while a valid HLS sidecar was still loading. AVPlayer
-separately bounds asset/group loading before selection confirmation. Desktop
-VLC's accepted slave plus native Playing handoff is weaker evidence than selected
-track readback and must not be described as rendered output. These exceptions
-retain the same target identity and nonfatal activation outcomes; equal timeout
-numbers would not establish equal behavior. See the [Apple recovery contract](apple-playback.md#ios-recovery)
-and [desktop playback](desktop-playback.md).
+- Qualify the target by request ID, item, local kind and Jellyfin stream
+  index or local asset ID. The plan owns expected identity and state publishes
+  `Pending`, `Active` or `Unavailable`. Ignore mismatched callbacks and
+  keep styling pending. Use exact target matching for diagnostics.
+- Media3 confirms the embedded group or matches the complete configured
+  activation ID in `Format.id` after the media-period delimiter. Reject partial IDs and suffix
+  collisions. iOS maps response descriptors against ready AVFoundation
+  groups and confirms the exact option. None clears the legible group.
+  Compose only compatible legible assets and keep sidecar failure nonfatal.
+- Start confirmation budgets at backend readiness. Expiry marks Unavailable.
+  Apple VLC waits for external discovery without a timeout because early
+  expiry caused Encode/reprepare loops during HLS loads. AVPlayer separately
+  bounds asset/group loading. Desktop VLC accepted slave plus native Playing
+  is weaker than selected-track readback. Active qualifies native acceptance;
+  subtitle pixels need separate evidence. See
+  [Apple recovery](apple-playback.md#ios-recovery) and
+  [desktop playback](desktop-playback.md).
+- [Runtime track recovery](playback-runtime.md#apply-or-retire-a-track-recovery)
+  owns actions on installed failures. Reading a newly selected local asset
+  instead follows [proposal admission](playback-policy.md#quality-semantics).
+  A healthy rejection preserves selection. An unsafe held seek fails with
+  its latest target retained and without committing Off.
 
 ## Timing offset contract
 
@@ -378,56 +314,16 @@ and [desktop playback](desktop-playback.md).
 
 ## Quality, tracks, and subtitles
 
-- **[all]** Replanning and installed subtitle truth follow
-  [Selection and delivery](#selection-and-delivery); activation failure follows
-  [Local activation identity](#local-activation-identity). Response-approved
-  Embed/HLS tracks switch locally regardless of video stream mode.
-  A DirectPlay plan also retains capability-approved embedded text descriptors
-  while subtitles are Off, so selecting one of those tracks switches in the
-  current native session without another PlaybackInfo request or reprepare.
-  Bitmap, External, HLS, unsupported, missing-descriptor, DirectStream, and
-  Transcode Off-to-track selections retain the server-authoritative replan path.
+See [track switching](#change-tracks-in-playback) and
+[picker availability](player-interactions.md#controls-overlay).
 
-- **[all]** Subtitle style is visible only for exact platform-confirmed local
-  text AND a backend that can apply it
-  (`PlayerController.appliesSubtitleStyle`). Burned/transcoded subtitles are
-  pixels and cannot be restyled; close an invalid open subtitle/style picker.
-  Android LibVLC reports the capability as false because libvlc-android 3.7.8
-  exposes no subtitle text-scale API (font size is a `LibVLC` construction-time
-  option), so its size control is hidden rather than inert. The ViewModel
-  publishes one `subtitleStyleable` truth so the shared controls, TV overlay,
-  picker auto-close, and debug row cannot disagree.
-
-- **[mpv]** Shared styling keeps `sub-ass-override=force`: ordinary style and
-  clearance options can affect native ASS as well as converted text. Authored
-  signs, colors and layout are therefore not guaranteed to remain unchanged.
-  The shared Compose picker offers font size; Android TV also offers foreground,
-  background and edge controls. Preserve those controls with their renderer
-  mapping; a global switch to `scale` would leave the TV appearance choices
-  ineffective for native ASS. A preserve-authored mode would need an explicit
-  user-intent and control-availability contract before changing this policy.
-
-- **[all]** Explicit subtitle **Off** is durable and distinct from
-  `Unspecified`, which resolves language/default fallbacks. Detail exposes
-  separate track and local-asset paths rather than one nullable choice.
-
-- **[all]** After deleting a downloaded subtitle, re-read durable selection and
-  reproject from the options already in state through the shared resolver before
-  any server refresh. Deleting an unselected asset must preserve the surviving
-  selection and highlight.
-
-- **[all]** Requested and installed audio are distinct. Keep the installed row
-  selected while a DirectPlay switch is Pending; update it only after exact
-  native activation or a response-selected DirectStream/Transcode plan.
-
-- **[ios]** Embedded tracks use response descriptors mapped against Ready
-  AVFoundation media-selection groups and confirm the exact selected option;
-  None clears the legible group. External composition is used only for a
-  compatible legible asset and unsupported sidecars remain non-fatal.
-
-- **[Android]** Media3 confirms the selected embedded group or request-specific
-  external configuration id before reporting active.
-
-<a id="why"></a>
-<a id="subtitles-and-opensubtitles"></a>
-See the selection, timing and asset rules above.
+- Burned-in subtitles are pixels and cannot be restyled. Android LibVLC
+  reports `PlayerController.appliesSubtitleStyle` false because
+  libvlc-android 3.7.8 exposes font size only at `LibVLC` construction.
+- Keep mpv `sub-ass-override=force` so style and clearance affect native
+  ASS as well as converted text. This can alter authored signs, colours
+  and layout. Shared Compose exposes font size; Android TV also exposes
+  foreground, background and edge controls. Keep their renderer mapping.
+  Switching globally to `scale` would make TV appearance controls
+  ineffective on native ASS. A preserve-authored mode needs explicit
+  user intent and corresponding control availability.

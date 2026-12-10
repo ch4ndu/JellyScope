@@ -1,21 +1,14 @@
 # Downloads And Offline Storage
 
-Engineering contract. See the [documentation map](../README.md) for related
-owners and the [user guides](../USAGE.md) for usage instructions.
-
 ## Downloads And Offline
 
-This section is the authoritative data, transfer, storage, and local-playback
-contract for Downloads. Secondary architecture and UI guides link here rather
-than restating it.
-
-`core-model` owns pure download transitions, quota arithmetic, size estimates and
-queue selection. `shared-core` applies those decisions through admission, durable
-claims and transfer execution. `storage` owns the existing download database,
-Room stores and platform artifact stores; core retains account authorization,
-removal coordination, database construction and lifecycle hosts. `transport`
-executes the existing original/fixed/artwork HTTP operations with configured
-clients; core retains their redirect/timeout/logging configuration and engines.
+`core-model` owns download transitions, quota arithmetic, estimates and queue
+selection. `shared-core` applies them and owns account authorization, removal,
+database construction and lifecycle hosts. `storage` owns the database and
+artifact stores. `transport` executes Original, Fixed and artwork requests
+through core-configured engines and redirect, timeout and logging policies.
+See [Download Execution](download-execution.md#queue-quota-and-recovery)
+for claims, retry, platform execution and recovery.
 
 ## Scope and identity
 
@@ -31,37 +24,32 @@ clients; core retains their redirect/timeout/logging configuration and engines.
   manifests and diagnostics omit account/media/download identity as well as
   tokens, remote URLs, and paths; only the trusted resolver may turn an opaque
   artifact key into a lease-owned controller resource.
-- Downloads are account-owned. Lists and commands expose only the current
-  account's records. Device-wide usage may identify that account's physical
-  bytes but represents every other account through one aggregate physical-byte
-  count, never identities or titles. Switching accounts checkpoints active work
-  and retains every artifact; only the current account is eligible to claim
-  queued work.
-- The effective Downloads permission is carried by the authenticated `Session`
-  and `StoredSession` projection. Password and Quick Connect authentication
-  project the current Jellyfin `EnableContentDownloading` user policy into that
-  session value. Missing policy and missing stored fields default to `false`,
-  with no download-permission synchronization flow. The separate parental-rating
-  [parental-rating refresh](kids-viewing.md#kids-account-playback) preserves this permission value.
+- Lists and commands expose the current account's records only. Device usage
+  may show that account's physical bytes and one aggregate for all other
+  accounts, without their identities or titles. Switching accounts checkpoints
+  work and keeps artifacts. Only the current account may claim work.
+- Password and Quick Connect project Jellyfin `EnableContentDownloading` into
+  the effective `Session` and `StoredSession` permission. Missing policy or stored
+  values default to false. There is no permission sync, and the
+  [parental-rating refresh](kids-viewing.md#kids-account-playback) preserves it.
 
+<a id="why"></a>
 ## Admission, quality, and artifacts
 
-- Every new request starts at `Original`; Downloads has no Auto choice, custom
-  bitrate, or remembered/default download quality. A user may instead choose a
-  finite canonical Fixed rung for that request.
-- Admission first fails closed unless there is an authenticated session whose
-  effective session permission enables content downloading. This client-side
-  permission gate runs before current-account matching, account-boundary lease
-  acquisition, API preflight, enqueue, or platform wake work. Once a
-  request passes that gate, Jellyfin current-user account, raw policy, item, and
-  exact-source facts are revalidated during admitted preflight and again
-  immediately before every start or resume. The effective session permission is
-  a separate client-side gate, not a substitute for those remote facts. The
-  Jellyfin static stream route is an exact-source byte route, not server-side
-  proof of the user's download permission; JellyScope supplies that policy
-  boundary. The final admission result and every bounded durable attempt commit
-  must still match the captured account-boundary work lease; streaming body I/O
-  never holds the account mutation gate.
+- Start each request at Original. The user can choose a canonical Fixed rung
+  for that request. Downloads offers no Auto, custom bitrate or remembered
+  quality.
+- Require an authenticated session with effective download permission before
+  matching accounts, acquiring a lease, calling preflight, enqueueing or waking
+  execution.
+- During preflight and immediately before each start or resume, revalidate the
+  current Jellyfin user, raw policy, item and exact source. The static stream
+  route supplies bytes only. The client must enforce permission.
+- Match the captured account-boundary lease at final admission and each bounded
+  durable attempt commit. Keep body I/O outside the mutation gate.
+
+### Validate Original bytes and track identity
+
 - Original downloads the exact selected static source. Preflight sends a
   one-byte Range request and accepts only a truthful `206 Partial Content` with
   a complete `Content-Range` total and `Last-Modified` validator. Start and
@@ -70,48 +58,37 @@ clients; core retains their redirect/timeout/logging configuration and engines.
   `SourceChanged` instead of appending incompatible bytes. The resulting private
   artifact preserves all embedded tracks from the source, and its snapshot
   remembers the selected audio/subtitle intent for offline playback.
-- New client drafts resolve Audio only by actual nonnegative indexes occurring
-  once across all Audio streams, including external Audio collisions. The
-  selected index, track metadata and draft backend audio codec come from the
-  same stream. Embedded Audio entries keep their source order; entries without
-  an eligible identity retain metadata with a null index and cannot be selected.
-  [Native mapping](playback-runtime.md#audio-activation-and-native-mapping)
-  preserves those slots. Original does not localize external Audio: a unique
-  selected external track's codec can describe the saved backend and influence
-  Apple Auto selection even though the Original file lacks that external track.
-- Compose refuses an invalid explicit Audio choice for both Original and Fixed.
-  With no explicit choice, it uses an eligible projected default, then the first
-  eligible raw default, then the first eligible Audio stream. tvOS preserves its
-  fallback for absent or invalid requests: the first eligible raw default, then
-  the first eligible stream. Audio present without an eligible choice makes the draft
-  unavailable; a genuine no-Audio source can still form an Original draft.
-  Fixed requires a resolved Audio choice.
-- Original preflight authenticates the requested Audio index against all Audio
-  entries, including external collisions. It requires one actual nonnegative
-  match; a missing or repeated selected identity fails as `SourceChanged`.
-  A null selection is valid only when the source has no Audio. The authenticated
-  backend descriptor describes that selected stream; neither a default track
-  nor draft metadata substitutes for missing authenticated facts.
-- Admission checks the selected snapshot's kind, index and codec. Each transfer
-  attempt compares fresh selected codec facts with both the saved backend and
-  selected track; streaming revalidates against preflight before opening the
-  body. A contradiction fails as `SourceChanged`. Codec comparison ignores case
-  and surrounding whitespace and treats null/blank as unknown; unknown matches
-  unknown, while known/unknown drift is refused. These checks supplement byte
-  validators and do not prove unchanged labels, whole-cohort order or semantic
-  identity when an index and codec remain the same. Original transport counts
-  all Subtitle entries before classifying delivery or format. Only unique actual nonnegative indexes enter embedded,
-  supported-external and unsupported-external membership sets. Missing,
-  negative or repeated identities cannot create a supported/unsupported overlap.
-  A selected identity that becomes ambiguous is refused as `SourceChanged`.
-  Missing and negative Audio indexes also stay outside membership.
-- New snapshots retain unselectable embedded Subtitle metadata with a null
-  identity, preserving physical slots for native descriptors. Compose offline
-  pickers omit those metadata-only rows. Snapshot builders number the complete
-  Subtitle list before excluding external entries; older Compose snapshots
-  with embedded-only fallback positions are not migrated. A queued request
-  whose selected actual identity is now ambiguous fails as `SourceChanged`;
-  retrying does not replace its saved choice.
+- Select only actual nonnegative Audio indexes unique across all Audio entries,
+  including external tracks. Derive the selected index, metadata and draft
+  backend codec from the same stream. Keep embedded entries in source order,
+  with null identities for ineligible entries so
+  [native mapping](playback-runtime.md#audio-activation-and-native-mapping) preserves
+  their slots. Original stores no external Audio. A uniquely selected external
+  codec can still describe the saved backend and influence Apple Auto.
+- Compose rejects invalid explicit Audio choices for both qualities. With no
+  explicit choice, try the eligible projected default, raw default and first
+  eligible stream in order. tvOS tries raw default then first eligible for
+  absent or invalid requests. Audio without an eligible choice prevents a
+  draft. Original can draft a genuine no-Audio source. Fixed requires a resolved
+  Audio choice.
+- Original preflight requires exactly one actual nonnegative selected Audio index
+  across embedded and external entries. Missing or repeated identity fails
+  as `SourceChanged`. Null is valid only for a no-Audio source. Build the
+  authenticated backend descriptor from the selected stream without substituting
+  defaults or draft metadata.
+- Admission checks snapshot kind, index and codec. Every attempt compares the
+  fresh selected codec with the saved backend and track, then revalidates against
+  preflight before opening the body. A contradiction fails as `SourceChanged`.
+  Ignore case and outer whitespace. Null and blank both mean unknown and match
+  each other only. These checks complement byte validators but cannot prove
+  unchanged labels, cohort order or semantic identity at the same index and codec.
+- Count all Subtitle entries before classifying delivery or format. Only actual,
+  unique nonnegative indexes enter embedded, supported-external or
+  unsupported-external sets. Reject newly ambiguous selections as
+  `SourceChanged`; Retry preserves the choice. Retain null-identity embedded
+  metadata for native slots, but omit it from Compose offline pickers. Number
+  the entire Subtitle list before excluding external entries. Leave older
+  embedded-only fallback positions unmigrated.
 - The authenticated descriptor drives offline backend selection. Audio codec
   can influence Apple Auto selection; admission then compares video codec,
   dimensions and frame rate with that backend's probed finite video bounds.
@@ -130,56 +107,50 @@ clients; core retains their redirect/timeout/logging configuration and engines.
   subtitle: the user must explicitly continue without it or choose a compatible
   embedded text subtitle for confirmed Fixed burn-in. Manual download deletion
   never deletes the separately installed subtitle asset.
-- Fixed always asks Jellyfin to encode the exact selected source to the chosen
-  canonical rung as finite HLS-TS VOD with H.264 video and AAC audio. Direct
-  play, direct stream, and audio/video stream copy are disabled. The package
-  contains exactly the selected audio track. New client drafts carry a resolved
-  selection; preflight retains its source default/fallback for other callers
-  that omit one. Subtitles are either Off or one compatible
-  embedded text track after explicit confirmation that it will be permanently
-  burned into the video; Fixed never writes a selectable subtitle sidecar. Its
-  bitrate-times-duration plus ten-percent admission estimate is not a promised
-  final size or per-record limit.
-- Fixed preflight and admission publish identity-free structured diagnostics
-  before each distinct rejection is reduced to a UI decision. The causal record
-  distinguishes session and policy gates, source/track validation, PlaybackInfo
-  request or decode failure, response source cardinality, transcode capability,
-  HLS protocol/container, trusted URL projection, required device/session facts,
-  estimate construction, post-preflight consistency, and snapshot construction;
-  preview, enqueue, and transfer preflights carry distinct request kinds. The
-  transfer chain separately identifies master/media fetch and parse rejection,
-  source/duration consistency, package preparation, and transfer start.
-  Fetch rejection retains its closed transport/body cause until that causal
-  record is emitted, before mapping to the public download failure. Successful
-  stages publish bounded completion markers. Logs retain only closed reasons/
-  results, bounded counts, and exception classes.
-- The Fixed localizer accepts only one bounded relative master variant and a
-  finite relative `.ts` media playlist with `PLAYLIST-TYPE:VOD` and `ENDLIST`.
-  Master playlists are limited to 1 MiB, finite media playlists to 4 MiB, and
-  credential-free resume checkpoints to 2 MiB; media still permits at most
-  8,192 segments and every playlist line remains limited to 8,192 characters.
-  Periodic checkpoints scale with the package segment count and reserved bytes,
-  targeting at most roughly 128 routine full-manifest rewrites while preserving
-  final and interruption checkpoints. Each bounded checkpoint manifest is
-  written and synced in a fixed private-root sibling replacement directory,
-  then atomically replaces its staging member; stale replacement data is never
-  inside a package or visible to staging/completed enumeration. Media and
-  segment truncation remains writer-owned rather than using that replacement
-  operation.
-  A Jellyfin transcoding URL may project either the master or that finite media
-  playlist directly; both shapes produce the same deterministic local package.
-  Metadata-only master `VERSION`, `INDEPENDENT-SEGMENTS`, session-data,
-  trickplay image variants, and inert comments are accepted but not retained;
-  media `INDEPENDENT-SEGMENTS`, validated `ALLOW-CACHE`, and inert comments are
-  also accepted. Rendition/resource-bearing and unknown tags remain rejected.
-  Jellyfin/FFmpeg `EXTINF` values may carry bounded sub-millisecond precision;
-  the localizer rounds that precision to the package's millisecond identity.
-  It rewrites the completed package to deterministic local relative names and
-  rejects encryption/key, map/init-segment, absolute or cross-origin resource,
-  traversal, live/low-latency HLS, and every other unverified tag or resource
-  shape. Every admitted Fixed preflight/transfer exit attempts the exact active-
-  encoding cleanup; cleanup failure does not replace the authoritative transfer
-  outcome.
+
+### Validate and localize Fixed HLS
+
+- Request finite HLS-TS VOD for the exact source and canonical rung, with H.264
+  video and AAC audio. Disable direct play, direct stream and stream copy.
+  Package only the selected Audio track. Preflight retains source
+  default/fallback for callers that omit a choice. Keep subtitles Off or burn
+  in one compatible embedded text track after explicit confirmation. Fixed
+  writes no selectable sidecar. Estimate bitrate × duration plus 10% for
+  admission. Actual size may differ and the estimate does not cap the record.
+- Emit identity-free rejection diagnostics before mapping to a UI decision.
+  Distinguish session/policy, source/track, PlaybackInfo request/decode, response
+  source count, transcode capability, HLS protocol/container, trusted URL,
+  required device/session facts, estimate, post-preflight consistency and
+  snapshot failures. Record preview, enqueue and transfer as distinct request
+  kinds. In transfer, distinguish master/media fetch and parse, source/duration,
+  package preparation and start. Keep the closed transport/body cause through
+  causal logging before mapping fetch failure. Log bounded completion markers
+  and only closed reasons/results, bounded counts and exception classes.
+- Accept a bounded master with one relative variant, or the finite relative
+  `.ts` media playlist directly. Require `PLAYLIST-TYPE:VOD` and `ENDLIST`.
+  Limit master, media and credential-free checkpoint to 1 MiB, 4 MiB and
+  2 MiB respectively. Limit media to 8,192 segments and every line to 8,192
+  characters. Both URL shapes produce the same deterministic package with
+  local relative names. Round bounded sub-millisecond `EXTINF` precision to
+  millisecond package identity.
+- Accept but discard master metadata-only `VERSION`, `INDEPENDENT-SEGMENTS`,
+  session-data, trickplay image variants and inert comments. Media also accepts
+  `INDEPENDENT-SEGMENTS`, validated `ALLOW-CACHE` and inert comments. Reject
+  encryption/key, map/init-segment, absolute or cross-origin resources,
+  traversal, live or low-latency HLS, and other rendition/resource-bearing or
+  unknown shapes.
+- Scale periodic checkpoints by segment count and reserved bytes, targeting
+  roughly 128 routine full-manifest rewrites at most, plus final and interruption
+  checkpoints. Write and sync the bounded manifest in a fixed private-root
+  sibling replacement directory before atomic replacement. Keep stale replacement
+  data out of package and staging/completed enumeration. Writers own media and
+  segment truncation.
+- On every admitted Fixed preflight or transfer exit, attempt cleanup of the exact
+  active encoding. Cleanup failure leaves the authoritative outcome in place.
+  [Execution settlement](download-execution.md#settle-work-when-the-app-leaves-the-foreground)
+  defines when to await it.
+
+### Resolve local resources
 
 - Android and desktop mpv receive resolver-owned absolute local paths for offline
   media and sidecars. Do not convert them to Java `file:/` URIs: mpv treats that
@@ -262,5 +233,3 @@ clients; core retains their redirect/timeout/logging configuration and engines.
 
 See [offline playback, progress and removal](#offline-playback-progress-and-removal)
 for the trusted-local branch, required Apple VLC backend and artifact leases.
-
-<a id="why"></a>

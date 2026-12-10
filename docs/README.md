@@ -8,9 +8,8 @@ installation and server customizations.
 
 ## Engineering
 
-Each guide owns the detailed contract named below. Link to its owner instead of
-copying rules. [Documentation maintenance](engineering/workflow.md#8-maintain-documentation)
-owns audience, size and migration policy.
+Link to the guide that owns the rule. [Documentation maintenance](engineering/workflow.md#8-maintain-documentation)
+covers audience, size and migration.
 
 | Guide | Owns |
 | --- | --- |
@@ -28,9 +27,9 @@ owns audience, size and migration policy.
 | [android-playback](engineering/android-playback.md) | Media3, LibVLC, mpv and Android transport integration |
 | [apple-playback](engineering/apple-playback.md) | iOS and tvOS native playback integration |
 | [desktop-playback](engineering/desktop-playback.md) | Desktop native playback and presentation |
-| [player-interactions](engineering/player-interactions.md) | Shared player input, overlays and picker contracts |
-| [diagnostics](engineering/diagnostics.md) | Collection, safe logging, privacy and reporting |
-| [ui](engineering/ui.md) | Compose, design, adaptive layout and shared screen contracts |
+| [player-interactions](engineering/player-interactions.md) | Player input, controls, overlay behavior and pickers |
+| [diagnostics](engineering/diagnostics.md) | Safe collection, reporting, privacy and limits of the evidence |
+| [ui](engineering/ui.md) | Compose, adaptive layout, shared screens, player overlay order and debug rows |
 | [kids-viewing](engineering/kids-viewing.md) | Kids eligibility, single-asset playback and layout |
 | [tvos-ui](engineering/tvos-ui.md) | Native tvOS presentation and navigation |
 | [tv-ux-behaviors](engineering/tv-ux-behaviors.md) | Android TV focus kernel, navigation and playback links |

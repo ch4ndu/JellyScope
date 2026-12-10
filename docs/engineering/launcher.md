@@ -1,9 +1,7 @@
 # Launcher engineering contracts
 
-App setup and administrator tasks: [Launcher guide](../launcher/README.md). This page owns
-launcher-only navigation, data, persistence and configuration contracts; shared
-authentication/transport contracts remain in their existing module guides.
-The player receiver owns the cross-app [playback link contract](tv-ux-behaviors.md#playback-links).
+See the [Launcher guide](../launcher/README.md) for setup and administration.
+The TV receiver owns the [playback link contract](tv-ux-behaviors.md#playback-links).
 
 ## Component ownership
 
@@ -16,88 +14,109 @@ The player receiver owns the cross-app [playback link contract](tv-ux-behaviors.
 | `jellyfin-launcher-plugin` | Independent .NET server build and dashboard layout; no Android server dependency |
 | `android-tv-app` | Separate JellyScope playback receiver and native player ownership |
 
-Launcher source is under `android-launcher-app/src/main/kotlin/com/jellyscope/launcher/`.
-Android entry, presentation, layout/media snapshots and app order have separate
-owners. Keep them independent of the player UI and native playback runtime.
+Give launcher entry, presentation, layout/media snapshots and app order
+separate owners. All four stay independent of TV player UI and native playback.
+Launcher code lives under
+`android-launcher-app/src/main/kotlin/com/jellyscope/launcher/`.
 
+<a id="why"></a>
 ## Independent Android launcher
 
-The launcher has Home and Jellyfin tabs, separate from the player
-application's [drawer and hero contracts](tv-ux-behaviors.md). Home starts with local Apps;
-Jellyfin contains media only. Server rows may target either tab. Apps, launcher settings and Android System settings remain
-reachable before login and during media errors. Apps contains the complete ordered
-launchable catalog, one resolved component per package. Long-press offers Open
-and Move; each Left/Right step saves synchronously, and Select/Back finishes.
-There is no pin prerequisite, plus tile, picker, 24-app ceiling or normal Apps hint.
-Apps has no separate grid route. Missing components fall back to a surviving app, then the attached Home tab.
+Home starts with Apps. Jellyfin contains only media. Server rows may use either
+tab. Apps, launcher settings and System settings work before login and during
+media errors.
 
-The existing device preferences file uses `app-order-v1`. If absent, surviving
-legacy pins seed the order before remaining catalog entries append. The legacy
-key is preserved. Refresh removes unavailable IDs, deduplicates and appends new
-components without sorting surviving entries. Reinstalled/pruned or renamed
-components append on the next resume/manual refresh. Mutex-protected IO commits
-precede durable authority changes. Failed refresh commits publish discovered apps
-as non-durable, with visible save status and retry on refresh; failed Move commits
-leave the visible order unchanged and report failure. The captured durable source
-is not replaced by SharedPreferences' failed-commit in-memory map.
+### Order and launch local apps
 
-Server-configured visible media rows follow their declared order, title and
-landscape (156×88), poster (105×158), or square (160×160) shape.
-Poster and landscape sizes match JellyScope TV at its standard tile size. Media
-rows use its 16 dp horizontal spacing, 8 dp title gap and 1.1× focus zoom. D-pad
-click targets suppress the default indication; the artwork border supplies focus
-feedback without shading the title. Square cards retain their existing size;
-two fully enlarged squares would meet at the 16 dp gap without overlapping. Media focus keys
-use `row:<id>` and `row:<id>:<itemId>` so remote IDs cannot alias local controls.
-Settings reports current, cached, default, unavailable, invalid or unsupported
-configuration. Removing or emptying the focused row uses its saved clamped
-vertical position among surviving media rows on the active tab, then Apps on
-Home or the available action/tab control on Jellyfin.
+Show every launchable package once using its resolved component. Apps is inline
+with no pins prerequisite, plus tile, picker, 24-app cap or routine hint.
+Long-press for Open or Move. Each Left/Right step saves synchronously.
+Select/Back ends Move. Missing focus targets fall back to a surviving app, then
+the attached Home tab.
 
-Each row remembers its stable item identity and semantic index. Vertical movement
-restores the destination row; missing items use the clamped index, next available
-row on the active tab, then that tab’s fallback described above. Horizontal
-movement reveals the focused card without changing
-row identity. Modal controls trap focus and restore their invoker. Return from
-System settings restores the header gear that opened it. The gear dispatches
-the Android settings callback directly, preserving the selected tab. The Jellyfin
-icon opens the right-side Jellyfin account panel; the background header is inactive while modal.
+Store order in `app-order-v1`. When absent, seed from surviving legacy pins,
+preserve their key and append other catalog entries. Refresh removes missing
+or duplicate IDs, keeps surviving order and appends new, reinstalled, pruned
+or renamed components on resume/manual refresh. Commit under the IO mutex
+before changing durable authority. Failed refresh shows non-durable apps
+with save status and retry on refresh. Failed Move shows the error and keeps
+visible order. Use the captured durable order after failed SharedPreferences
+commits, since the in-memory map may already have changed.
 
-Back dismisses a dialog first, then finishes inline Move. Login Back hides the
-keyboard first; another Back cancels outstanding work, clears password and returns
-to its origin: Settings or the Jellyfin tab and Connect action. A login already
-durably committed remains reflected in session state. On Home, Home Back
-below Apps returns to Apps; at Apps it retains ordinary activity
-exit behavior unless the public resolver reports this Activity as the default Home;
-in that case root Back is consumed without navigation. Device qualification is
-separate from this source behavior.
-Media selection uses the JellyScope [details link contract](tv-ux-behaviors.md#playback-links).
-An implicit package-limited capability match precedes explicit dispatch; older
-receivers show update guidance. The TV app resolves kind and opens its existing
-Series or Detail screen, whose own data and Resume decisions remain authoritative.
+### Restore row focus and handle Back
+
+Render visible server rows in declared order with their titles and shape:
+landscape 156×88, poster 105×158 or square 160×160. Match standard TV
+poster/landscape sizes, 16 dp spacing, 8 dp title gap and 1.1× zoom. At full
+zoom adjacent square cards meet without overlap. Suppress default D-pad
+indication and show focus on the artwork border without shading the title.
+Keep `row:<id>` and `row:<id>:<itemId>` distinct from local focus keys.
+Settings distinguishes current, cached, default, unavailable, invalid and
+unsupported configuration.
+
+Remember stable item ID and semantic index per row. Vertical movement restores
+the destination row. Missing items use the clamped index. Removed or empty rows
+use their clamped vertical position among survivors on the active tab, then
+Apps on Home or a reachable Jellyfin action/tab. Horizontal movement reveals
+the card without changing row identity. Modals trap then restore invoker focus.
+The gear opens System settings directly without changing tabs and regains focus
+on return. The Jellyfin icon opens a right-side account panel and disables the
+background header.
+
+Back dismisses dialogs before ending Move. In Login it hides the keyboard
+first, then cancels work, clears the password and restores Settings or Jellyfin
+Connect. A committed login still wins. On Home, Back below Apps focuses Apps.
+At Apps, only exact public default-Home resolution suppresses ordinary exit.
+See [device qualification](launcher-verification.md#evidence-levels).
+
+### Open TV details or a sample preview
+
+- `JellyScopePlaybackContract.kt` defines the launcher's unversioned compatibility intent
+  `ACTION_VIEW jellyscope://play/ITEM_ID?serverId=SERVER_ID&userId=USER_ID`
+  targeting `com.udnahc.jellyscope` / `com.jellyscope.tv.MainActivity`
+  with `FLAG_ACTIVITY_SINGLE_TOP`. Keep the builder in sync with
+  `android-tv-app/TvPlaybackLink.kt` and the
+  [TV playback link contract](tv-ux-behaviors.md#playback-links).
+- Cards use `jellyscope://details/ITEM_ID?serverId=SERVER_ID&userId=USER_ID`
+  with the same rules. Require one path segment and exactly one of each query
+  parameter. Each identifier is 1–128 ASCII letters, digits, hyphens or
+  underscores. Reject extras (including a version parameter), duplicates,
+  port, user info and fragment. Check the package-limited implicit details
+  capability with `MATCH_DEFAULT_ONLY` before explicit dispatch. Older
+  receivers show update guidance.
+- Validate the current account/epoch and visible item again before dispatch.
+  The TV receiver opens standalone Series or Detail, which owns metadata and
+  Resume. Dispatch acknowledges handoff only. The [receiver contract](tv-ux-behaviors.md#playback-links)
+  owns lookup, loading, Back and lifecycle rules.
+- Anonymous demo cards send `ACTION_VIEW jellyscope://demo/ITEM_ID` with a
+  bundled catalog ID and no query. Use the [guest preview contract](tv-ux-behaviors.md#launcher-guest-previews)
+  for visit checks, the separate `GuestDetailActivity` and return behavior.
 
 ### Launcher tabs and connection flow
 
-Tab selection lives in the ViewModel. The stable header focus owner survives tab,
-route, account and Home-reset changes. Actual tab changes reset both content
-owners and saved pages: ribbons, Apps and vertical scroll restart, with no
-remembered row/item focus. Same-tab actions, dialog returns and data updates do
-not reset this state. A local focus container uses `focusRequester`,
-`focusProperties.onEnter` and `focusGroup`, adapting the TV scope pattern without
-importing its coordinator. Immediate entry tries attached valid children;
-explicit deferred targets remain pending separately. Header keys forward through
-Home content owners, which reflect actual header focus. Settings/Login use a
-route-local dialog focus owner without header binding. Home stays composed, but
-background focus, actions, dwell and restoration are suppressed while modal.
-The account panel has a fixed header and Close footer around a scrolling body,
-within safe-drawing insets and a 16 dp overscan margin. Connection details and
-Launcher preferences are local subpages; their initial Back to account target
-restores the originating main action. Read-only focusable groups allow D-pad
-scrolling through long text. Main entry targets enabled cleanup Retry, signed-in
-Refresh, signed-out Sign in, or Close during restoring/busy states. Refresh remains
-focusable while running, and completion does not move focus. Only stored-session
-status is shown, not inferred server reachability. Confirmation disables underlying
-nodes. Login retains its centered geometry and enters Server URL. Select opens the field keyboard, and IME insets keep the form scrollable.
+Keep tab selection in the ViewModel and preserve the header focus owner
+across tab, route, account and Home resets. Reset both content focus owners and
+saved pages on a tab change, a Home reset or a change of account or demo visit.
+Restart ribbons, Apps and vertical scroll without remembered row/item focus.
+Same-tab selections, dialog returns and data updates retain state.
+Use the local `focusRequester`,
+`focusProperties.onEnter` and `focusGroup` pattern without importing the TV
+coordinator. On entry, try attached children from the current candidate list.
+Keep explicit deferred targets separate. Forward header keys through Home
+content owners, which track actual
+header focus. Settings/Login own
+dialog focus without header binding and suppress background focus, actions,
+dwell and restoration while Home remains composed.
+
+The account panel wraps a scrolling body in a fixed header and Close footer
+with safe-drawing insets and 16 dp overscan. Connection details and Launcher
+preferences initially target Back to account, which restores the invoker.
+Long read-only text remains focusable for D-pad scrolling. Main entry
+targets cleanup Retry, signed-in Refresh, signed-out Sign in, or Close while
+restoring/busy. Keep Refresh focusable during the request and preserve focus on
+completion. Show stored-session status only. Confirmation disables underlying
+nodes. Login stays centered, enters Server URL, opens its keyboard on Select
+and uses IME insets for scrolling.
 
 Focused inactive tabs select after 250 ms; blur, route/modal/move/Home/account
 changes cancel stale dwell. Center selects immediately. Down-before-dwell selects
@@ -106,33 +125,35 @@ restoring with no action stays on the tab. Right from Jellyfin traverses account
 then gear; content Up returns to its tab. Focus uses text/underlines for tabs and
 quiet scaling/outline for app tiles over the centralized Dusk plum-to-coral gradient.
 
-The cinematic hero uses shared Android rendering on both tabs. Media focus
-settles for 220 ms before selecting cached title, metadata and overview; Select
-still opens Details. Home limits title/overview to one/two lines; Jellyfin uses
-two/three. Both retain one metadata line. A shared minimum 200dp hero zone sits
-above a clipped shelf viewport; ribbons overlap only the lower backdrop and
-cannot scroll across hero copy. The zone expands for larger copy requirements.
-Apps focus uses Dusk without changing the content viewport. Apps remain reachable
-by D-pad while faded. One measured-row scroll owner aligns focused rows; trailing
-space permits alignment with short content. Header focus preserves selection,
-modals suspend updates, and tab/Home/account boundaries discard it.
+### Follow media focus with the hero
 
-Jellyfin account → Launcher preferences offers **Show cinematic hero**, default on.
-Its device-wide preference survives sign-out. Unknown/loading preference state
-suppresses artwork; IO commits precede publication, and write failure retains the
-published value with an error. Disabling removes hero imagery on both tabs.
-Hero artwork shares JellyScope’s `selectJellyfinHeroArtwork` policy: a nonblank
-backdrop tag, then a nonblank primary tag, otherwise no image. The selected tag
-and endpoint type stay paired; legacy tags retain their recorded type. Scene
-identity tracks this selection so fallback artwork changes reload without
-reloading for metadata-only changes. Requests use the existing account-scoped
-authenticated loader and bounded 1280×720 decode. Off-main palette extraction reuses that bitmap and the TV swatch
-selection/normalization rules. The `android-hero-ui` leaf supplies both Android apps with backdrop masks, palette
-normalization and crossfades: artwork 650 ms, copy 600 ms, gradient 1200 ms. Transitions
-retain at most two displayed layers and reject stale owners. A fresh scene with
-no tint exposes Dusk; an unresolved or failed palette within the current scene
-retains the preceding tint until an explicit clear. Optional bounded card metadata
-remains compatible with snapshot version 2.
+Use shared Android hero rendering on both tabs. Media focus settles for
+220 ms before selecting cached title, metadata and overview. Select opens
+Details immediately, including during that delay. Home uses one title and two overview
+lines, Jellyfin two and three, and both one metadata line. Keep a minimum
+200 dp hero zone that grows for larger copy. Clip scrolling shelves below
+copy and overlap only the lower backdrop. Apps focus uses Dusk without
+changing the viewport. Faded Apps stay reachable. One measured-row scroll
+owner aligns focus, with trailing space for short content. Header focus
+preserves the scene, modals suspend updates, and tab/Home/account resets clear it.
+
+**Jellyfin account → Launcher preferences → Show cinematic hero** defaults on.
+Persist it device-wide across logout and publish only after IO commits. Unknown
+or loading state suppresses artwork. Failed writes keep the published value
+and report an error. Off removes imagery on both tabs.
+
+Use `selectJellyfinHeroArtwork` to choose a nonblank backdrop, then a nonblank
+primary tag. Keep tag and endpoint type paired, including legacy tags. Reload
+on artwork identity changes, including fallback changes, without reloading for
+copy alone. Use the account-authenticated loader and a bounded 1280×720 decode.
+Extract the palette off Main from that bitmap using TV swatch rules.
+`android-hero-ui` supplies backdrop masks, palette normalization and crossfades
+(650 ms artwork, 600 ms copy, 1200 ms gradient). Retain at most two displayed
+layers and reject stale owners. A fresh untinted scene shows Dusk. Pending or
+failed palette work within a scene keeps its preceding tint until explicit clear.
+Bounded optional card metadata remains snapshot-version-2 compatible.
+
+### Restore tabs and return from external details
 
 Jellyfin Back moves content focus to its tab, then switches to Home. Closing
 Settings restores its invoker. External Details return requests the recorded
@@ -142,15 +163,14 @@ Media ribbons share `CenteredLazyRibbon` with TV: native Left/Right traversal,
 center-pivot scrolling and a restoration handoff. Offscreen targets are revealed
 before attachment fulfills focus; new D-pad input cancels stale pending work.
 Apps keep their separate reorder and launch behavior.
-The TV receiver opens media links as standalone typed details, with root Back
-finishing its Activity; the [TV media-link contract](tv-ux-behaviors.md)
-owns lookup, loading, nested navigation and lifecycle behavior.
 The Activity saves the selected tab and restores it before first composition.
 Restoration is one-shot for a new ViewModel; a retained ViewModel or any live tab
 mutation takes precedence over an older Bundle. Restoration does not refresh or
 increment focus/ribbon reset generations. Actual device Home still selects Home
 and targets Apps through the Home reset.
 Logout keeps the selected tab and chooses a reachable disconnected landing.
+
+### Connect or recover a session
 
 Signed-out Home shows Apps without repeated media sign-in prompts.
 Signed-out Jellyfin offers **Connect to Jellyfin → Connect to server**. Session
@@ -194,61 +214,59 @@ levels and the unrun device checks.
 
 ## Android launcher queries and artwork
 
-Launcher demo uses the bundled catalog for its four shelves. A visit owns its
-presentation identity and anonymous artwork memory cache. Real account snapshots
-and scheduled work retain their own lifetime. Guest selection and return follow the
-[TV guest preview contract](tv-ux-behaviors.md#launcher-guest-previews).
+### Refresh real accounts or enter demo
 
-The launcher defaults to Play Next (resume query), Up Next (non-resumable Next Up
-query), Recently Added and Favorites. Existing administrator-authored stored
-titles are preserved. Server layouts may select up to 12 ordered rows using bounded
-typed queries directly through `JellyfinApi`, with at most 20 cards per row and
-two concurrent row requests. Successful empty results replace cached rows;
-transient failures retain the last snapshot with a stale indication. Account
-activation publishes cached rows before any network request. Startup and actual
-tab changes request fresh data; concurrent callers share one refresh, and each
-completed row is published independently. Manual Refresh and external-app return
-may queue one follow-up. Ordinary resume and timer requests skip a durable success
+Demo builds four shelves from the bundled catalog. Each visit owns presentation
+identity and an anonymous artwork memory cache. Real account snapshots and
+scheduled work keep their own lifetime. Use the [guest route](#open-tv-details-or-a-sample-preview)
+for sample selection.
+
+Defaults are Play Next (resume), Up Next (non-resumable Next Up), Recently Added
+and Favorites. Keep administrator-authored titles. Use bounded typed
+`JellyfinApi` queries for up to 12 rows total, 20 cards per row and two concurrent
+requests. Publish cached rows at activation before network work. Startup and
+actual tab changes refresh the shared layout. Concurrent callers join one
+refresh, and each row publishes independently. Successful empty rows replace
+cached rows. Transient failures keep stale rows. Manual Refresh and external-app
+return may queue one follow-up. Ordinary resume and timer skip a durable success
 less than 30 seconds old.
 
-A foreground timer and one network-constrained WorkManager job request refresh
-every 30 minutes. Android may defer periodic work. The account-agnostic job is
-updated when signed in and cancelled when signed out; it stores no credentials
-or account identifiers. The Worker waits for restored account/cache readiness and
-awaits the exact refresh outcome. Cancellation detaches its waiter and stops only
-background-only work; foreground-attached work continues. Account changes cancel
-and fence stale work regardless of origin. Cached activation alone starts no
-network work in a headless process. One application-owned invalid-session consumer
-uses the auth mutex and exact account/epoch check; failed logout remains visible
-through cleanup status. WorkManager supplies its own rescheduling components;
-the launcher adds no custom boot receiver.
+Request refresh every 30 minutes via a foreground timer and one
+network-constrained WorkManager job, which Android may defer. Update the job
+on sign-in and cancel it on sign-out. Store no credentials or account IDs.
+Wait for restored account/cache readiness and the exact refresh outcome.
+Worker cancellation detaches its waiter and stops only background-only work.
+Foreground-attached work continues.
+Account changes cancel and fence all stale work. Headless cache activation
+never starts a refresh by itself. The app-owned invalid-session consumer
+uses the auth mutex and exact account/epoch. Cleanup status exposes failed
+logout. WorkManager handles rescheduling without a custom boot receiver.
 
-The independent [configuration plugin](launcher-plugin.md)
-owns the schema and server baseline. The launcher fetches its fixed endpoint
-only after establishing the durable refresh marker, with full session headers,
-origin validation, no redirects, strict UTF-8 and a 64 KiB response limit. Invalid,
-unsupported or unavailable configuration retains validated last-good settings;
-without those, four defaults apply. A valid empty layout remains empty.
-Configuration 401/403 alone never invalidates the session. Schemas 1/2 remain readable; typed Added queries require at least schema 2 and
-Released queries require schema 3, including cached layouts. Released queries
-require a library and use one UTC cutoff per refresh with parsed-date filtering.
-Plugin 0.3.0 always emits schema 3, so update launchers before the plugin.
-The snapshot container remains version 2.
+### Validate layout adoption
 
-Library IDs normalize to lowercase 32-hex GUIDs before client intersection with
-current user views. The server excludes external views; the client probe's default
-may include them, making its set a conservative superset. Cached configuration is
-also intersected; removed library rows need a later successful configuration fetch
-to return. Layout adoption durably prunes hidden, removed and query-changed row
-snapshots before publishing metadata. Work freezes one effective layout and checks
-account lease, generation, row ID and query fingerprint before commits. The
-fingerprint includes query, library and limit, but excludes title/order/aspect and
-server revision. Metadata changes can therefore reuse cards without accepting old
-query results. Optional row tab placement is presentation metadata too: both tabs
-consume one account-scoped layout with the same combined 12-row bound. Switching
-tabs refreshes this shared layout rather than starting competing per-tab generations. Absent/null placement is derived from
-the query on every wire/cache path, including existing version-2 snapshots. Landscape artwork selects backdrop then primary; poster/square use
-primary or a placeholder. Legacy tags are used only for their recorded image type.
+Fetch the [plugin endpoint](launcher-plugin.md#wire-schema) only after the
+durable refresh marker. Use full session headers, origin validation, no
+redirects, strict UTF-8 and a 64 KiB limit. On invalid, unsupported or unavailable
+configuration, retain validated last-good settings or use the four defaults.
+Accept a valid empty layout. Configuration 401/403 alone cannot invalidate a
+session. Apply the [schema compatibility rules](launcher-plugin.md#wire-schema)
+to both wire and cache. Snapshot container version 2 is unchanged.
+
+Normalize library IDs to lowercase 32-hex GUIDs and intersect fresh and
+cached layouts with current user views. The server excludes external views.
+The client probe may include them as a conservative superset. A pruned
+library row returns only after a successful configuration fetch.
+
+Durably prune hidden, removed and query-changed snapshots before publishing
+layout. Freeze one effective layout and check lease, generation, row ID and
+query fingerprint on commit. Fingerprint query, library and limit. Presentation
+changes (title, order, aspect or tab) and server revision can reuse cards.
+Both tabs use one account layout and combined 12-row limit. Derive absent/null
+tab placement from the query on wire and cache reads, including v2 snapshots.
+Landscape uses backdrop then primary. Poster and square use primary or a
+placeholder. Honor the recorded type of legacy tags.
+
+### Handle scoped denial and cache artwork
 
 The launcher opts into preserving HTTP 403 as `ServerError(403)` for ordinary
 authenticated reads. Default transport behavior for existing callers is
@@ -276,28 +294,30 @@ from the player application. Apps and settings remain usable while restoration
 or authentication is pending. Passwords are transient editor values, not saved
 instance state or preferences.
 
-Launcher media snapshots are bounded, versioned atomic JSON files under
-`noBackupFilesDir`, scoped by credential-free server/user identity. The store
-registers as both a refetchable and account-scoped cache before the session
-repository starts restoration. Cache commits and visible publication require
-an account work lease and current query generation. Lock order is registry gate
-then store mutex; network work never holds that gate. Cold restoration may load
-an existing snapshot; account transitions invalidate refetchable state.
+### Restore and retire account snapshots
 
-Snapshot version 2 adds the validated last-good layout and up to 12 row snapshots.
-The bounded version-1 reader preserves default row IDs/query keys and legacy
-artwork tags; writes use version 2. Configuration shares the existing account
-cache participant and cleanup paths. Unknown/corrupt snapshots fall back to empty
-cache and local defaults; credentials and local app order require no migration.
+Use bounded atomic JSON snapshots in `noBackupFilesDir`, keyed by
+credential-free server/user identity. Register for both refetchable and
+account-scoped cleanup before restoration. Require a current account lease
+and query generation for commits and publication. Take the registry gate
+before the store mutex and keep network work outside the gate. Cold restore
+may load cache, and account transitions invalidate refetchable state.
 
-A synced pending-refresh marker is established before configuration, policy or row requests.
-Startup refuses marked snapshots, including AtomicFile backups. The marker is
-removed only after a complete safe snapshot or empty tombstone is durably written
-and verified, or all snapshot artifacts are verifiably removed. Persistence
-failures surface through cleanup status. An interrupted refresh can therefore
-make old offline rows unavailable until safe refresh or cleanup; it must not
-restore potentially revoked content. Normal transient failures with healthy
-storage retain the prior allowed rows.
+Write version 2 with validated last-good layout and up to 12 row snapshots.
+The bounded v1 reader preserves default row IDs/query keys and legacy
+artwork tags. Configuration uses the same cache participant and cleanup.
+Unknown or corrupt snapshots use empty cache and defaults. Credentials and
+app order need no migration.
+
+Sync a pending-refresh marker before configuration, policy or row requests.
+Startup refuses marked snapshots, including AtomicFile backups. Remove the
+marker only after durably writing and verifying a safe complete snapshot or
+empty tombstone, or verifying removal of all snapshot artifacts. Cleanup status
+reports snapshot persistence and removal failures. After interruption, withhold
+potentially revoked offline rows until safe refresh or cleanup.
+Ordinary transient failures with healthy storage retain prior allowed rows.
+
+### Finish logout and account removal
 
 The launcher durable cleaner includes `SessionStore`: logout clears the session
 first and clears the pending flag only after credential removal succeeds. It
@@ -307,21 +327,17 @@ pending-logout recovery at cold start. Application-owned authentication ordering
 serializes login, logout and confirmed-invalid-session handling across Activity
 recreation. Server/account removal calls
 the matching session-store operations. Registry cleanup is idempotent and never
-reacquires its gate. Component-key app order are separate device
-preferences, survive logout, and are not remote media configuration.
+reacquires its gate. App order is a device preference keyed by component
+and survives logout.
 
 ## Launcher configuration ownership
 
-`jellyfin-launcher-plugin` is an independent .NET server build, with no server
-dependency introduced into Android. It owns the shared dashboard layout and
-authenticated user projection. Launcher-local `LauncherConfigurationRepository`
-fetches the bounded schema, `LauncherLayout` validates it, and the existing
-`LauncherSnapshotStore` owns durable per-account layout/media adoption. The
-[schema](launcher-plugin.md#wire-schema) and [server baseline](../launcher/README.md#requirements-and-current-status) have one
-owner; shared transport and authentication remain unchanged by this integration.
-
-<a id="why"></a>
-See navigation, snapshot and account ownership above.
+The [plugin](launcher-plugin.md#wire-schema) owns dashboard layout and
+authenticated projection. In the launcher, `LauncherConfigurationRepository`
+fetches the bounded response, `LauncherLayout` validates it, and
+[`LauncherSnapshotStore`](#restore-and-retire-account-snapshots) adopts layout and
+media per account. Reuse the existing shared transport and authentication contracts.
+See the [server baseline](../launcher/README.md#requirements-and-current-status).
 
 ## Optional Home helper boundary
 

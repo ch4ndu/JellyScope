@@ -5,39 +5,19 @@ Setup and commands: [`BUILD.md`](../BUILD.md). Contract ownership:
 
 ## 1. Define The Change
 
-Before editing, record behavior, affected platforms, observable success, and
-relevant edge cases; one or two sentences suffice for a small task.
-Resolve behavior-changing interpretations and obtain
-approval before weakening a contract. Check Git status, preserve unrelated work, and read the current
-implementation, tests, owning guide, and known issues. A clean checkout must
-remain understandable without local artifacts.
+Record the behavior, platforms, observable success and relevant edge cases before editing. One or two sentences suffice for a small task. Resolve interpretations that change behavior and obtain approval before weakening a contract.
 
-Where relevant to the changed flow, consider empty/single and first/last states,
-extremes, clamping, missing data, rapid input, cancellation, stale callbacks,
-focus restoration, dismissal, Back, and platform differences. Do not rely on
-incidental callback timing or assume
-every case needs an automated test. Expand handling only for a supported input,
-reachable failure, or documented contract; hypothetical cases alone do not
-justify work.
+Check Git status and preserve unrelated work. Read the implementation, tests, owning guide and known issues. Keep a clean checkout understandable without local artifacts.
+
+Check applicable empty/single and first/last states, bounds, clamping, missing data, rapid input, cancellation, stale callbacks, focus restoration, dismissal, Back and platform differences. Expand handling only for supported inputs, reachable failures or documented contracts. Avoid relying on incidental callback timing or assuming each case requires a test.
 
 ## 2. Bound Scope And Coordination
 
-Implement the smallest complete solution for reachable application states.
-Reuse existing domain operations, UI, resources, utilities, and fixtures. Extract
-repeated knowledge, not merely similar syntax; keep responsibilities cohesive
-and avoid forwarding wrappers, speculative options, and unrelated cleanup.
-Remove code and documentation made obsolete by the change.
+Implement the smallest complete solution for reachable states. Reuse domain operations, UI, resources, utilities and fixtures. Extract repeated knowledge when ownership stays cohesive. Remove obsolete code/docs. Skip forwarding wrappers, unrelated cleanup and speculative abstractions, configuration, fallbacks or infrastructure.
 
-Treat solution size and maintenance cost as acceptance criteria. Before adding
-scope, identify the concrete failure or dependency that makes it necessary for
-the requested outcome. Do not add abstractions, configuration, fallback layers,
-or infrastructure for hypothetical future needs. Remove unnecessary expansion;
-seek approval for necessary expansion under the gate below.
+Treat size and maintenance cost as acceptance criteria. Identify the concrete failure or dependency before expanding scope. Remove unnecessary work and seek approval for required expansion.
 
 ### Complexity Expansion Decision Gate
-
-Outcome approval does not establish the value of permanent maintenance cost.
-
 
 Unplanned permanent frameworks, analyzers, linters, parsers, generators,
 background subsystems, modules, dependencies, harnesses, duplicated bootstraps,
@@ -59,22 +39,20 @@ also follow the [test expansion gate](#test-expansion-decision-gate).
 
 ### Coordination
 
-Keep bounded work under one implementation responsibility. Delegating edits
-requires explicit approval. Parallel edits also need independent outcomes,
-exact owned/protected paths, acceptance checks, dependencies, and integration
-order.
-Complete shared contracts before dependent edits; never overlap concurrent write
-ownership. Keep shared wiring, documentation, integration, final verification,
-and the completion decision under one responsibility. Reports, retained context,
-and review verdicts are evidence; completion requires the final gate below.
+Keep one implementation owner for bounded work. Obtain explicit approval before
+delegating edits. For parallel edits, define independent outcomes, owned and
+protected paths, acceptance checks, dependencies and integration order.
+Finish shared contracts first and assign disjoint writes. One owner handles
+shared wiring, docs, integration, final verification and completion. Reports,
+retained context and verdicts are evidence for the final gate.
 
 Use one build slot per checkout and batch shared-state commands at coherent
-checkpoints. Record starting `HEAD` and status once, track owned/protected inputs,
-and inspect the integrated candidate. Preserve unrelated drift; unexpected
-protected-input changes pause dependent work.
+checkpoints. Record starting `HEAD` and status once, track owned/protected
+inputs and inspect the integrated candidate. Preserve unrelated drift. Pause
+dependent work when protected inputs change unexpectedly.
 
-Permission to edit does not authorize staging, committing, merging, tagging,
-versioning, publishing, or releasing.
+Obtain separate authority for staging, commits, merges, tags, versioning,
+publication and release.
 
 ## 3. Apply The Owning Contracts
 
@@ -113,32 +91,25 @@ description; do not substitute helper counts or comment quotas for review.
 
 ### Recomposition Is An Implementation Requirement
 
-For every task that adds or changes Compose UI or its state production,
-actively minimize avoidable recomposition while implementing, not only during
-review. Apply [UI rules](ui.md#state-and-performance) and the
-[Compose performance checklist](compose-performance-audit.md) to the changed path:
+While changing Compose UI or state production, apply the [UI rules](ui.md#state-and-performance)
+and [Compose audit](compose-performance-audit.md) to that path.
 
-- Identify frequent updates and the composition scopes that read them. Collect
-  state at the lowest practical scope; read placement/draw-only values in the
-  appropriate phase rather than invalidating composition.
-- Pass each child only the values and callbacks it needs. Do not pass an entire
-  screen state to a component that uses a small subset. A coherent screen state
-  may remain the single source of truth; narrow inputs before introducing
-  separately collected projections or additional state holders.
-- Preserve unchanged value/list references and stable item identity. Keep
-  expensive transformations outside composition and avoid recreating unchanged
-  inputs on hot paths. Use the actual compiler stability/skipping configuration;
-  do not add stability annotations, manual memoization, or `derivedStateOf`
-  without their required semantics and a concrete reason.
-- Trace an unrelated state update through child inputs and check whether it can
-  invalidate unrelated content. Preserve rendering, interaction, accessibility,
-  lifecycle, and state consistency while reducing unnecessary work.
+- Identify frequent updates and their readers. Collect at the lowest practical
+  scope and read placement/draw-only values in those phases.
+- Pass narrow inputs and callbacks. Keep coherent screen state and narrow
+  child inputs before creating separately collected projections or state holders.
+- Preserve unchanged references and stable item identity. Move expensive
+  transforms outside composition and reuse hot-path inputs. Check the real
+  compiler settings before using stability annotations, manual memoization or
+  `derivedStateOf`. Require a concrete reason and correct semantics.
+- Trace unrelated updates through child inputs. Preserve rendering, interaction,
+  accessibility, lifecycle and state consistency.
 
-Before completion, report the changed recomposition boundaries and distinguish
-source-backed skipping opportunities from measured runtime improvements. Use
-authorized profiling when a performance claim requires measurement; compilation
-and recomposition counts alone do not establish smoother frames. This rule does
-not require zero recompositions, new tests, or a repository-wide optimization.
+Report changed recomposition boundaries. Distinguish source-backed skipping from
+measured performance. Profile with authorization when the claim needs it.
+Compile success and recomposition counts alone cannot establish smoother frames.
+Limit optimization to the changed path. Zero recompositions and new tests
+are not prerequisites. Follow the selective test policy.
 
 ### First-Capture Diagnostics
 
@@ -186,10 +157,6 @@ presenter suite in `shared-tvos`.
 
 ### Test Expansion Decision Gate
 
-Manual validation complements selective tests: native output and physical interaction
-cannot be established by compilation or shared fakes.
-
-
 Pause for explicit approval before:
 
 - a second new test for one bounded outcome or more than three across a program;
@@ -236,7 +203,6 @@ core. Authentication/session common tests retain real core cache integration, an
 storage Android host tests retain their core registry case through test-only
 dependencies. Run authentication JVM/Android host suites rather than native binaries
 with the player-runtime test closure.
-
 
 Reuse the nearest small handwritten fake and injected clock, dispatcher,
 factory, or storage root. No MockK or Turbine. Shared tests use `kotlin.test`
@@ -288,27 +254,23 @@ does not itself create debt.
 
 ## 6. Review The Integrated Diff
 
-Apply the [clarity rules](#4-write-clear-maintainable-code) only to changed
-hunks, including staged/untracked work, using the agreed merge base for branch
-reviews. Remove obsolete code/docs, redundant narration, forwarding wrappers,
-unsafe casts, and speculative defenses only when behavior-neutral. Preserve
-reachable failure handling, cancellation, diagnostics, compatibility paths, and
-unrelated work; send uncertain cases to correctness review. Cleanup precedes
-correctness review and authorizes no functional change. Apply the
-[writing rules](#concise-useful-documentation) to changed prose.
-Use [`audit.md`](audit.md); Compose-sensitive work also uses
-[`compose-performance-audit.md`](compose-performance-audit.md).
+Review changed hunks, including staged/untracked work, against the agreed merge
+base for branch reviews. Apply [clarity](#4-write-clear-maintainable-code) and
+[writing rules](#concise-useful-documentation). Remove obsolete code/docs,
+narration, forwarding wrappers, unsafe casts and speculative defenses only
+when behavior-neutral. Preserve reachable failures, cancellation, diagnostics,
+compatibility and unrelated work. Finish cleanup before correctness review and
+refer uncertain cases to that review. Use [audit](audit.md) and, for
+Compose-sensitive work, the [Compose audit](compose-performance-audit.md).
 
-Actionable defect findings name a concrete trigger, reachable path, and
-meaningful consequence. Separate defects introduced by the change from
-pre-existing issues and optional improvements. Check whether the remedy's
-maintenance cost is proportionate to the demonstrated risk. Ask what can be
-removed while preserving the requested behavior and existing contracts.
+Name the trigger, reachable path and consequence of each defect. Separate new
+defects from pre-existing issues and optional improvements. Assess remedy cost
+against demonstrated risk and remove anything unnecessary for the contract.
 
-Review one stable integrated candidate. Separate defect/reachability from remedy
-proportionality, apply accepted findings in one pass, rerun invalidated checks,
-then perform one focused recheck. Material blockers or new scope require a
-decision, not an open-ended cycle; small changes may use proportional self-review.
+Review one stable integrated candidate. Apply accepted findings in one pass,
+rerun invalidated checks and perform one focused recheck. If material blockers
+or new scope remain, stop the review cycle for an explicit decision.
+Small changes may use proportional self-review.
 
 ## 7. Verify The Final Candidate
 
@@ -353,14 +315,11 @@ Do not turn speculative concerns into mandatory follow-up work.
   `:desktop-app:packageReleaseDistributionForCurrentOS`, then follow the
   [manual macOS packaging checks](../RELEASE.md#manual-macos-stages).
 
+<a id="why"></a>
+
 ## 8. Maintain Documentation
 
-Documentation is a current contract. Before adding prose, identify the useful task,
-normative contract, rationale, external interoperability constraint or evidence
-qualification it preserves. A code change does not automatically need a new
-paragraph. Update the existing authoritative owner and remove superseded text in
-the same change; link rather than repeat facts. Keep rationale beside its rule,
-not in a detached Why log. Do not relocate deleted narration into a giant appendix.
+Before adding prose, identify the task, contract, rationale, external interoperability constraint or evidence qualification it serves. Update the existing owner, remove superseded text, and link to shared facts. Keep rationale beside its rule. A code change alone needs no new paragraph. Remove narration outright.
 
 README files are entry points: product or section overview, essential setup/use
 links, high-level architecture where useful, support boundaries and license
@@ -456,6 +415,3 @@ scope:
 | `jellyscope.versionCode` | Android mobile build number | See the [coordinated Android version-code rule](../RELEASE.md#android-release-checklist) |
 | `jellyscope.desktop.version` | Desktop displayed version | Independent SemVer, including prereleases |
 | `jellyscope.desktop.packageVersion` | Native desktop package version | macOS requires 1–3 integers, first positive |
-
-<a id="why"></a>
-Rationale now accompanies its owning rules above.

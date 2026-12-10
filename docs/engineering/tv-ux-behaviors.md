@@ -1,6 +1,8 @@
 # TV UX Behavior Contract
 
-This contract applies to Android TV.
+These rules apply to Android TV.
+
+<a id="why"></a>
 
 ## Focus-group traversal contract
 
@@ -42,6 +44,10 @@ This contract applies to Android TV.
   directions, and restore the invoking control on Back.
 - Override traversal only at logical group boundaries where geometric behavior
   conflicts with the product contract.
+
+<a id="related-shelf-focus"></a>
+
+For Detail-family traversal, use [Related shelf focus](tv-screen-behavior.md#related-shelf-focus).
 
 ## Launch and Home focus
 
@@ -118,10 +124,8 @@ This contract applies to Android TV.
   route. The list scrolls as one column, including Settings. Search opens Find,
   Favorites opens favorite-filtered Library, and library items keep the drawer
   while marking the current library.
-- The drawer consumes real width. Content is measured at collapsed-drawer width,
-  placed after the animated drawer, and clipped at the end while opening; it does
-  not reflow, overlay visible content, reserve another spacer, or do local width
-  math.
+- Measure content at the host width minus the collapsed rail. As the drawer opens,
+  it pushes and clips that fixed-width content. Screens add no second rail spacer.
 - Drawer width animation is read in layout and drawing. Rail measurement and
   the underlay clip share rounded, host-clamped pixel geometry; the content slot
   uses the Row's remaining width. Settled Home/Library routes clip the shell
@@ -155,10 +159,9 @@ This contract applies to Android TV.
   while keyed ViewModels remain retained. Drawer-origin switches suppress entry
   autofocus and keep drawer focus until Right; content-origin switches may use
   destination defaults.
-- A destination without a real target parks focus in its content while loading.
-  It transfers to content, Retry/sort, or visible empty/error controls when ready.
-  Back/Left opens the selected drawer destination; Select, Play, and other
-  directions do nothing while parked.
+- Park focus in loading content until a card, Retry/sort or visible empty/error
+  control is ready. While parked, only Back/Left acts, opening the selected drawer
+  destination.
 - Series and Season share one retained `SeriesViewModel` per session/series until
   leaving the flow. Detail ViewModels are retained by route-entry ID while active
   or in history; render leases keep outgoing content alive through disposal.
@@ -170,64 +173,19 @@ This contract applies to Android TV.
 
 ## Screen behavior
 
-<a id="detail--series-screens"></a>
-
-See [detail / series screens](tv-screen-behavior.md#detail--series-screens).
-
-<a id="season-screen"></a>
-
-See [season screen](tv-screen-behavior.md#season-screen).
-
-<a id="player"></a>
-
-See [player](tv-screen-behavior.md#player).
-
-<a id="grid-view-all-screens"></a>
-
-See [grid view all screens](tv-screen-behavior.md#grid-view-all-screens).
-
-<a id="library"></a>
-
-See [library](tv-screen-behavior.md#library).
-
-<a id="find"></a>
-
-See [find](tv-screen-behavior.md#find).
-
-<a id="downloads"></a>
-
-See [downloads](tv-screen-behavior.md#downloads).
-
-<a id="discover-people-and-collections"></a>
-
-See [discover people and collections](tv-screen-behavior.md#discover-people-and-collections).
-
-<a id="settings-and-authentication"></a>
-
-See [settings and authentication](tv-screen-behavior.md#settings-and-authentication).
-
-<a id="watch-next"></a>
-
-See [watch next](tv-screen-behavior.md#watch-next).
-
-<a id="mandatory-mpv-playback-recovery"></a>
-
-See [mandatory mpv playback recovery](tv-screen-behavior.md#mandatory-mpv-playback-recovery).
-
-<a id="home-media-card-geometry"></a>
-
-See [home media card geometry](tv-screen-behavior.md#home-media-card-geometry).
-
-<a id="player-trickplay-preview"></a>
-
-See [player trickplay preview](tv-screen-behavior.md#player-trickplay-preview).
-
-<a id="related-shelf-focus"></a>
-
-See [related shelf focus](tv-screen-behavior.md#related-shelf-focus).
-
-[Screen contracts](tv-screen-behavior.md) own detail, player, library, search,
-download, settings, and recovery focus behavior.
+- <a id="detail--series-screens"></a>[detail / series screens](tv-screen-behavior.md#detail--series-screens)
+- <a id="season-screen"></a>[season screen](tv-screen-behavior.md#season-screen)
+- <a id="player"></a>[player](tv-screen-behavior.md#player)
+- <a id="grid-view-all-screens"></a>[grid view all screens](tv-screen-behavior.md#grid-view-all-screens)
+- <a id="library"></a>[library](tv-screen-behavior.md#library)
+- <a id="find"></a>[find](tv-screen-behavior.md#find)
+- <a id="downloads"></a>[downloads](tv-screen-behavior.md#downloads)
+- <a id="discover-people-and-collections"></a>[discover people and collections](tv-screen-behavior.md#discover-people-and-collections)
+- <a id="settings-and-authentication"></a>[settings and authentication](tv-screen-behavior.md#settings-and-authentication)
+- <a id="watch-next"></a>[watch next](tv-screen-behavior.md#watch-next)
+- <a id="mandatory-mpv-playback-recovery"></a>[mandatory mpv playback recovery](tv-screen-behavior.md#mandatory-mpv-playback-recovery)
+- <a id="home-media-card-geometry"></a>[home media card geometry](tv-screen-behavior.md#home-media-card-geometry)
+- <a id="player-trickplay-preview"></a>[player trickplay preview](tv-screen-behavior.md#player-trickplay-preview)
 
 ## Playback Links
 
@@ -263,10 +221,10 @@ download, settings, and recovery focus behavior.
   details intent with MATCH_DEFAULT_ONLY. Missing/disabled targets retain setup
   guidance; an installed receiver without support shows update guidance, never a
   direct-play fallback.
-- Details uses an account-bound, cancellable kind-only lookup with playback fields
-  disabled. Series opens Series; Movie/Episode/Other open Detail. Those screens
-  fetch their own metadata and retain saved-position Resume decisions. Display
-  progress from the launcher is never converted to playback ticks.
+- Look up only the item kind with a cancellable account-bound request and playback
+  fields disabled. Open Series for series and Detail for Movie/Episode/Other.
+  The destination loads metadata and decides Resume from its saved position.
+  Launcher progress is display-only.
 - Before and after lookup, current delivery/account/epoch and active-player guards
   apply. Cancellation propagates; identity-checked consumption cannot clear a
   newer delivery. Successful lookup replaces the navigation root with a fresh
@@ -296,17 +254,17 @@ download, settings, and recovery focus behavior.
 
 ### Launcher guest previews
 
-Launcher sends `ACTION_VIEW jellyscope://demo/ITEM_ID` for a visible sample
-movie, series or episode. The URI has one canonical ASCII identifier and no query.
-Launcher verifies the current visit and originating row, the enabled TV main
-Activity, and support for the exact exported `com.jellyscope.tv.GuestDetailActivity`.
-Missing TV installs get setup guidance and older TV installs get update guidance.
+For a visible sample movie, series or episode, send
+`ACTION_VIEW jellyscope://demo/ITEM_ID` with one canonical ASCII identifier
+and no query. Check the current visit and row, the enabled TV main Activity,
+and support for the exact exported `com.jellyscope.tv.GuestDetailActivity`.
+Show setup guidance if TV is missing and update guidance for an older install.
 
 The guest Activity uses standard launch mode in the caller’s task and opens
-the catalog detail as its root. Back dismisses credits or unwinds nested
-details before returning to the Launcher card. **Close preview** returns
-directly. This preserves the TV app’s independent account or demo navigation
-and keeps sample item IDs out of account-bound lookups.
+sample detail as its root. Back dismisses credits or unwinds nested details
+before returning to the Launcher card. **Close preview** returns directly.
+Keep this task independent of the TV app’s account and demo navigation, and
+keep sample IDs out of account-bound lookups.
 
 ## Tiles And Cross-Cutting Rules
 
@@ -333,11 +291,8 @@ See the dedicated [launcher navigation contract](launcher.md#independent-android
 
 ### Launcher tabs and connection flow
 
-Moved to [launcher tabs and connection flow](launcher.md#launcher-tabs-and-connection-flow).
+See [launcher tabs and connection flow](launcher.md#launcher-tabs-and-connection-flow).
 
 ### Standard Home integration
 
-Moved to [standard Home integration](launcher.md#standard-home-integration).
-
-<a id="why"></a>
-See focus confirmation, route ownership and playback-link rules above.
+See [standard Home integration](launcher.md#standard-home-integration).
