@@ -20,6 +20,7 @@ import com.jellyscope.core.domain.model.SeerrQuality
 import com.jellyscope.core.domain.model.SeerrRequestIntent
 import com.jellyscope.core.domain.model.SeerrRequestsPage
 import com.jellyscope.core.domain.model.SeerrResult
+import com.jellyscope.core.domain.model.accountIdentity
 import com.jellyscope.core.domain.model.parseFindYear
 import kotlinx.coroutines.test.runTest
 import kotlinx.io.buffered
@@ -106,7 +107,7 @@ class DemoSessionTest {
                     480,
                 )
             assertEquals("https://image.tmdb.org/t/p/w500/onTSipZ8R3bliBdKfPtsDuHTdlL.jpg", visit.artwork(image)?.imageUrl)
-            media.setFavorite(movie.id, false).getOrThrow()
+            media.setFavorite(visit.presentationSession.accountIdentity(), movie.id, false).getOrThrow()
             assertEquals(featured, visit.featuredItems(5).map { it.id })
             assertFalse(
                 media

@@ -8,6 +8,7 @@ import com.jellyscope.core.domain.model.JellyfinImageType
 import com.jellyscope.core.domain.model.JellyfinImageUrlBuilder
 import com.jellyscope.core.domain.model.MediaItem
 import com.jellyscope.core.domain.model.Session
+import com.jellyscope.core.domain.model.accountIdentity
 import com.jellyscope.core.domain.playback.ResumeDecision
 import com.jellyscope.core.domain.playback.resumeDecision
 import com.jellyscope.core.domain.usecase.GetNextUpUseCase
@@ -56,6 +57,7 @@ internal class TvSeriesContent(
     private var explicitSeasonId: String? = initialSeasonId
     private var seasonSelectionRevision = 0L
     private var retainedNextUpSeasonId: String? = null
+    private val mutationOwner = session.accountIdentity()
     private val playedMutexes = mutableMapOf<String, Mutex>()
     private val favoriteMutexes = mutableMapOf<String, Mutex>()
     private val playedIntentRevisions = mutableMapOf<String, Long>()
@@ -281,7 +283,7 @@ internal class TvSeriesContent(
         updateEpisode(itemId) { episode -> episode.withPlayedProgress(optimisticProgress) }
         scope.launch {
             playedMutexes.getOrPut(itemId) { Mutex() }.withLock {
-                withContext(workDispatcher) { setItemPlayed(itemId, desired) }
+                withContext(workDispatcher) { setItemPlayed(mutationOwner, itemId, desired) }
                     .onSuccess {
                         confirmedPlayedProgress[itemId] = optimisticProgress
                         if (pendingPlayedRevisions[itemId] == revision) {
@@ -311,7 +313,7 @@ internal class TvSeriesContent(
         updateEpisode(itemId) { episode -> episode.copy(isFavorite = desired) }
         scope.launch {
             favoriteMutexes.getOrPut(itemId) { Mutex() }.withLock {
-                withContext(workDispatcher) { setItemFavorite(itemId, desired) }
+                withContext(workDispatcher) { setItemFavorite(mutationOwner, itemId, desired) }
                     .onSuccess {
                         confirmedFavorite[itemId] = desired
                         if (pendingFavoriteRevisions[itemId] == revision) {

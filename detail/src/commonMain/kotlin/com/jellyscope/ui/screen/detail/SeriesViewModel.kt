@@ -115,6 +115,7 @@ class SeriesViewModel(
     private val selectedMediaSourceIdsByEpisode = mutableMapOf<String, String>()
     private val mediaSourceSelectionGenerations = mutableMapOf<String, Long>()
     private val mediaSourceSelectionJobs = mutableMapOf<String, Job>()
+    private val mutationOwner = session.accountIdentity()
     private val watchedMutations = mutableMapOf<String, EpisodeMutation<EpisodeWatchedPresentation>>()
     private val favoriteMutations = mutableMapOf<String, EpisodeMutation<Boolean>>()
     private var episodeMutationRevision = 0L
@@ -372,7 +373,7 @@ class SeriesViewModel(
         )
 
         viewModelScope.launch {
-            val result = setItemPlayedAction(itemId = itemId, played = optimistic.isWatched)
+            val result = setItemPlayedAction(mutationOwner, itemId = itemId, played = optimistic.isWatched)
             val settled = if (result.isSuccess) optimistic else previous
             updateEpisodeMutation(
                 itemId,
@@ -394,7 +395,7 @@ class SeriesViewModel(
         }
 
         viewModelScope.launch {
-            val result = setItemFavoriteAction(itemId = previous.itemId, favorite = favorite)
+            val result = setItemFavoriteAction(mutationOwner, itemId = previous.itemId, favorite = favorite)
             if (result.isSuccess) {
                 updateSeriesHeader(previous.itemId) { series -> series.copy(favoriteToggleInFlight = false) }
             } else {
@@ -427,7 +428,7 @@ class SeriesViewModel(
         )
 
         viewModelScope.launch {
-            val result = setItemFavoriteAction(itemId = itemId, favorite = favorite)
+            val result = setItemFavoriteAction(mutationOwner, itemId = itemId, favorite = favorite)
             val settled = if (result.isSuccess) favorite else previous
             updateEpisodeMutation(
                 itemId,

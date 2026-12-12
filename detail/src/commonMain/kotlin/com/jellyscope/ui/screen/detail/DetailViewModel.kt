@@ -183,6 +183,7 @@ class DetailViewModel(
     private var highestObservedSettlementSequence = 0L
     private var highestRefreshedSettlementSequence = 0L
     private var loadGeneration = 0L
+    private val mutationOwner = session.accountIdentity()
     private var watchedRevision = 0L
     private var favoriteRevision = 0L
     private var activeLoadJob: Job? = null
@@ -622,7 +623,7 @@ class DetailViewModel(
         reduce(DetailChange.WatchedStarted(previous, played))
 
         viewModelScope.launch {
-            val result = setItemPlayedAction(itemId = previous.itemId, played = played)
+            val result = setItemPlayedAction(mutationOwner, itemId = previous.itemId, played = played)
             watchedRevision += 1L
             reduce(DetailChange.WatchedFinished(previous, result.isSuccess))
         }
@@ -653,7 +654,7 @@ class DetailViewModel(
         reduce(DetailChange.FavoriteStarted(previous, favorite))
 
         viewModelScope.launch {
-            val result = setItemFavoriteAction(itemId = previous.itemId, favorite = favorite)
+            val result = setItemFavoriteAction(mutationOwner, itemId = previous.itemId, favorite = favorite)
             favoriteRevision += 1L
             reduce(DetailChange.FavoriteFinished(previous, result.isSuccess))
         }

@@ -28,11 +28,9 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jellyscope.core.domain.model.Library
+import com.jellyscope.core.domain.model.LibraryInnerView
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.ui.adaptive.adaptiveHorizontalContentPadding
 import com.jellyscope.ui.component.AppTopBar
@@ -55,10 +54,7 @@ import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.libraries_empty
 import com.jellyscope.ui.generated.resources.libraries_error
 import com.jellyscope.ui.generated.resources.library_picker_cd
-import com.jellyscope.ui.generated.resources.library_shuffle_empty
-import com.jellyscope.ui.generated.resources.library_shuffle_unavailable
 import com.jellyscope.ui.generated.resources.library_tab_label
-import com.jellyscope.ui.image.LocalDemoPresentation
 import com.jellyscope.ui.image.browsePlayAction
 import com.jellyscope.ui.image.demoViewModel
 import com.jellyscope.ui.theme.Dimensions
@@ -84,6 +80,7 @@ fun LibraryTabScreen(
         state = state,
         onRetry = { viewModel.accept(LibraryTabIntent.Retry) },
         onLibrarySelected = { libraryId -> viewModel.accept(LibraryTabIntent.SelectLibrary(libraryId)) },
+        isLibrarySelected = { libraryId -> (viewModel.state.value as? LibraryTabUiState.Loaded)?.selectedLibraryId == libraryId },
         onItemSelected = onItemSelected,
         onPlayItem = browsePlayAction(onPlayItem),
         onShuffleQueue = onShuffleQueue,
@@ -99,6 +96,7 @@ private fun LibraryTabContent(
     state: LibraryTabUiState,
     onRetry: () -> Unit,
     onLibrarySelected: (String) -> Unit,
+    isLibrarySelected: (String) -> Boolean,
     onItemSelected: (MediaCardUi) -> Unit,
     onPlayItem: (String, Long) -> Unit,
     onShuffleQueue: (List<String>) -> Unit,
@@ -163,6 +161,7 @@ private fun LibraryTabContent(
                         LibraryTabHub(
                             session = session,
                             library = selectedLibrary,
+                            isLibrarySelected = { isLibrarySelected(selectedLibrary.id) },
                             onItemSelected = onItemSelected,
                             onPlayItem = onPlayItem,
                             onShuffleQueue = onShuffleQueue,
@@ -279,6 +278,7 @@ fun LibraryDropdown(
 private fun LibraryTabHub(
     session: Session,
     library: Library,
+    isLibrarySelected: () -> Boolean,
     onItemSelected: (MediaCardUi) -> Unit,
     onPlayItem: (String, Long) -> Unit,
     onShuffleQueue: (List<String>) -> Unit,
@@ -309,11 +309,12 @@ private fun LibraryTabHub(
     }
 
     when (hubState.selectedView) {
-        com.jellyscope.core.domain.model.LibraryInnerView.Library ->
+        LibraryInnerView.Library ->
             LibraryGridInnerView(
                 gridState = gridState,
                 session = session,
                 library = library,
+                isCurrent = { isLibrarySelected() && hubViewModel.state.value.selectedView == LibraryInnerView.Library },
                 onItemSelected = onItemSelected,
                 onPlayItem = onPlayItem,
                 onShuffleQueue = onShuffleQueue,
@@ -334,7 +335,7 @@ private fun LibraryTabHub(
                 outerTopBar {}
                 innerTabs()
                 when (hubState.selectedView) {
-                    com.jellyscope.core.domain.model.LibraryInnerView.Recommended ->
+                    LibraryInnerView.Recommended ->
                         LibraryRecommendedContent(
                             session = session,
                             states = hubState.recommendationSections,
@@ -347,9 +348,9 @@ private fun LibraryTabHub(
                         )
                     // Library is handled by the branch above; Genres/Collections are
                     // retained enum entries that are no longer selectable views.
-                    com.jellyscope.core.domain.model.LibraryInnerView.Library,
-                    com.jellyscope.core.domain.model.LibraryInnerView.Genres,
-                    com.jellyscope.core.domain.model.LibraryInnerView.Collections,
+                    LibraryInnerView.Library,
+                    LibraryInnerView.Genres,
+                    LibraryInnerView.Collections,
                     -> Unit
                 }
             }
@@ -361,6 +362,7 @@ private fun LibraryGridInnerView(
     gridState: LazyGridState,
     session: Session,
     library: Library,
+    isCurrent: () -> Boolean,
     onItemSelected: (MediaCardUi) -> Unit,
     onPlayItem: (String, Long) -> Unit,
     onShuffleQueue: (List<String>) -> Unit,
@@ -376,22 +378,8 @@ private fun LibraryGridInnerView(
         ),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val emptyMessage = stringResource(Res.string.library_shuffle_empty)
-    val unavailableMessage = stringResource(Res.string.library_shuffle_unavailable)
-    val currentOnShuffleQueue by rememberUpdatedState(onShuffleQueue)
-    val currentOnShuffleMessage by rememberUpdatedState(onShuffleMessage)
 
     OnResumeEffect { viewModel.accept(LibraryBrowseIntent.Refresh) }
-
-    LaunchedEffect(viewModel, emptyMessage, unavailableMessage) {
-        viewModel.events.collect { event ->
-            when (event) {
-                is LibraryBrowseEvent.LaunchShuffle -> currentOnShuffleQueue(event.itemIds)
-                LibraryBrowseEvent.ShuffleEmpty -> currentOnShuffleMessage(emptyMessage)
-                LibraryBrowseEvent.ShuffleUnavailable -> currentOnShuffleMessage(unavailableMessage)
-            }
-        }
-    }
 
     LibraryBrowseGridContent(
         session = session,
@@ -401,7 +389,14 @@ private fun LibraryGridInnerView(
         onLoadMore = { viewModel.accept(LibraryBrowseIntent.LoadMore) },
         onSetSort = { sortBy, sortOrder -> viewModel.accept(LibraryBrowseIntent.SetSort(sortBy, sortOrder)) },
         onSetFilters = { viewModel.accept(LibraryBrowseIntent.SetFilters(it)) },
-        onShuffleAll = LocalDemoPresentation.current?.unavailable ?: { viewModel.accept(LibraryBrowseIntent.ShuffleAll) },
+        onShuffleAll =
+            rememberLibraryShuffleAction(
+                viewModel = viewModel,
+                filters = state.filters,
+                onShuffleQueue = onShuffleQueue,
+                onShuffleMessage = onShuffleMessage,
+                isCurrent = isCurrent,
+            ),
         onItemSelected = onItemSelected,
         onPlayItem = onPlayItem,
         controlsResetKey = controlsResetKey,

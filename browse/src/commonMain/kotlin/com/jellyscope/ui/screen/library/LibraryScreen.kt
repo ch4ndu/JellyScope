@@ -17,7 +17,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.jellyscope.core.domain.model.LibraryCollectionType
 import com.jellyscope.core.domain.model.LibraryFilterSelection
 import com.jellyscope.core.domain.model.LibrarySortBy
@@ -59,21 +63,8 @@ fun LibraryScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    val emptyMessage = stringResource(Res.string.library_shuffle_empty)
-    val unavailableMessage = stringResource(Res.string.library_shuffle_unavailable)
-    val currentOnShuffleQueue by rememberUpdatedState(onShuffleQueue)
 
     OnResumeEffect { viewModel.accept(LibraryBrowseIntent.Refresh) }
-
-    LaunchedEffect(viewModel, emptyMessage, unavailableMessage) {
-        viewModel.events.collect { event ->
-            when (event) {
-                is LibraryBrowseEvent.LaunchShuffle -> currentOnShuffleQueue(event.itemIds)
-                LibraryBrowseEvent.ShuffleEmpty -> snackbarHostState.showSnackbar(emptyMessage)
-                LibraryBrowseEvent.ShuffleUnavailable -> snackbarHostState.showSnackbar(unavailableMessage)
-            }
-        }
-    }
 
     LaunchedEffect(viewModel, initialFilters) {
         initialFilters?.let { filters -> viewModel.accept(LibraryBrowseIntent.SetFilters(filters)) }
@@ -88,13 +79,62 @@ fun LibraryScreen(
         onLoadMore = { viewModel.accept(LibraryBrowseIntent.LoadMore) },
         onSetSort = { sortBy, sortOrder -> viewModel.accept(LibraryBrowseIntent.SetSort(sortBy, sortOrder)) },
         onSetFilters = { viewModel.accept(LibraryBrowseIntent.SetFilters(it)) },
-        onShuffleAll = LocalDemoPresentation.current?.unavailable ?: { viewModel.accept(LibraryBrowseIntent.ShuffleAll) },
+        onShuffleAll =
+            rememberLibraryShuffleAction(
+                viewModel = viewModel,
+                filters = state.filters,
+                onShuffleQueue = onShuffleQueue,
+                onShuffleMessage = { snackbarHostState.showSnackbar(it) },
+            ),
         onItemSelected = onItemSelected,
         onPlayItem = browsePlayAction(onPlayItem),
         onSettingsClick = onSettingsClick,
         modifier = modifier,
         snackbarHostState = snackbarHostState,
     )
+}
+
+/**
+ * Binds shuffle to the resumed library view, which may leave before its ViewModel.
+ * [isCurrent] checks selection changes that have not yet disposed the outgoing view.
+ */
+@Composable
+fun rememberLibraryShuffleAction(
+    viewModel: LibraryBrowseViewModel,
+    filters: LibraryFilterSelection,
+    onShuffleQueue: (List<String>) -> Unit,
+    onShuffleMessage: suspend (String) -> Unit,
+    isCurrent: () -> Boolean = { true },
+    emptyMessage: String = stringResource(Res.string.library_shuffle_empty),
+    unavailableMessage: String = stringResource(Res.string.library_shuffle_unavailable),
+): () -> Unit {
+    LocalDemoPresentation.current?.let { return it.unavailable }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val currentSelection by rememberUpdatedState(isCurrent)
+    val currentOnEvent by rememberUpdatedState<suspend (LibraryBrowseEvent) -> Unit> { event ->
+        when (event) {
+            is LibraryBrowseEvent.LaunchShuffle -> onShuffleQueue(event.itemIds)
+            LibraryBrowseEvent.ShuffleEmpty -> onShuffleMessage(emptyMessage)
+            LibraryBrowseEvent.ShuffleUnavailable -> onShuffleMessage(unavailableMessage)
+        }
+    }
+
+    LifecycleResumeEffect(viewModel) {
+        onPauseOrDispose { viewModel.accept(LibraryBrowseIntent.CancelShuffle) }
+    }
+    // A filter change also dismisses any suspended snackbar for the previous selection.
+    LaunchedEffect(viewModel, lifecycle, filters) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            viewModel.events.collect { event ->
+                if (currentSelection()) currentOnEvent(event)
+            }
+        }
+    }
+    return {
+        if (lifecycle.currentState == Lifecycle.State.RESUMED && currentSelection()) {
+            viewModel.accept(LibraryBrowseIntent.ShuffleAll)
+        }
+    }
 }
 
 @Composable

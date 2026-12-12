@@ -264,7 +264,11 @@ for transfer checkpoints and artifact recovery.
 For single-account removal, closing Accounts cancels a pending preview. Capture
 the preview before returning to the UI dispatcher so cancellation can release
 it even if the dialog never appears. Close confirmation and keep removal busy
-until the preview is consumed or released. Full logout owns a separate preview.
+until the preview is consumed or released.
+
+For full logout, the Settings job holds its preview through confirmation.
+Dismissal or owner teardown releases an unconsumed preview, even after the
+dialog appears. A new owner waits for cancelled cleanup before acquisition.
 tvOS detaches its preview before asynchronous release and handles cancellation,
 close and failure independently. The committed session remains authoritative.
 

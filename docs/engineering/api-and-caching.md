@@ -65,8 +65,11 @@ typed API failures, and JSON and media-mapping tests. See
   explicit playback queue, `PlayerViewModel` derives a chronological queue from
   `/Shows/{seriesId}/Seasons` and `/Shows/{seriesId}/Episodes` so player Up Next
   does not depend on `/Shows/NextUp` updating after playback completion.
-- Watched toggles use Jellyfin `/UserPlayedItems/{itemId}` through the shared
-  API facade and media repository: POST marks watched, DELETE marks unwatched.
+- Watched toggles use Jellyfin `/UserPlayedItems/{itemId}`. POST marks
+  watched and DELETE marks unwatched. Watched and favorite writes carry the
+  initiating account through any queue. The repository checks it before
+  dispatch and sends the captured session's request. Switching accounts
+  cannot redirect a write or turn a successful response into a rollback.
 
 ## Seerr requests
 

@@ -3,6 +3,7 @@
 package com.jellyscope.ui.screen.home
 
 import com.jellyscope.core.data.repository.MediaRepository
+import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.core.domain.model.FindQuery
 import com.jellyscope.core.domain.model.FindResults
 import com.jellyscope.core.domain.model.JellyfinImageUrlBuilder
@@ -256,6 +257,7 @@ private class QueuedContinueWatchingRepository(
     override suspend fun findPersons(term: String): Result<List<Person>> = Result.success(emptyList())
 
     override suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit> = Result.success(Unit)
@@ -321,6 +323,7 @@ private class DeferredMediaRepository : MediaRepository {
     override suspend fun findPersons(term: String): Result<List<Person>> = Result.success(emptyList())
 
     override suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit> = Result.success(Unit)
@@ -388,6 +391,7 @@ private class ImmediateMediaRepository(
     override suspend fun findPersons(term: String): Result<List<Person>> = Result.success(emptyList())
 
     override suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit> = Result.success(Unit)

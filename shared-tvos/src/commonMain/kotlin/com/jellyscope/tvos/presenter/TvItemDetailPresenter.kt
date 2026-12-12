@@ -13,6 +13,7 @@ import com.jellyscope.core.domain.model.MediaItemDetail
 import com.jellyscope.core.domain.model.MediaKind
 import com.jellyscope.core.domain.model.PlaybackPreferences
 import com.jellyscope.core.domain.model.Session
+import com.jellyscope.core.domain.model.accountIdentity
 import com.jellyscope.core.domain.playback.PlaybackLaunchContext
 import com.jellyscope.core.domain.playback.PlaybackLaunchReadOutcome
 import com.jellyscope.core.domain.playback.SubtitleSelectionIntent
@@ -91,6 +92,7 @@ class TvItemDetailPresenter(
     private var detailGeneration = 0L
     private var optionGeneration = 0L
     private var localSubtitleSelectionGeneration = 0L
+    private val mutationOwner = session.accountIdentity()
     private val playedMutationMutex = Mutex()
     private val favoriteMutationMutex = Mutex()
     private var playedIntentGeneration = 0L
@@ -442,7 +444,7 @@ class TvItemDetailPresenter(
         reduce { TvItemDetailChange.PlayedChanged(targetItemId, target, detail?.item) }
         scope.launch {
             playedMutationMutex.withLock {
-                val result = withContext(workDispatcher) { setItemPlayed(targetItemId, target) }
+                val result = withContext(workDispatcher) { setItemPlayed(mutationOwner, targetItemId, target) }
                 result
                     .onSuccess {
                         lastConfirmedPlayedProgress = optimisticProgress
@@ -476,7 +478,7 @@ class TvItemDetailPresenter(
         reduce(TvItemDetailChange.FavoriteChanged(targetItemId, target))
         scope.launch {
             favoriteMutationMutex.withLock {
-                val result = withContext(workDispatcher) { setItemFavorite(targetItemId, target) }
+                val result = withContext(workDispatcher) { setItemFavorite(mutationOwner, targetItemId, target) }
                 result
                     .onSuccess {
                         lastConfirmedFavorite = target

@@ -1092,6 +1092,7 @@ internal class FakeMediaRepository(
     override suspend fun findPersons(term: String): Result<List<Person>> = Result.success(emptyList())
 
     override suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit> = Result.success(Unit)

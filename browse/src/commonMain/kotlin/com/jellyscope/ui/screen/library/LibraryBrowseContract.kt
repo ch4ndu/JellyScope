@@ -69,4 +69,7 @@ sealed interface LibraryBrowseIntent {
     ) : LibraryBrowseIntent
 
     data object ShuffleAll : LibraryBrowseIntent
+
+    /** The view that requested shuffle no longer owns playback or notices. */
+    data object CancelShuffle : LibraryBrowseIntent
 }

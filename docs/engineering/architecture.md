@@ -170,9 +170,13 @@ and [runtime](playback-runtime.md) for feature rules.
 
 Find submission returns a synchronous receipt used by Android TV's request-qualified
 focus handoff. Shared typing drives search and IME commits history; TV submission
-executes search. Refresh preserves query/results. Library shuffle remains a
-buffered one-shot; its generation/admission/cleanup is Main-confined while fetching
-runs on the work dispatcher. Native tvOS retains its separate presenters and
+executes search. Refresh preserves query/results.
+
+The resumed Library view owns Shuffle All. Fetch on the work dispatcher.
+On Main, invalidate the request and its buffered result when filters change
+or the view pauses or leaves. Check the generation again on delivery.
+
+Native tvOS retains its separate presenters and
 owner-controlled observation closure. Session routing follows committed session
 state rather than optimistic sign-out. Subtitle install acknowledgements retain
 selection revisions even across dismissal; artwork reads retain separate view

@@ -194,12 +194,19 @@ interface MediaRepository {
             maxStreamingBitrate = maxStreamingBitrate,
         )
 
+    /**
+     * [expectedAccountIdentity] comes from the screen that queued the toggle.
+     * Reject an inactive owner before dispatch. A later account switch leaves the write's result intact.
+     */
     suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit>
 
+    /** Apply the same ownership and dispatch rules as [setPlayed] to favorites. */
     suspend fun setFavorite(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         favorite: Boolean,
     ): Result<Unit> = Result.failure(UnsupportedOperationException("Favorite writes are not implemented."))

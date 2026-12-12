@@ -27,9 +27,11 @@ import com.jellyscope.core.domain.playback.AutoPlaybackRecoveryState
 import com.jellyscope.core.domain.playback.AutoPlaybackRecoveryTrigger
 import com.jellyscope.core.domain.playback.BackendSourceDescriptor
 import com.jellyscope.core.domain.playback.DeviceProfileProvider
+import com.jellyscope.core.domain.playback.DisplacedRecoveryLineage
 import com.jellyscope.core.domain.playback.EmbeddedAudioSelection
 import com.jellyscope.core.domain.playback.EmbeddedSubtitleSelection
 import com.jellyscope.core.domain.playback.LocalSubtitleKind
+import com.jellyscope.core.domain.playback.MediaSegment
 import com.jellyscope.core.domain.playback.PlannedSubtitle
 import com.jellyscope.core.domain.playback.PlaybackAction
 import com.jellyscope.core.domain.playback.PlaybackActionNotice
@@ -71,16 +73,18 @@ import com.jellyscope.core.domain.playback.PlaybackTerminalOutcome
 import com.jellyscope.core.domain.playback.PlaybackTransitionReason
 import com.jellyscope.core.domain.playback.PlayerBackend
 import com.jellyscope.core.domain.playback.PlayerController
+import com.jellyscope.core.domain.playback.PlayerControllerCandidate
 import com.jellyscope.core.domain.playback.PlayerOperation
 import com.jellyscope.core.domain.playback.PlayerStillWatchingAutomaticAdvance
 import com.jellyscope.core.domain.playback.PlayerStillWatchingState
+import com.jellyscope.core.domain.playback.SeekReplacementState
+import com.jellyscope.core.domain.playback.SegmentAutoSkip
 import com.jellyscope.core.domain.playback.StreamMode
 import com.jellyscope.core.domain.playback.SubtitleActivationIdentity
 import com.jellyscope.core.domain.playback.SubtitleActivationState
 import com.jellyscope.core.domain.playback.SubtitleActivationTarget
 import com.jellyscope.core.domain.playback.SubtitleAsset
 import com.jellyscope.core.domain.playback.SubtitleDeliveryMethod
-import com.jellyscope.core.domain.playback.SubtitleKind
 import com.jellyscope.core.domain.playback.SubtitleSelectionIntent
 import com.jellyscope.core.domain.playback.SubtitleSelectionKey
 import com.jellyscope.core.domain.playback.SubtitleStyle
@@ -90,6 +94,8 @@ import com.jellyscope.core.domain.playback.canRejectPlaybackChange
 import com.jellyscope.core.domain.playback.defaultSubtitleStreamIndex
 import com.jellyscope.core.domain.playback.diagnosticClass
 import com.jellyscope.core.domain.playback.formatPlaybackDiagnostic
+import com.jellyscope.core.domain.playback.jellyfinSubtitleTarget
+import com.jellyscope.core.domain.playback.localKind
 import com.jellyscope.core.domain.playback.millisecondsToTicks
 import com.jellyscope.core.domain.playback.playbackExceptionType
 import com.jellyscope.core.domain.playback.playerQualityOptions
@@ -99,10 +105,12 @@ import com.jellyscope.core.domain.playback.preferredSubtitleStreamIndex
 import com.jellyscope.core.domain.playback.qualityOptions
 import com.jellyscope.core.domain.playback.qualityRungForBitrate
 import com.jellyscope.core.domain.playback.resolvePlayerBackend
+import com.jellyscope.core.domain.playback.resolveSelectedSubtitleMediaStream
 import com.jellyscope.core.domain.playback.subtitleOptions
 import com.jellyscope.core.domain.playback.subtitleRenderInfo
 import com.jellyscope.core.domain.playback.toBitrateConstraint
 import com.jellyscope.core.domain.playback.withReplacementSeekTarget
+import com.jellyscope.core.domain.playback.withSubtitleActivationTarget
 import com.jellyscope.core.domain.usecase.GetChronologicalEpisodeQueueUseCase
 import com.jellyscope.core.domain.usecase.GetItemDetailUseCase
 import com.jellyscope.core.domain.usecase.GetLocalSubtitleAssetUseCase
@@ -116,6 +124,7 @@ import com.jellyscope.core.playback.toDiagnosticsSourceDescriptor
 import com.jellyscope.core.util.DiagnosticTag
 import com.jellyscope.core.util.PlaybackDiagnosticSessions
 import com.jellyscope.core.util.diagnosticLogger
+import com.jellyscope.core.util.runCatchingCancellable
 import com.jellyscope.tvos.bridge.WatchHandle
 import com.jellyscope.tvos.bridge.watchIn
 import kotlinx.coroutines.CancellationException
@@ -201,7 +210,7 @@ class TvPlaybackSessionPresenter(
     private var hostTransportEpoch = 0L
     private var desiredPlayWhenReady = true
     private var playbackIntentRevision = 0L
-    private var seekReplacement = TvSeekReplacementState()
+    private var seekReplacement = SeekReplacementState()
     private var installationAttempt: TvInstallationAttempt? = null
     private var backendSwitchJob: Job? = null
     private var backendSwitchGeneration = 0L
@@ -250,7 +259,7 @@ class TvPlaybackSessionPresenter(
     private var proposalRequestIdentity = 0L
 
     // Replacement changes inherit both independent recovery roots until the existing clear boundary.
-    private var displacedRecovery = TvDisplacedRecoveryLineage()
+    private var displacedRecovery = DisplacedRecoveryLineage()
 
     /** Whether [replanJob] belongs to an admitted Audio, SubtitleEncode, network or Auto recovery. */
     private var replanIsRecovery = false
@@ -266,7 +275,7 @@ class TvPlaybackSessionPresenter(
 
     private var playSessionId: String = deviceInfoProvider.newDeviceId()
     private var lastStatus: PlaybackStatus = PlaybackStatus.Idle
-    private val autoSkippedSegmentKeys = mutableSetOf<String>()
+    private val segmentAutoSkip = SegmentAutoSkip()
     private var playbackHealthGeneration = 0L
 
     /** Process-unique diagnostic correlation for [playbackHealthGeneration]; never compared operationally. */
@@ -350,6 +359,7 @@ class TvPlaybackSessionPresenter(
     private var autoplayJob: Job? = null
     private var localSubtitleAssetsJob: Job? = null
     private var localSubtitleSelectionJob: Job? = null
+    private var diagnosticsVisible = false
     private var diagnosticsJob: Job? = null
 
     private fun reduce(change: TvPlaybackSessionChange) = reduce { change }
@@ -551,10 +561,8 @@ class TvPlaybackSessionPresenter(
         playbackReportingCoordinator.settleRetryTransition()
         val target = positionMs.coerceAtLeast(0L)
         if (installationAttempt != null) {
-            if (seekReplacement.targetMs != null) {
-                seekReplacement = seekReplacement.queueLatest(target)
-                publish(controller.playbackState.value)
-            }
+            seekReplacement = seekReplacement.queueDuringInstallation(target) ?: return
+            publish(controller.playbackState.value)
             return
         }
         val wasHeld = seekReplacement.targetMs != null
@@ -568,19 +576,17 @@ class TvPlaybackSessionPresenter(
             replanJob?.cancel()
             replanJob = null
         }
-        val currentPlan = plan
-        val outsideTranscodeWindow =
-            controller.transcodeSeekRestartsStream &&
-                currentPlan?.streamMode == StreamMode.Transcode &&
-                !isWithinTranscodedWindow(target, currentPlan)
-        // Cancelling a proposal (including a backend switch) leaves its displaced recovery unresolved.
-        // Hold the old stream until a replacement at the newest target can take over.
-        if (displacedRecovery.isDisplacing || outsideTranscodeWindow) {
-            if (!wasHeld) {
-                val stopPositionMs = controller.playbackState.value.positionMs
-                seekReplacement = seekReplacement.copy(stopPositionMs = stopPositionMs)
-            }
-            seekReplacement = seekReplacement.copy(targetMs = target)
+        // A cancelled backend switch can also leave a displaced recovery unresolved.
+        val replacement =
+            seekReplacement.forSeek(
+                targetMs = target,
+                plan = plan,
+                playbackState = controller.playbackState.value,
+                transcodeSeekRestartsStream = controller.transcodeSeekRestartsStream,
+                displacedRecovery = displacedRecovery.isDisplacing,
+            )
+        if (replacement.targetMs != null) {
+            seekReplacement = replacement
             hostTransportEpoch += 1L
             playbackHealthCoordinator.restartEvidenceWindow(PlaybackHealthExclusionReason.Seek)
             playbackHealthCoordinator.suspendForInstallation()
@@ -591,7 +597,7 @@ class TvPlaybackSessionPresenter(
         }
         playbackHealthCoordinator.restartEvidenceWindow(PlaybackHealthExclusionReason.Seek)
         hostTransportEpoch += 1L
-        seekReplacement = seekReplacement.clearHold()
+        seekReplacement = replacement
         controller.seekTo(target)
         if (wasHeld && desiredPlayWhenReady) controller.play()
         if (wasHeld) playbackHealthCoordinator.resumeAfterInstallation(controller.playbackState.value)
@@ -641,16 +647,22 @@ class TvPlaybackSessionPresenter(
     }
 
     private fun setDiagnosticsVisible(visible: Boolean) {
+        diagnosticsVisible = visible
+        bindDiagnostics(installedPlayerController)
+    }
+
+    /** The panel can stay open across a controller transfer or appear before installation. */
+    private fun bindDiagnostics(controller: PlayerController?) {
         diagnosticsJob?.cancel()
         diagnosticsJob = null
-        if (!visible) {
-            reduce(TvPlaybackSessionChange.DiagnosticsHidden)
+        if (closed || !diagnosticsVisible || controller == null) {
+            if (state.value.diagnostics.isNotEmpty()) reduce(TvPlaybackSessionChange.DiagnosticsHidden)
             return
         }
-        val controller = installedPlayerController ?: return
         diagnosticsJob =
             scope.launch {
                 controller.runtimeDiagnostics.collect { runtime ->
+                    if (closed || !diagnosticsVisible || installedPlayerController !== controller) return@collect
                     reduce {
                         TvPlaybackSessionChange.DiagnosticsLoaded(
                             tvPlaybackDiagnosticRows(
@@ -679,7 +691,7 @@ class TvPlaybackSessionPresenter(
             return
         }
         hostTransportEpoch += 1L
-        seekReplacement = TvSeekReplacementState()
+        seekReplacement = SeekReplacementState()
 
         val controller = installedPlayerController ?: return
         cancelAutoplaySurface()
@@ -949,7 +961,7 @@ class TvPlaybackSessionPresenter(
                 return
             }
             hostTransportEpoch += 1L
-            seekReplacement = TvSeekReplacementState()
+            seekReplacement = SeekReplacementState()
             if (desiredPlayWhenReady) controller.play() else controller.pause()
             playbackHealthCoordinator.resumeAfterInstallation(controller.playbackState.value)
         }
@@ -967,7 +979,9 @@ class TvPlaybackSessionPresenter(
         currentPlan ?: return
         val target =
             option?.let { track ->
-                newSubtitleActivationTarget(
+                jellyfinSubtitleTarget(
+                    requestId = nextSubtitleActivationRequestId(),
+                    itemId = currentItemId,
                     streamIndex = track.streamIndex,
                     kind = installedTrack?.localKind() ?: LocalSubtitleKind.EmbeddedText,
                 )
@@ -1058,7 +1072,7 @@ class TvPlaybackSessionPresenter(
                 // The same change, now with its asset, keeps its identity into planning.
                 val readProposal = proposal.copy(localSubtitleAsset = asset)
                 pendingProposal = readProposal
-                replanAtPosition(readProposal.targetPositionMs, proposal = readProposal)
+                replanAtPosition(readProposal.targetPositionMs, reason = readProposal)
             }
     }
 
@@ -1157,8 +1171,9 @@ class TvPlaybackSessionPresenter(
     }
 
     /** Candidate remains owned by its caller until every installed field and collector is bound. */
-    private fun transferController(candidateOwner: TvControllerCandidateOwner) {
+    private fun transferController(candidateOwner: PlayerControllerCandidate) {
         candidateOwner.transferTo { installed ->
+            bindDiagnostics(null)
             installedPlayerController = installed
             try {
                 playerIdentity += 1L
@@ -1169,7 +1184,9 @@ class TvPlaybackSessionPresenter(
                 installedReportingMayBeStopped = false
                 observeControllerOutput()
                 reduce { TvPlaybackSessionChange.Installed(playerIdentity, installed.activeBackend) }
+                bindDiagnostics(installed)
             } catch (exception: Throwable) {
+                bindDiagnostics(null)
                 observeJob?.cancel()
                 observeJob = null
                 videoOutputJob?.cancel()
@@ -1235,7 +1252,7 @@ class TvPlaybackSessionPresenter(
         publish(outgoing.playbackState.value)
         backendSwitchJob =
             scope.launch {
-                val owner = TvControllerCandidateOwner()
+                val owner = PlayerControllerCandidate()
                 var pausedForPlanning = false
                 var transferred = false
                 var installAdmitted = false
@@ -1255,7 +1272,7 @@ class TvPlaybackSessionPresenter(
                         plan === outgoingPlan &&
                         outgoing.lastAcceptedHostSeek == hostSeek
                 try {
-                    val candidate = withContext(dispatchers.work) { playerControllerFactory(backend).also(owner::acquire) }
+                    val candidate = withContext(dispatchers.work) { owner.acquire(playerControllerFactory(backend)) }
                     replacementController = candidate
                     currentCoroutineContext().ensureActive()
                     if (!current()) return@launch
@@ -1316,11 +1333,8 @@ class TvPlaybackSessionPresenter(
                     }
                     val enriched =
                         replacement
-                            .withAudioActivationTarget()
-                            .withSubtitleActivationTarget(
-                                requestId = nextSubtitleActivationRequestId(),
-                                selectedSubtitle = selectedSubtitleMediaStream(proposal.subtitleStreamIndex),
-                            ).copy(
+                            .withActivationTargets(proposal.subtitleStreamIndex)
+                            .copy(
                                 chapters = outgoingPlan.chapters,
                                 mediaSegments = outgoingPlan.mediaSegments,
                                 playbackSpeed = playbackSpeed,
@@ -1657,7 +1671,7 @@ class TvPlaybackSessionPresenter(
         change: TvChangeProposal.() -> TvChangeProposal = { this },
     ) {
         val proposal = openProposal(operation, controller, targetPositionMs, change) ?: return
-        replanAtPosition(proposal.targetPositionMs, proposal = proposal)
+        replanAtPosition(proposal.targetPositionMs, reason = proposal)
     }
 
     /**
@@ -1879,7 +1893,7 @@ class TvPlaybackSessionPresenter(
     override fun close() {
         invalidateBackendSwitch()
         hostTransportEpoch += 1L
-        seekReplacement = TvSeekReplacementState()
+        seekReplacement = SeekReplacementState()
 
         if (closed) {
             reportingQueue.closeAfterDrain()
@@ -1898,8 +1912,7 @@ class TvPlaybackSessionPresenter(
         localSubtitleAssetsJob = null
         localSubtitleSelectionJob?.cancel()
         localSubtitleSelectionJob = null
-        diagnosticsJob?.cancel()
-        diagnosticsJob = null
+        bindDiagnostics(null)
         val reportingCoordinator = installedPlaybackReportingCoordinator
         installedPlaybackReportingCoordinator = null
         val controller = installedPlayerController
@@ -1971,7 +1984,7 @@ class TvPlaybackSessionPresenter(
         startPositionTicks: Long,
         resetReporting: Boolean,
     ): Boolean {
-        seekReplacement = TvSeekReplacementState()
+        seekReplacement = SeekReplacementState()
         hostTransportEpoch += 1L
         desiredPlayWhenReady = true
 
@@ -1981,7 +1994,7 @@ class TvPlaybackSessionPresenter(
         settledCompletion = null
         autoplayDismissed = false
         completedWithNext = false
-        autoSkippedSegmentKeys.clear()
+        segmentAutoSkip.reset()
         audioRecoveryTarget = null
         // Item start owns playback; this clear precedes any startup unavailable notice.
         localSubtitleSelectionJob?.cancel()
@@ -2149,9 +2162,9 @@ class TvPlaybackSessionPresenter(
                 sessionBackend ?: PlayerBackend.AVPlayer
             }
         if (installedPlayerController == null || playerController.activeBackend != resolvedBackend) {
-            val candidateOwner = TvControllerCandidateOwner()
+            val candidateOwner = PlayerControllerCandidate()
             try {
-                val candidate = withContext(dispatchers.work) { playerControllerFactory(resolvedBackend).also(candidateOwner::acquire) }
+                val candidate = withContext(dispatchers.work) { candidateOwner.acquire(playerControllerFactory(resolvedBackend)) }
                 currentCoroutineContext().ensureActive()
                 if (closed) return false
                 check(candidate.activeBackend == resolvedBackend) { "Controller backend differs from requested backend." }
@@ -2237,7 +2250,7 @@ class TvPlaybackSessionPresenter(
                             sourceContainer = selectedSourceContainer,
                             requestPolicy =
                                 PlaybackInfoRequestPolicy(
-                                    backend = playerController.activeBackend,
+                                    backend = resolvedBackend,
                                     diagnosticSessionSequence = diagnosticSession,
                                 ),
                         ).also { validatePlannedSelection(it, itemId, version.id, selectedQualityPolicy, requestedSubtitleSelection) }
@@ -2262,11 +2275,8 @@ class TvPlaybackSessionPresenter(
         }
         val enrichedPlan =
             playbackPlan
-                .withAudioActivationTarget()
-                .withSubtitleActivationTarget(
-                    requestId = nextSubtitleActivationRequestId(),
-                    selectedSubtitle = selectedSubtitleMediaStream(),
-                ).copy(
+                .withActivationTargets(requestedSubtitleStreamIndex)
+                .copy(
                     chapters = detail.chapters,
                     mediaSegments = segments,
                     playbackSpeed = playbackSpeed,
@@ -2407,7 +2417,7 @@ class TvPlaybackSessionPresenter(
         retireResolvedAudioFallback(playbackState)
         playbackHealthCoordinator.observePlaybackState(playbackState)
         if (playbackState.status == PlaybackStatus.Failed) {
-            recordControllerFailure()
+            recordControllerFailure(playbackState)
         }
         if (playbackState.status == PlaybackStatus.Playing && pendingRecoveredPlaybackGuidance) {
             pendingRecoveredPlaybackGuidance = false
@@ -2641,7 +2651,7 @@ class TvPlaybackSessionPresenter(
                 replanAtPosition(
                     targetPositionMs = playbackState.positionMs,
                     requestPolicy = decision.requestPolicy,
-                    audioRecovery = decision.target,
+                    reason = TvReplanReason.AudioFallback(decision.target),
                     pausedOverride = pausedOverride,
                 )
                 TvSessionRecoveryResult.RetryScheduled
@@ -2650,12 +2660,10 @@ class TvPlaybackSessionPresenter(
             is PlaybackSessionRecoveryDecision.SubtitleEncodeRecovery -> {
                 playerController.selectEmbeddedSubtitle(null)
                 subtitleFallbackTarget = decision.target
-                val fallbackGeneration = subtitleFallbackGeneration
                 replanAtPosition(
                     targetPositionMs = playbackState.positionMs,
                     requestPolicy = decision.requestPolicy,
-                    nonFatalSubtitleFallback = decision.target,
-                    subtitleFallbackGeneration = fallbackGeneration,
+                    reason = TvReplanReason.SubtitleEncode(decision.target, subtitleFallbackGeneration),
                     pausedOverride = pausedOverride,
                 )
                 TvSessionRecoveryResult.RetryScheduled
@@ -2768,27 +2776,44 @@ class TvPlaybackSessionPresenter(
         targetPositionMs: Long,
         requestPolicy: PlaybackInfoRequestPolicy = PlaybackInfoRequestPolicy(),
         forcePlay: Boolean = false,
-        nonFatalSubtitleFallback: SubtitleActivationTarget? = null,
-        subtitleFallbackGeneration: Long? = null,
-        nonFatalLocalSubtitleFailure: Boolean = false,
-        audioRecovery: AudioActivationTarget? = null,
-        proposal: TvChangeProposal? = null,
+        reason: TvReplanReason = TvReplanReason.Recovery,
         pausedOverride: Boolean? = null,
     ) {
         if (startInFlight) return
         val mediaSource = selectedMediaSourceId ?: return
+        val backend = installedPlayerController?.activeBackend ?: return
         val target = targetPositionMs.coerceAtLeast(0L)
-        val replanItemId = currentItemId
-        val launchGeneration = playbackHealthGeneration
-        val nativePausedAtRequest =
+        val itemId = currentItemId
+        val generation = playbackHealthGeneration
+        val nativePaused =
             pausedOverride ?: (seekReplacement.targetMs == null && playerController.playbackState.value.status == PlaybackStatus.Paused)
-        val playbackShouldPlayAtRequest = desiredPlayWhenReady && (forcePlay || !nativePausedAtRequest)
-        val playbackIntentRevisionAtRequest = playbackIntentRevision
-        val admittedRecovery = proposal == null && !nonFatalLocalSubtitleFailure
-        if (proposal == null) {
-            // A recovery or repair takes the slot from a pending user change without a notice and
-            // plans from installed inputs; a user change marks health and credit only at commit.
-            // This request's own settlement reconsiders a waiting repair fact.
+        val shouldPlay = desiredPlayWhenReady && (forcePlay || !nativePaused)
+        val intentRevision = playbackIntentRevision
+
+        admitReplan(reason)
+        val proposal = reason as? TvChangeProposal
+        val subtitleIndex = if (proposal != null) proposal.subtitleStreamIndex else requestedSubtitleStreamIndex
+        val quality = proposal?.qualityPolicy ?: selectedQualityPolicy
+        val policy = replanPolicy(requestPolicy, backend, quality, proposal)
+        replanJob?.cancel()
+        val launchedJob =
+            scope.launch {
+                val request = TvReplanRequest(reason, itemId, generation, policy, currentCoroutineContext()[Job])
+                // User changes keep the installed content visible while planning.
+                if (proposal == null) reduce(TvPlaybackSessionChange.Loading)
+                val planned = planReplacement(request, mediaSource, target, quality) ?: return@launch
+                currentCoroutineContext().ensureActive()
+                val replacement = validateAndDecorateReplan(request, planned, subtitleIndex) ?: return@launch
+                if (!installReplan(request, replacement, shouldPlay, intentRevision)) return@launch
+                settleInstalledReplan(replacement, request.job)
+            }
+        replanJob = launchedJob
+        audioRecoveryJob = launchedJob.takeIf { reason is TvReplanReason.AudioFallback }
+    }
+
+    /** A recovery or local repair takes the slot silently. A proposal changes installed state only at commit. */
+    private fun admitReplan(reason: TvReplanReason) {
+        if (reason !is TvChangeProposal) {
             if (pendingProposal != null) {
                 pendingProposal = null
                 logTvTransition(PlaybackTransitionReason.ProposalPreempted)
@@ -2796,279 +2821,253 @@ class TvPlaybackSessionPresenter(
             localSubtitleSelectionJob?.cancel()
             localSubtitleSelectionJob = null
             playbackHealthCoordinator.markExclusion(PlaybackHealthExclusionReason.Replan)
-            if (nonFatalSubtitleFallback == null) {
+            if (reason !is TvReplanReason.SubtitleEncode) {
                 invalidateSubtitleFallback()
-                // A superseding request must not inherit the installed recovery's
-                // unconsumed credit; an Encode continuation keeps that stream's credit.
+                // Only an Encode continuation keeps the installed stream's unconsumed recovery credit.
                 pendingRecoveredPlaybackGuidance = false
                 pendingRecoveredAutoQualityBps = null
             }
         }
-        if (admittedRecovery) clearDisplacedRecovery()
-        replanIsRecovery = admittedRecovery
-        val subtitleStreamIndex = if (proposal != null) proposal.subtitleStreamIndex else requestedSubtitleStreamIndex
-        val qualityPolicy = proposal?.qualityPolicy ?: selectedQualityPolicy
+        val recovery = reason !is TvChangeProposal && reason != TvReplanReason.LocalSubtitleRepair
+        if (recovery) clearDisplacedRecovery()
+        replanIsRecovery = recovery
+    }
+
+    private fun replanPolicy(
+        requestPolicy: PlaybackInfoRequestPolicy,
+        backend: PlayerBackend,
+        quality: PlaybackQualityPolicy,
+        proposal: TvChangeProposal?,
+    ): PlaybackInfoRequestPolicy {
         val bitrateConstraint =
             requestPolicy.bitrateConstraint.takeUnless { constraint ->
                 constraint == PlaybackBitrateConstraint.NoClientLimit
             } ?: activePlaybackBitrateConstraint(
-                policy = qualityPolicy,
+                policy = quality,
                 runtimeQualityCapBps =
                     autoRecoveryState.runtimeQualityCapBps.takeIf {
                         proposal == null || proposal.qualityRecovery == TvQualityRecoveryEffect.Retain
                     },
             )
-        replanJob?.cancel()
-        val launchedJob =
-            scope.launch {
-                val requestJob = currentCoroutineContext()[Job]
-                // A user change keeps current content on screen while it plans.
-                if (proposal == null) reduce(TvPlaybackSessionChange.Loading)
-                val playbackPlan =
-                    try {
-                        withContext(dispatchers.work) {
-                            playbackInfoPlanner
-                                .plan(
-                                    session = session,
-                                    itemId = replanItemId,
-                                    mediaSourceId = mediaSource,
-                                    startPositionTicks = millisecondsToTicks(target),
-                                    audioStreamIndex = if (proposal != null) proposal.audioStreamIndex else requestedAudioStreamIndex,
-                                    detailMediaStreams = mediaStreams,
-                                    subtitleSelection = proposal?.subtitleSelection ?: requestedSubtitleSelection,
-                                    localSubtitleAsset =
-                                        (if (proposal != null) proposal.localSubtitleAsset else requestedLocalSubtitleAsset)
-                                            ?.toPlaybackAsset(),
-                                    maxStreamingBitrate = if (proposal != null) proposal.qualityMaxBitrate else selectedQualityMaxBitrate,
-                                    qualityPolicy = qualityPolicy,
-                                    qualityCapOrigin = if (proposal != null) proposal.qualityCapOrigin else selectedQualityCapOrigin,
-                                    sourceContainer = selectedSourceContainer,
-                                    requestPolicy =
-                                        requestPolicy.copy(
-                                            backend = playerController.activeBackend,
-                                            diagnosticSessionSequence = diagnosticSession,
-                                            bitrateConstraint = bitrateConstraint,
-                                        ),
-                                ).also {
-                                    validatePlannedSelection(
-                                        it,
-                                        replanItemId,
-                                        mediaSource,
-                                        qualityPolicy,
-                                        proposal?.subtitleSelection ?: requestedSubtitleSelection,
-                                    )
-                                }
-                        }
-                    } catch (exception: CancellationException) {
-                        throw exception
-                    } catch (exception: Throwable) {
-                        logTvDiagnostic(
-                            stage = PlaybackDiagnosticStage.Planner,
-                            event = PlaybackDiagnosticEvent.Failed,
-                            exception = exception,
-                        )
-                        // An ordinary Throwable resume can win over cancellation;
-                        // reject stale catch publication before any branch.
-                        currentCoroutineContext().ensureActive()
-                        if (proposal != null) {
-                            when {
-                                !isCurrentProposal(proposal) ->
-                                    dropProposal(proposal, PlaybackTransitionReason.ProposalStale, requestJob)
-                                canRejectHealthily(proposal) ->
-                                    rejectProposal(proposal, planningPlaybackError(exception), requestJob)
-                                else -> {
-                                    pendingProposal = null
-                                    publishFailure(planningPlaybackError(exception))
-                                }
-                            }
-                            return@launch
-                        }
-                        if (audioRecovery != null && !isCurrentAudioFallback(audioRecovery, replanItemId)) {
-                            releaseSilentAudioRecovery(requestJob)
-                            return@launch
-                        }
-                        if (nonFatalLocalSubtitleFailure) {
-                            publish(playerController.playbackState.value)
-                        } else if (
-                            nonFatalSubtitleFallback != null &&
-                            isCurrentSubtitleFallback(
-                                target = nonFatalSubtitleFallback,
-                                generation = subtitleFallbackGeneration,
-                                itemId = replanItemId,
-                            )
-                        ) {
-                            markSubtitleFallbackUnavailable(nonFatalSubtitleFallback)
-                        } else if (nonFatalSubtitleFallback == null) {
-                            publishFailure(planningPlaybackError(exception))
-                        }
-                        return@launch
-                    }
-                if (nonFatalSubtitleFallback != null) {
-                    if (
-                        !isCurrentSubtitleFallback(
-                            target = nonFatalSubtitleFallback,
-                            generation = subtitleFallbackGeneration,
-                            itemId = replanItemId,
-                        )
-                    ) {
-                        return@launch
-                    }
-                    val fallbackTrack = playbackPlan.plannedSubtitle as? PlannedSubtitle.Track
-                    if (
-                        fallbackTrack?.deliveryMethod != SubtitleDeliveryMethod.Encode ||
-                        fallbackTrack.streamIndex != nonFatalSubtitleFallback.streamIndex
-                    ) {
-                        markSubtitleFallbackUnavailable(nonFatalSubtitleFallback)
-                        return@launch
-                    }
-                }
-                if (audioRecovery != null && !isCurrentAudioFallback(audioRecovery, replanItemId)) {
-                    releaseSilentAudioRecovery(requestJob)
-                    return@launch
-                }
-                if (proposal != null && !isCurrentProposal(proposal)) {
-                    dropProposal(proposal, PlaybackTransitionReason.ProposalStale, requestJob)
-                    return@launch
-                }
-                // A new Audio choice retires the unresolved fallback when it commits; any other request
-                // keeps the global refusal of DirectPlay while that fallback is unresolved.
-                val unresolvedAudioRecovery =
-                    audioRecoveryTarget.takeUnless { proposal?.operation == TvPlaybackChangeOperation.Audio }
-                if (unresolvedAudioRecovery != null && playbackPlan.streamMode == StreamMode.DirectPlay) {
-                    if (nonFatalLocalSubtitleFailure) {
-                        publish(playerController.playbackState.value)
-                    } else {
-                        if (proposal != null) pendingProposal = null
-                        publishFailure(PlaybackError.UnsupportedMedia)
-                    }
-                    return@launch
-                }
-                val currentPlanState = plan
-                val enrichedPlan =
-                    playbackPlan
-                        .withAudioActivationTarget()
-                        .withSubtitleActivationTarget(
-                            requestId = nextSubtitleActivationRequestId(),
-                            selectedSubtitle = selectedSubtitleMediaStream(subtitleStreamIndex),
-                        ).copy(
-                            chapters = currentPlanState?.chapters.orEmpty(),
-                            mediaSegments = currentPlanState?.mediaSegments.orEmpty(),
-                            playbackSpeed = playbackSpeed,
-                            subtitleStyle = subtitleStyle,
-                        )
-                if (
-                    nonFatalSubtitleFallback != null &&
-                    !isCurrentSubtitleFallback(
-                        target = nonFatalSubtitleFallback,
-                        generation = subtitleFallbackGeneration,
-                        itemId = replanItemId,
+        return requestPolicy.copy(
+            backend = backend,
+            diagnosticSessionSequence = diagnosticSession,
+            bitrateConstraint = bitrateConstraint,
+        )
+    }
+
+    private suspend fun planReplacement(
+        request: TvReplanRequest,
+        mediaSourceId: String,
+        positionMs: Long,
+        quality: PlaybackQualityPolicy,
+    ): PlaybackPlan? {
+        // Snapshot on Main. A proposal can deliberately clear an installed selection or cap.
+        val proposal = request.reason as? TvChangeProposal
+        val audioIndex = if (proposal != null) proposal.audioStreamIndex else requestedAudioStreamIndex
+        val subtitle = proposal?.subtitleSelection ?: requestedSubtitleSelection
+        val localAsset = if (proposal != null) proposal.localSubtitleAsset else requestedLocalSubtitleAsset
+        val maxBitrate = if (proposal != null) proposal.qualityMaxBitrate else selectedQualityMaxBitrate
+        val capOrigin = if (proposal != null) proposal.qualityCapOrigin else selectedQualityCapOrigin
+        val streams = mediaStreams
+        val container = selectedSourceContainer
+        return try {
+            withContext(dispatchers.work) {
+                val planned =
+                    playbackInfoPlanner.plan(
+                        session = session,
+                        itemId = request.itemId,
+                        mediaSourceId = mediaSourceId,
+                        startPositionTicks = millisecondsToTicks(positionMs),
+                        audioStreamIndex = audioIndex,
+                        detailMediaStreams = streams,
+                        subtitleSelection = subtitle,
+                        localSubtitleAsset = localAsset?.toPlaybackAsset(),
+                        maxStreamingBitrate = maxBitrate,
+                        qualityPolicy = quality,
+                        qualityCapOrigin = capOrigin,
+                        sourceContainer = container,
+                        requestPolicy = request.policy,
                     )
-                ) {
-                    return@launch
-                }
-                if (audioRecovery != null && !isCurrentAudioFallback(audioRecovery, replanItemId)) {
-                    releaseSilentAudioRecovery(requestJob)
-                    return@launch
-                }
-                // Cancellation can land during the await, after Stop was queued.
-                installationAttempt =
-                    TvInstallationAttempt(
-                        launchGeneration = launchGeneration,
-                        itemId = replanItemId,
-                        operation = TvInstallationOperation.Replan,
-                    )
-                hostTransportEpoch += 1L
-                try {
-                    installedReportingMayBeStopped = true
-                    playbackReportingCoordinator.stopNow(seekReplacement.stopPositionMs ?: playerController.playbackState.value.positionMs)
-                    currentCoroutineContext().ensureActive()
-                    if (
-                        nonFatalSubtitleFallback != null &&
-                        !isCurrentSubtitleFallback(
-                            target = nonFatalSubtitleFallback,
-                            generation = subtitleFallbackGeneration,
-                            itemId = replanItemId,
-                        )
-                    ) {
-                        return@launch
-                    }
-                    // Accepted limit: a drop here follows the queued Stop, so reporting stays stopped.
-                    if (audioRecovery != null && !isCurrentAudioFallback(audioRecovery, replanItemId)) {
-                        releaseSilentAudioRecovery(requestJob)
-                        return@launch
-                    }
-                    if (proposal != null && !isCurrentProposal(proposal)) {
-                        dropProposal(proposal, PlaybackTransitionReason.ProposalStale, requestJob)
-                        return@launch
-                    }
-                    proposal?.let(::commitProposal)
-                    audioRecoveryJob = null
-                    installPlan(enrichedPlan, resetReporting = true)
-                    if (nonFatalSubtitleFallback != null) {
-                        subtitleFallbackTarget = null
-                    }
-                    logTvDiagnostic(
-                        stage = PlaybackDiagnosticStage.Prepare,
-                        event = PlaybackDiagnosticEvent.PrepareRequested,
-                    )
-                    playerController.prepare(enrichedPlan)
-                    if (playerController.playbackState.value.status == PlaybackStatus.Failed) {
-                        publishFailure(playerController.playbackState.value.error ?: PlaybackError.Unknown)
-                        return@launch
-                    }
-                    expectPreparedVideoOutput()
-                    logTvDiagnostic(
-                        stage = PlaybackDiagnosticStage.Prepare,
-                        event = PlaybackDiagnosticEvent.PrepareDispatched,
-                    )
-                    applyInitialEmbeddedSelections(enrichedPlan)
-                    hostTransportEpoch += 1L
-                    if (playbackIntentRevision == playbackIntentRevisionAtRequest) {
-                        desiredPlayWhenReady = playbackShouldPlayAtRequest
-                    }
-                    if (desiredPlayWhenReady && seekReplacement.queuedTargetMs == null) {
-                        playerController.play()
-                    } else {
-                        playerController.pause()
-                    }
-                    // Credit only a prepared recovery stream, by this request's own intent; the
-                    // planner's forced retry relabels only its internal request as Compatibility.
-                    when (requestPolicy.recoveryIntent) {
-                        PlaybackRecoveryIntent.Compatibility -> pendingRecoveredPlaybackGuidance = true
-                        PlaybackRecoveryIntent.Quality ->
-                            pendingRecoveredAutoQualityBps =
-                                (enrichedPlan.bitrateConstraint as? PlaybackBitrateConstraint.AutoSessionLimit)?.bitrateBps
-                        PlaybackRecoveryIntent.Initial -> Unit
-                    }
-                    if (audioRecoveryTarget != null && enrichedPlan.streamMode != StreamMode.DirectPlay) {
-                        // Only a repair install still carries a lineage here; this install resolves its root.
-                        if (audioRecoveryTarget == displacedRecovery.audioTarget) clearDisplacedRecovery()
-                        audioRecoveryTarget = null
-                    }
-                    if (seekReplacement.queuedTargetMs == null) {
-                        seekReplacement = seekReplacement.clearHold()
-                    }
-                    publish(playerController.playbackState.value)
-                } finally {
-                    installationAttempt = null
-                    playbackHealthCoordinator.resumeAfterInstallation(
-                        playerController.playbackState.value.takeIf { !closed && seekReplacement.targetMs == null },
-                    )
-                }
-                if (seekReplacement.queuedTargetMs != null) {
-                    val newest = seekReplacement.queuedTargetMs
-                    seekReplacement = seekReplacement.copy(queuedTargetMs = null)
-                    val stopPositionMs = playerController.playbackState.value.positionMs
-                    seekReplacement = seekReplacement.copy(stopPositionMs = stopPositionMs)
-                    replanJob = null
-                    newest?.let(::seekTo)
-                    return@launch
-                }
-                maybeStartInstalledUnavailableFallback(enrichedPlan)
-                reconsiderLocalSubtitleRepair(requestJob)
+                validatePlannedSelection(planned, request.itemId, mediaSourceId, quality, subtitle)
+                planned
             }
-        replanJob = launchedJob
-        audioRecoveryJob = launchedJob.takeIf { audioRecovery != null }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Throwable) {
+            logTvDiagnostic(PlaybackDiagnosticStage.Planner, PlaybackDiagnosticEvent.Failed, exception = exception)
+            // An ordinary failure can resume after cancellation. It must settle nothing then.
+            currentCoroutineContext().ensureActive()
+            settleReplanFailure(request, exception)
+            null
+        }
+    }
+
+    /** Recheck the exact proposal or fallback after a suspension, settling stale work only for its own job. */
+    private fun retainCurrentReplan(request: TvReplanRequest): Boolean {
+        when (val reason = request.reason) {
+            is TvChangeProposal -> {
+                if (isCurrentProposal(reason)) return true
+                dropProposal(reason, PlaybackTransitionReason.ProposalStale, request.job)
+                return false
+            }
+            is TvReplanReason.AudioFallback -> {
+                if (isCurrentAudioFallback(reason.target, request.itemId)) return true
+                releaseSilentAudioRecovery(request.job)
+                return false
+            }
+            is TvReplanReason.SubtitleEncode ->
+                return isCurrentSubtitleFallback(reason.target, reason.generation, request.itemId)
+            TvReplanReason.LocalSubtitleRepair, TvReplanReason.Recovery -> return true
+        }
+    }
+
+    private fun settleReplanFailure(
+        request: TvReplanRequest,
+        exception: Throwable,
+    ) {
+        if (!retainCurrentReplan(request)) return
+        when (val reason = request.reason) {
+            is TvChangeProposal -> {
+                if (canRejectHealthily(reason)) {
+                    rejectProposal(reason, planningPlaybackError(exception), request.job)
+                } else {
+                    pendingProposal = null
+                    publishFailure(planningPlaybackError(exception))
+                }
+            }
+            TvReplanReason.LocalSubtitleRepair -> publish(playerController.playbackState.value)
+            is TvReplanReason.SubtitleEncode -> markSubtitleFallbackUnavailable(reason.target)
+            is TvReplanReason.AudioFallback, TvReplanReason.Recovery -> publishFailure(planningPlaybackError(exception))
+        }
+    }
+
+    private fun validateAndDecorateReplan(
+        request: TvReplanRequest,
+        planned: PlaybackPlan,
+        subtitleIndex: Int?,
+    ): PlaybackPlan? {
+        if (!retainCurrentReplan(request)) return null
+        val reason = request.reason
+        if (reason is TvReplanReason.SubtitleEncode) {
+            val track = planned.plannedSubtitle as? PlannedSubtitle.Track
+            if (track?.deliveryMethod != SubtitleDeliveryMethod.Encode || track.streamIndex != reason.target.streamIndex) {
+                markSubtitleFallbackUnavailable(reason.target)
+                return null
+            }
+        }
+        // Only a new Audio choice can retire the unresolved fallback when it commits.
+        val proposal = reason as? TvChangeProposal
+        if (
+            audioRecoveryTarget != null &&
+            proposal?.operation != TvPlaybackChangeOperation.Audio &&
+            planned.streamMode == StreamMode.DirectPlay
+        ) {
+            if (reason == TvReplanReason.LocalSubtitleRepair) {
+                publish(playerController.playbackState.value)
+            } else {
+                if (proposal != null) pendingProposal = null
+                publishFailure(PlaybackError.UnsupportedMedia)
+            }
+            return null
+        }
+        val currentPlan = plan
+        return planned
+            .withActivationTargets(subtitleIndex)
+            .copy(
+                chapters = currentPlan?.chapters.orEmpty(),
+                mediaSegments = currentPlan?.mediaSegments.orEmpty(),
+                playbackSpeed = playbackSpeed,
+                subtitleStyle = subtitleStyle,
+            )
+    }
+
+    private suspend fun installReplan(
+        request: TvReplanRequest,
+        replacement: PlaybackPlan,
+        shouldPlay: Boolean,
+        intentRevision: Long,
+    ): Boolean {
+        val reason = request.reason
+        // Sample native fallback activation again before Stop. Proposals recheck after Stop settles.
+        if (reason !is TvChangeProposal && !retainCurrentReplan(request)) return false
+        installationAttempt =
+            TvInstallationAttempt(
+                launchGeneration = request.launchGeneration,
+                itemId = request.itemId,
+                operation = TvInstallationOperation.Replan,
+            )
+        hostTransportEpoch += 1L
+        try {
+            installedReportingMayBeStopped = true
+            playbackReportingCoordinator.stopNow(seekReplacement.stopPositionMs ?: playerController.playbackState.value.positionMs)
+            currentCoroutineContext().ensureActive()
+            // A stale request here leaves reporting stopped until a new install, Retry or item change.
+            if (!retainCurrentReplan(request)) return false
+            if (reason is TvChangeProposal) commitProposal(reason)
+            audioRecoveryJob = null
+            installPlan(replacement, resetReporting = true)
+            if (reason is TvReplanReason.SubtitleEncode) subtitleFallbackTarget = null
+            logTvDiagnostic(PlaybackDiagnosticStage.Prepare, PlaybackDiagnosticEvent.PrepareRequested)
+            playerController.prepare(replacement)
+            if (playerController.playbackState.value.status == PlaybackStatus.Failed) {
+                publishFailure(playerController.playbackState.value.error ?: PlaybackError.Unknown)
+                return false
+            }
+            expectPreparedVideoOutput()
+            logTvDiagnostic(PlaybackDiagnosticStage.Prepare, PlaybackDiagnosticEvent.PrepareDispatched)
+            applyInitialEmbeddedSelections(replacement)
+            hostTransportEpoch += 1L
+            if (playbackIntentRevision == intentRevision) desiredPlayWhenReady = shouldPlay
+            if (desiredPlayWhenReady && seekReplacement.queuedTargetMs == null) {
+                playerController.play()
+            } else {
+                playerController.pause()
+            }
+            settlePreparedRecovery(request.policy.recoveryIntent, replacement)
+            if (seekReplacement.queuedTargetMs == null) seekReplacement = seekReplacement.clearHold()
+            publish(playerController.playbackState.value)
+            return true
+        } finally {
+            installationAttempt = null
+            playbackHealthCoordinator.resumeAfterInstallation(
+                installedPlayerController?.playbackState?.value?.takeIf { !closed && seekReplacement.targetMs == null },
+            )
+        }
+    }
+
+    /** Credit the original recovery intent only after prepare, even if the planner retried internally. */
+    private fun settlePreparedRecovery(
+        intent: PlaybackRecoveryIntent,
+        replacement: PlaybackPlan,
+    ) {
+        when (intent) {
+            PlaybackRecoveryIntent.Compatibility -> pendingRecoveredPlaybackGuidance = true
+            PlaybackRecoveryIntent.Quality ->
+                pendingRecoveredAutoQualityBps =
+                    (replacement.bitrateConstraint as? PlaybackBitrateConstraint.AutoSessionLimit)?.bitrateBps
+            PlaybackRecoveryIntent.Initial -> Unit
+        }
+        if (audioRecoveryTarget != null && replacement.streamMode != StreamMode.DirectPlay) {
+            if (audioRecoveryTarget == displacedRecovery.audioTarget) clearDisplacedRecovery()
+            audioRecoveryTarget = null
+        }
+    }
+
+    /** Replay a held seek only after the installation gate is down, before starting any new fallback. */
+    private fun settleInstalledReplan(
+        replacement: PlaybackPlan,
+        requestJob: Job?,
+    ) {
+        val newest = seekReplacement.queuedTargetMs
+        if (newest != null) {
+            seekReplacement = seekReplacement.dequeueForInstalledStream(playerController.playbackState.value.positionMs)
+            replanJob = null
+            seekTo(newest)
+            return
+        }
+        maybeStartInstalledUnavailableFallback(replacement)
+        reconsiderLocalSubtitleRepair(requestJob)
     }
 
     /**
@@ -3095,7 +3094,7 @@ class TvPlaybackSessionPresenter(
 
     /** Ends the recovery-displacing lineage together with its recorded exact roots. */
     private fun clearDisplacedRecovery() {
-        displacedRecovery = TvDisplacedRecoveryLineage()
+        displacedRecovery = DisplacedRecoveryLineage()
     }
 
     /**
@@ -3452,7 +3451,7 @@ class TvPlaybackSessionPresenter(
         publishLocalSubtitleUnavailableNotice()
         replanAtPosition(
             playerController.playbackState.value.positionMs,
-            nonFatalLocalSubtitleFailure = true,
+            reason = TvReplanReason.LocalSubtitleRepair,
         )
     }
 
@@ -3486,18 +3485,6 @@ class TvPlaybackSessionPresenter(
             label = label,
             language = language,
         )
-
-    private fun selectedSubtitleMediaStream(subtitleStreamIndex: Int? = requestedSubtitleStreamIndex): PlaybackMediaStream? {
-        val streamIndex = subtitleStreamIndex ?: return null
-        val option =
-            subtitleOptions(mediaStreams).firstOrNull { track -> track.streamIndex == streamIndex } ?: return null
-        val stream =
-            mediaStreams
-                .filter { mediaStream -> mediaStream.type.equals("Subtitle", ignoreCase = true) }
-                .getOrNull(option.ordinal)
-                ?: return null
-        return if (stream.index == option.streamIndex) stream else stream.copy(index = option.streamIndex)
-    }
 
     private fun newAudioActivationTarget(streamIndex: Int): AudioActivationTarget =
         AudioActivationTarget(
@@ -3577,116 +3564,28 @@ class TvPlaybackSessionPresenter(
             (installedPlayerController?.playbackState?.value?.audioActivation as? AudioActivationState.Active)
                 ?.target != target
 
-    private fun newSubtitleActivationTarget(
-        streamIndex: Int,
-        kind: LocalSubtitleKind,
-    ): SubtitleActivationTarget =
-        SubtitleActivationTarget(
-            requestId = nextSubtitleActivationRequestId(),
-            itemId = currentItemId,
-            identity = SubtitleActivationIdentity.JellyfinTrack(streamIndex),
-            kind = kind,
-        )
-
-    private fun PlaybackPlan.withAudioActivationTarget(): PlaybackPlan {
-        val streamIndex = selectedAudioStreamIndex ?: return copy(audioActivationTarget = null)
-        return copy(audioActivationTarget = newAudioActivationTarget(streamIndex))
-    }
-
-    private fun PlaybackPlan.withSubtitleActivationTarget(
-        requestId: Long,
-        selectedSubtitle: PlaybackMediaStream?,
-    ): PlaybackPlan {
-        val localAsset = plannedSubtitle as? PlannedSubtitle.LocalAsset
-        if (localAsset != null) {
-            val target =
-                SubtitleActivationTarget(
-                    requestId = requestId,
-                    itemId = this.itemId,
-                    identity = SubtitleActivationIdentity.LocalAsset(localAsset.assetId),
-                    kind = LocalSubtitleKind.ExternalText,
-                )
-            return copy(
-                selectedSubtitleStreamIndex = null,
-                subtitleAsset =
-                    (subtitleAsset as? SubtitleAsset.LocalFile)
-                        ?.takeIf { asset -> asset.assetId == localAsset.assetId },
-                subtitleActivationTarget = target,
-                plannedSubtitle = localAsset.copy(activationTarget = target),
+    private fun PlaybackPlan.withActivationTargets(subtitleStreamIndex: Int?): PlaybackPlan =
+        copy(audioActivationTarget = selectedAudioStreamIndex?.let(::newAudioActivationTarget))
+            .withSubtitleActivationTarget(
+                requestId = nextSubtitleActivationRequestId(),
+                itemId = currentItemId,
+                selectedSubtitleIsExternal = resolveSelectedSubtitleMediaStream(mediaStreams, subtitleStreamIndex)?.isExternal == true,
+                matchLocalFileToPlan = true,
             )
-        }
-        val plannedTrack = plannedSubtitle as? PlannedSubtitle.Track
-        val unavailable = plannedSubtitle as? PlannedSubtitle.Unavailable
-        val streamIndex = plannedTrack?.streamIndex ?: unavailable?.streamIndex
-        val kind =
-            plannedTrack?.localKind()
-                ?: unavailable
-                    ?.takeIf { it.allowEncodeFallback }
-                    ?.let {
-                        when {
-                            selectedSubtitle?.isExternal == true -> LocalSubtitleKind.ExternalText
-                            it.kind == SubtitleKind.Bitmap -> LocalSubtitleKind.EmbeddedBitmap
-                            else -> LocalSubtitleKind.EmbeddedText
-                        }
-                    }
-        val target =
-            if (streamIndex != null && kind != null) {
-                SubtitleActivationTarget(
-                    requestId = requestId,
-                    itemId = currentItemId,
-                    identity = SubtitleActivationIdentity.JellyfinTrack(streamIndex),
-                    kind = kind,
-                )
-            } else {
-                null
-            }
-        return copy(
-            selectedSubtitleStreamIndex = streamIndex,
-            subtitleAsset = plannedTrack?.externalResource,
-            subtitleActivationTarget = target,
-            plannedSubtitle =
-                when {
-                    plannedTrack != null -> plannedTrack.copy(activationTarget = target)
-                    unavailable != null -> unavailable.copy(activationTarget = target)
-                    else -> plannedSubtitle
-                },
-        )
-    }
 
-    private fun PlannedSubtitle.Track.localKind(): LocalSubtitleKind? =
-        when (deliveryMethod) {
-            SubtitleDeliveryMethod.External -> LocalSubtitleKind.ExternalText
-            SubtitleDeliveryMethod.Hls -> LocalSubtitleKind.HlsText
-            SubtitleDeliveryMethod.Embed ->
-                if (kind == SubtitleKind.Bitmap) LocalSubtitleKind.EmbeddedBitmap else LocalSubtitleKind.EmbeddedText
-            else -> null
-        }
+    private fun segmentAt(positionMs: Long): MediaSegment? =
+        plan?.mediaSegments?.firstOrNull { segment -> positionMs in segment.startMs until segment.endMs }
 
-    private fun isWithinTranscodedWindow(
-        targetPositionMs: Long,
-        currentPlan: PlaybackPlan,
-    ): Boolean {
-        val bufferedAheadMs = playerController.playbackState.value.bufferedPositionMs
-        return targetPositionMs in currentPlan.startPositionMs..bufferedAheadMs
-    }
-
-    // Auto-skip fires only while Playing, once per segment identity per item
-    // (the key set clears on startItem, surviving same-item replans), and is
-    // ordered after coordinator state handling so its seek TimeUpdate
-    // serializes behind the session Start in the reporting queue.
+    // Called after coordinator state handling so the seek TimeUpdate follows Start in the reporting queue.
     private fun maybeAutoSkipSegment(playbackState: PlaybackState) {
-        if (advanceInFlight || playbackState.status != PlaybackStatus.Playing) return
-        // A pending install can rewind the skip. Leave the key available for the next settled Playing sample.
-        if (pendingProposal != null || backendSwitchPending || replanJob?.isActive == true) return
-        val currentPlan = plan ?: return
-        val segment =
-            currentPlan.mediaSegments.firstOrNull { candidate ->
-                playbackState.positionMs in candidate.startMs until candidate.endMs
-            } ?: return
-        if (preferences.policyFor(segment.type) != SegmentSkipPolicy.AutoSkip) return
-        val key = "${segment.type.name}:${segment.startTicks}:${segment.endTicks}"
-        if (!autoSkippedSegmentKeys.add(key)) return
-        seekTo(segment.endMs)
+        val target =
+            segmentAutoSkip.takeTargetMs(
+                status = playbackState.status,
+                segment = segmentAt(playbackState.positionMs),
+                preferences = preferences,
+                replacementPending = advanceInFlight || pendingProposal != null || backendSwitchPending || replanJob?.isActive == true,
+            ) ?: return
+        seekTo(target)
     }
 
     private fun confirmedAudioStreamIndex(playbackState: PlaybackState): Int? {
@@ -3714,11 +3613,7 @@ class TvPlaybackSessionPresenter(
             ?.bitRate
 
     private fun activeSegment(playbackState: PlaybackState): TvActiveSegment? {
-        val currentPlan = plan ?: return null
-        val segment =
-            currentPlan.mediaSegments.firstOrNull { candidate ->
-                playbackState.positionMs in candidate.startMs until candidate.endMs
-            } ?: return null
+        val segment = segmentAt(playbackState.positionMs) ?: return null
         val policy = preferences.policyFor(segment.type)
         if (policy == SegmentSkipPolicy.Ignore) return null
         return TvActiveSegment(
@@ -3972,26 +3867,48 @@ class TvPlaybackSessionPresenter(
         }
     }
 
-    private fun recordControllerFailure() {
+    private fun recordControllerFailure(playbackState: PlaybackState) {
         val diagnosticsContext = playbackDiagnosticsContext ?: return
+        val controller = installedPlayerController ?: return
         val failureKey =
             TvControllerFailureKey(
                 sessionSequence = diagnosticSession,
-                prepareSequence = playerController.runtimeDiagnostics.value.prepareEpoch,
+                playerIdentity = playerIdentity,
+                prepareSequence = controller.runtimeDiagnostics.value.prepareEpoch,
             )
         if (controllerFailureRecordedKey == failureKey) return
         controllerFailureRecordedKey = failureKey
-        scope.launch(dispatchers.work) {
+        val backend = controller.activeBackend
+        val source =
+            mediaStreams.toDiagnosticsSourceDescriptor(
+                container = plan?.container,
+                selectedAudioStreamIndex = confirmedAudioStreamIndex(playbackState),
+            )
+        scope.launch {
             val capabilities =
-                runCatching { deviceProfileProvider?.capabilities(playerController.activeBackend) }.getOrNull()
+                withContext(dispatchers.work) {
+                    runCatchingCancellable { deviceProfileProvider?.capabilities(backend) }
+                }
+            currentCoroutineContext().ensureActive()
+            if (
+                closed ||
+                installedPlayerController !== controller ||
+                playerIdentity != failureKey.playerIdentity ||
+                controllerFailureRecordedKey !== failureKey ||
+                diagnosticSession != failureKey.sessionSequence ||
+                plan?.itemId != currentItemId ||
+                controller.runtimeDiagnostics.value.prepareEpoch != failureKey.prepareSequence
+            ) {
+                return@launch
+            }
             diagnosticsContext.recordFailure(
-                backend = playerController.activeBackend,
-                capabilities = capabilities,
-                source =
-                    mediaStreams.toDiagnosticsSourceDescriptor(
-                        container = plan?.container,
-                        selectedAudioStreamIndex = confirmedAudioStreamIndex(playerController.playbackState.value),
-                    ),
+                backend = backend,
+                capabilities =
+                    capabilities.getOrElse { exception ->
+                        logTvDiagnostic(PlaybackDiagnosticStage.Profile, PlaybackDiagnosticEvent.Failed, exception = exception)
+                        null
+                    },
+                source = source,
             )
         }
     }
@@ -4304,6 +4221,7 @@ private data class TvTerminalDiagnosticSnapshot(
 
 private data class TvControllerFailureKey(
     val sessionSequence: Long,
+    val playerIdentity: Long,
     val prepareSequence: Long?,
 )
 
@@ -4325,34 +4243,37 @@ private data class TvResolvedSubtitleSelection(
     val localAssetUnavailable: Boolean = false,
 )
 
-private class TvControllerCandidateOwner {
-    private var controller: PlayerController? = null
-
-    fun acquire(candidate: PlayerController): PlayerController {
-        check(controller == null) { "Controller candidate is already owned." }
-        controller = candidate
-        return candidate
-    }
-
-    fun transferTo(block: (PlayerController) -> Unit) {
-        val candidate = checkNotNull(controller) { "Controller candidate is not owned." }
-        block(candidate)
-        controller = null
-    }
-
-    fun releaseUntransferred() {
-        val candidate = controller
-        controller = null
-        candidate?.release()
-    }
-}
-
 private enum class TvSessionRecoveryResult {
     NotHandled,
     RetryScheduled,
     Failed,
     NonTerminal,
 }
+
+/** The reason determines which stale checks, failure handling and recovery credit apply. */
+private sealed interface TvReplanReason {
+    data object Recovery : TvReplanReason
+
+    data object LocalSubtitleRepair : TvReplanReason
+
+    class AudioFallback(
+        val target: AudioActivationTarget,
+    ) : TvReplanReason
+
+    class SubtitleEncode(
+        val target: SubtitleActivationTarget,
+        val generation: Long,
+    ) : TvReplanReason
+}
+
+/** Retain the launching job across planner and reporting suspensions, even when another request takes the slot. */
+private class TvReplanRequest(
+    val reason: TvReplanReason,
+    val itemId: String,
+    val launchGeneration: Long,
+    val policy: PlaybackInfoRequestPolicy,
+    val job: Job?,
+)
 
 /** An immutable user change: its proposed inputs and the authority it must still hold to commit. */
 private data class TvChangeProposal(
@@ -4373,7 +4294,7 @@ private data class TvChangeProposal(
     val qualityCapOrigin: PlaybackQualityCapOrigin?,
     val qualityOverrideExplicit: Boolean,
     val qualityRecovery: TvQualityRecoveryEffect,
-)
+) : TvReplanReason
 
 /** What a committed quality change does to the session's Auto recovery state. */
 private enum class TvQualityRecoveryEffect {

@@ -7,6 +7,7 @@ import com.jellyscope.core.data.local.SubtitleSelectionStore
 import com.jellyscope.core.data.repository.MediaRepository
 import com.jellyscope.core.domain.action.SetItemFavoriteAction
 import com.jellyscope.core.domain.action.SetItemPlayedAction
+import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.core.domain.model.FindQuery
 import com.jellyscope.core.domain.model.FindResults
 import com.jellyscope.core.domain.model.ImageRefs
@@ -1181,6 +1182,7 @@ private class SeriesMediaRepository(
     ): Result<PlaybackInfo> = Result.failure(UnsupportedOperationException())
 
     override suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit> {
@@ -1189,6 +1191,7 @@ private class SeriesMediaRepository(
     }
 
     override suspend fun setFavorite(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         favorite: Boolean,
     ): Result<Unit> {

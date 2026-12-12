@@ -968,10 +968,11 @@ class DefaultMediaRepository(
         )
 
     override suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit> =
-        withSession(operation = RepositoryOperation.SetPlayed) { context ->
+        mutateItem(expectedAccountIdentity, RepositoryOperation.SetPlayed) { context ->
             if (played) {
                 jellyfinApi.markItemPlayed(context, itemId)
             } else {
@@ -980,16 +981,41 @@ class DefaultMediaRepository(
         }
 
     override suspend fun setFavorite(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         favorite: Boolean,
     ): Result<Unit> =
-        withSession(operation = RepositoryOperation.SetFavorite) { context ->
+        mutateItem(expectedAccountIdentity, RepositoryOperation.SetFavorite) { context ->
             if (favorite) {
                 jellyfinApi.setItemFavorite(context, itemId)
             } else {
                 jellyfinApi.unsetItemFavorite(context, itemId)
             }
         }
+
+    private suspend fun mutateItem(
+        expectedAccountIdentity: AccountIdentity,
+        operation: RepositoryOperation,
+        write: suspend (AuthenticatedRequestContext) -> Unit,
+    ): Result<Unit> {
+        fun activeOwnerSession(): Session? {
+            val state = sessionRepository.sessionState.value as? SessionState.LoggedIn
+            return state?.session?.takeIf { it.accountIdentity() == expectedAccountIdentity }
+        }
+
+        fun reject(): Result<Unit> {
+            MEDIA_LOGGER.w { "stage=repository event=rejected operation=${operation.diagnosticValue} reason=InactiveAccount" }
+            return Result.failure(JellyfinApiException.Unauthorized)
+        }
+
+        val session = activeOwnerSession() ?: return reject()
+        return withContext(dispatcher) {
+            // Recheck ownership after queuing. A later switch cannot redirect or invalidate a dispatched write.
+            if (activeOwnerSession() == null) return@withContext reject()
+            runCatchingCancellable { write(session.toRequestContext()) }
+                .onFailure { logRepositoryFailure(operation, it) }
+        }
+    }
 
     private suspend fun loadKidsCatalogue(
         session: Session,
@@ -1073,19 +1099,7 @@ class DefaultMediaRepository(
                 requireExpectedSession(session, expectedAccountIdentity, expectedBoundaryEpoch)
                 result
             }
-        }.onFailure { throwable ->
-            MEDIA_LOGGER.w {
-                formatPlaybackDiagnostic(
-                    PlaybackDiagnostic(
-                        stage = PlaybackDiagnosticStage.Repository,
-                        event = PlaybackDiagnosticEvent.Failed,
-                        platform = PlaybackDiagnosticPlatform.Shared,
-                        exceptionType = throwable.playbackExceptionType(),
-                        operation = operation,
-                    ),
-                )
-            }
-        }
+        }.onFailure { logRepositoryFailure(operation, it) }
 
     private suspend fun <T> withSession(
         operation: RepositoryOperation,
@@ -1109,19 +1123,24 @@ class DefaultMediaRepository(
             withContext(dispatcher) {
                 block(session.toRequestContext())
             }
-        }.onFailure { throwable ->
-            MEDIA_LOGGER.w {
-                formatPlaybackDiagnostic(
-                    PlaybackDiagnostic(
-                        stage = PlaybackDiagnosticStage.Repository,
-                        event = PlaybackDiagnosticEvent.Failed,
-                        platform = PlaybackDiagnosticPlatform.Shared,
-                        exceptionType = throwable.playbackExceptionType(),
-                        operation = operation,
-                    ),
-                )
-            }
+        }.onFailure { logRepositoryFailure(operation, it) }
+
+    private fun logRepositoryFailure(
+        operation: RepositoryOperation,
+        throwable: Throwable,
+    ) {
+        MEDIA_LOGGER.w {
+            formatPlaybackDiagnostic(
+                PlaybackDiagnostic(
+                    stage = PlaybackDiagnosticStage.Repository,
+                    event = PlaybackDiagnosticEvent.Failed,
+                    platform = PlaybackDiagnosticPlatform.Shared,
+                    exceptionType = throwable.playbackExceptionType(),
+                    operation = operation,
+                ),
+            )
         }
+    }
 
     private fun currentSession(): Session = currentSessionSnapshot().session
 

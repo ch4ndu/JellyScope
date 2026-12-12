@@ -3,6 +3,7 @@
 package com.jellyscope.core.demo
 
 import com.jellyscope.core.data.repository.MediaRepository
+import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.core.domain.model.FindMediaKind
 import com.jellyscope.core.domain.model.FindProjection
 import com.jellyscope.core.domain.model.FindQuery
@@ -27,6 +28,7 @@ import com.jellyscope.core.domain.model.Person
 import com.jellyscope.core.domain.model.PersonFilmography
 import com.jellyscope.core.domain.model.PersonHeader
 import com.jellyscope.core.domain.model.WatchedFilter
+import com.jellyscope.core.domain.model.accountIdentity
 import com.jellyscope.core.domain.model.isAvailableFor
 import com.jellyscope.core.domain.playback.PlaybackInfo
 
@@ -313,11 +315,16 @@ internal class DemoMediaRepository(
     }
 
     override suspend fun setFavorite(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         favorite: Boolean,
-    ) = read { check(visit.setFavorite(itemId, favorite)) }
+    ) = read {
+        check(visit.presentationSession.accountIdentity() == expectedAccountIdentity)
+        check(visit.setFavorite(itemId, favorite))
+    }
 
     override suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit> = Result.failure(UnsupportedOperationException())

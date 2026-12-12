@@ -72,11 +72,16 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.atomicfu.locks.ReentrantLock
 import kotlinx.atomicfu.locks.withLock
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.encodeToJsonElement
@@ -319,10 +324,10 @@ class MediaRepositoryTest {
                             )
                         },
                         RepositoryFailureCase(RepositoryOperation.SetPlayed) { repository ->
-                            repository.setPlayed("movie-1", played = true)
+                            repository.setPlayed(session.accountIdentity(), "movie-1", played = true)
                         },
                         RepositoryFailureCase(RepositoryOperation.SetFavorite) { repository ->
-                            repository.setFavorite("movie-1", favorite = true)
+                            repository.setFavorite(session.accountIdentity(), "movie-1", favorite = true)
                         },
                     )
 
@@ -960,6 +965,47 @@ class MediaRepositoryTest {
         }
 
     @Test
+    fun itemWritesRejectStaleOwnersAndUseTheCapturedSession() =
+        runTest {
+            val owner = session.accountIdentity()
+            val next = session.copy(userId = "user-2", accessToken = "token-2")
+            val sessions = MediaRepositorySessionRepository(SessionState.LoggedIn(session))
+            val requests = mutableListOf<Pair<String?, String?>>()
+            val fixture =
+                mediaRepositoryFixture(
+                    sessionRepository = sessions,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                    engine =
+                        MockEngine { request ->
+                            requests += request.url.parameters["userId"] to request.headers[HttpHeaders.Authorization]
+                            sessions.setLoggedIn(session)
+                            respondJson("{}")
+                        },
+                )
+
+            // Switch while the played write is waiting for its repository dispatcher.
+            val queued =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    fixture.repository.setPlayed(owner, "episode-1", played = true)
+                }
+            sessions.setLoggedIn(next)
+            assertIs<JellyfinApiException.Unauthorized>(queued.await().exceptionOrNull())
+            val stale = fixture.repository.setFavorite(owner, "series-1", favorite = true)
+            assertIs<JellyfinApiException.Unauthorized>(stale.exceptionOrNull())
+            assertTrue(requests.isEmpty())
+
+            // A refresh while queued keeps the captured request. The engine switches back before responding.
+            val accepted =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    fixture.repository.setFavorite(next.accountIdentity(), "series-1", favorite = true)
+                }
+            sessions.setLoggedIn(next.copy(accessToken = "refreshed"))
+            accepted.await().getOrThrow()
+            assertEquals(next.userId, requests.single().first)
+            assertEquals("MediaBrowser Token=\"token-2\"", requests.single().second)
+        }
+
+    @Test
     fun setPlayedPostsAndDeletesUserPlayedItems() =
         runTest {
             val methodsAndPaths = mutableListOf<Pair<HttpMethod, String>>()
@@ -974,8 +1020,8 @@ class MediaRepositoryTest {
                         },
                 )
 
-            fixture.repository.setPlayed(itemId = "movie-1", played = true).getOrThrow()
-            fixture.repository.setPlayed(itemId = "movie-1", played = false).getOrThrow()
+            fixture.repository.setPlayed(session.accountIdentity(), itemId = "movie-1", played = true).getOrThrow()
+            fixture.repository.setPlayed(session.accountIdentity(), itemId = "movie-1", played = false).getOrThrow()
 
             assertEquals(
                 listOf(
@@ -1002,8 +1048,8 @@ class MediaRepositoryTest {
                         },
                 )
 
-            fixture.repository.setFavorite(itemId = "movie-1", favorite = true).getOrThrow()
-            fixture.repository.setFavorite(itemId = "movie-1", favorite = false).getOrThrow()
+            fixture.repository.setFavorite(session.accountIdentity(), itemId = "movie-1", favorite = true).getOrThrow()
+            fixture.repository.setFavorite(session.accountIdentity(), itemId = "movie-1", favorite = false).getOrThrow()
 
             assertEquals(
                 listOf(
@@ -1708,10 +1754,10 @@ private fun playbackFailureDecorator(failure: JellyfinApiException): (JellyfinAp
 private fun mediaRepositoryFixture(
     engine: MockEngine,
     detailRelatedCache: DetailRelatedCache = DetailRelatedCache(),
+    sessionRepository: SessionRepository = MediaRepositorySessionRepository(SessionState.LoggedIn(session)),
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
     apiDecorator: (JellyfinApi) -> JellyfinApi = { api -> api },
 ): MediaRepositoryFixture {
-    val sessionRepository = MediaRepositorySessionRepository(SessionState.LoggedIn(session))
-
     val repository =
         DefaultMediaRepository(
             jellyfinApi =
@@ -1737,6 +1783,7 @@ private fun mediaRepositoryFixture(
             playerDeviceSettingsStore = StaticPlayerDeviceSettingsStore(),
             discoveryCache = DiscoveryCache(),
             detailRelatedCache = detailRelatedCache,
+            dispatcher = dispatcher,
         )
 
     return MediaRepositoryFixture(repository)

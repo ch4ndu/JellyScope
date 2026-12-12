@@ -82,12 +82,15 @@ import com.jellyscope.core.util.diagnosticLogger
 import com.jellyscope.core.util.formatSafeFailureDiagnostic
 import com.jellyscope.core.util.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -97,6 +100,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
@@ -198,7 +202,8 @@ class SettingsViewModel(
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
     private val _events = Channel<SettingsEvent>(capacity = Channel.BUFFERED)
     val events = _events.receiveAsFlow()
-    private var logoutRemovalScope: SessionRemovalScope.FullLogout? = null
+    private var logoutJob: Job? = null
+    private var logoutConfirmation: CompletableDeferred<() -> Unit>? = null
     private var openSubtitlesApiKeyLoadGeneration = 0L
     private var downloadUsageGeneration = 0L
 
@@ -288,12 +293,13 @@ class SettingsViewModel(
         }
     }
 
+    /** Dispatch on Main. Full logout holds its download preview until consumption, dismissal or owner cancellation. */
     fun accept(intent: SettingsIntent) {
         when (intent) {
             SettingsIntent.RefreshDownloadUsage -> refreshDownloadUsage()
             is SettingsIntent.Logout -> logout(intent.onComplete)
-            is SettingsIntent.ConfirmLogoutRemoval -> confirmLogoutRemoval(intent.onComplete)
-            SettingsIntent.DismissLogoutRemoval -> dismissLogoutRemoval()
+            is SettingsIntent.ConfirmLogoutRemoval -> logoutConfirmation?.complete(intent.onComplete)
+            SettingsIntent.DismissLogoutRemoval -> logoutJob?.cancel()
             SettingsIntent.ReloadPlaybackPreferences -> reloadPlaybackPreferences()
             is SettingsIntent.SetDefaultMaxBitrateBps -> setDefaultMaxBitrateBps(intent.defaultMaxBitrateBps)
             is SettingsIntent.SetDefaultQualityPolicy -> setDefaultQualityPolicy(intent.policy)
@@ -388,81 +394,115 @@ class SettingsViewModel(
         }
     }
 
-    private fun logout(onComplete: () -> Unit = {}) {
-        if (_state.value.isLoggingOut || _state.value.logoutRemovalPreview != null) {
-            return
-        }
-
-        viewModelScope.launch {
-            val previewUseCase = getDownloadRemovalPreviewUseCase
-            if (previewUseCase == null || issueDownloadRemovalAuthorizationUseCase == null) {
-                performLogout(SessionRemovalAuthorization.None, onComplete, scope = null)
-                return@launch
-            }
-            reduce(SettingsChange.LogoutPreviewStarted)
-            val scope = fullLogoutScope()
-            logoutRemovalScope = scope
-            val preview = loadLogoutRemovalPreview(scope)
-            if (preview == null) {
-                reduce(SettingsChange.LogoutPreviewFailed)
-                _events.send(SettingsEvent.LogoutFailed)
-            } else if (preview.confirmations.any { confirmation -> confirmation.recordCount > 0L }) {
-                reduce(SettingsChange.LogoutPreviewLoaded(preview))
-            } else {
-                authorizeLogout(scope, preview, onComplete)
-            }
-        }
-    }
-
-    private fun confirmLogoutRemoval(onComplete: () -> Unit = {}) {
-        val preview = _state.value.logoutRemovalPreview ?: return
-        val scope = logoutRemovalScope ?: return
-        if (_state.value.isLoggingOut) return
-        viewModelScope.launch {
-            reduce(SettingsChange.LogoutConfirmed)
-            authorizeLogout(scope, preview, onComplete)
-        }
-    }
-
-    private suspend fun authorizeLogout(
-        scope: SessionRemovalScope.FullLogout,
-        preview: DownloadRemovalPreview,
-        onComplete: () -> Unit,
-    ) {
-        val issuer = issueDownloadRemovalAuthorizationUseCase ?: return
-        val authorization =
-            try {
-                withContext(workDispatcher) { issuer(scope, preview) }
-            } catch (cancellation: CancellationException) {
-                releaseLogoutPreview(scope, preview)
-                throw cancellation
-            } catch (stale: SessionRemovalError.ConfirmationStale) {
-                showFreshLogoutRemovalPreview(scope, preview, onComplete)
-                return
-            } catch (exception: Throwable) {
-                logSettingsFailure("removal-authorization", DiagnosticOperation.AuthorizeDownloadRemoval, exception)
-                releaseLogoutPreview(scope, preview)
-                reduce(SettingsChange.LogoutStopped)
-                _events.send(SettingsEvent.LogoutFailed)
-                return
-            }
-        performLogout(authorization, onComplete, scope, preview)
-    }
-
-    private fun dismissLogoutRemoval() {
-        val preview = _state.value.logoutRemovalPreview
-        val scope = logoutRemovalScope
-        if (preview == null || scope == null || releaseDownloadRemovalPreviewUseCase == null) {
-            logoutRemovalScope = null
-            reduce(SettingsChange.LogoutDismissed)
-            return
-        }
-
-        // Capture the only scope and preview handles before cancellation can run.
+    private fun logout(onComplete: () -> Unit) {
+        if (logoutJob != null || _state.value.isLoggingOut) return
+        val reader = getDownloadRemovalPreviewUseCase
+        val issuer = issueDownloadRemovalAuthorizationUseCase
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            releaseLogoutPreview(scope, preview)
-            logoutRemovalScope = null
-            reduce(SettingsChange.LogoutDismissed)
+            ensureActive()
+            logoutJob = coroutineContext.job
+            var completion: (() -> Unit)? = null
+            try {
+                if (reader == null || issuer == null) {
+                    reduce(SettingsChange.LogoutStarted)
+                    withContext(workDispatcher) { logoutAction(SessionRemovalAuthorization.None).getOrThrow() }
+                    completion = onComplete
+                } else {
+                    reduce(SettingsChange.LogoutPreviewStarted)
+                    val previous = logoutPreviewOwners[reader]
+                    if (previous != null && !previous.isActive) previous.join()
+                    if (reader in logoutPreviewOwners) {
+                        settingsViewModelLogger.i { "stage=removal-preview event=rejected result=busy" }
+                    } else {
+                        logoutPreviewOwners[reader] = coroutineContext.job
+                        completion = logoutWithPreview(reader, issuer, onComplete)
+                    }
+                }
+                ensureActive()
+            } catch (cancellation: CancellationException) {
+                settingsViewModelLogger.i { "stage=logout event=cancelled" }
+                throw cancellation
+            } catch (failure: Throwable) {
+                logSettingsFailure("logout", DiagnosticOperation.Logout, failure)
+            } finally {
+                if (reader != null && logoutPreviewOwners[reader] === coroutineContext.job) {
+                    logoutPreviewOwners.remove(reader)
+                }
+                logoutJob = null
+                if (completion == null) reduce(SettingsChange.LogoutStopped)
+            }
+            completion?.invoke() ?: _events.send(SettingsEvent.LogoutFailed)
+        }
+    }
+
+    private suspend fun logoutWithPreview(
+        reader: DownloadRemovalPreviewReader,
+        issuer: DownloadRemovalAuthorizationIssuer,
+        onComplete: () -> Unit,
+    ): (() -> Unit)? {
+        var completion = onComplete
+        var refreshing = false
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val scope = fullLogoutScope()
+            var acquired: DownloadRemovalPreview? = null
+            var operation = DiagnosticOperation.GetDownloadRemovalPreview
+            try {
+                // Take and relinquish ownership before a cancelled return dispatch can discard either result.
+                val preview = withContext(workDispatcher) { reader(scope).also { acquired = it } }
+                currentCoroutineContext().ensureActive()
+                val needsConfirmation = preview.confirmations.any { it.recordCount > 0L }
+                if (needsConfirmation) completion = awaitLogoutConfirmation(preview)
+                reduce(SettingsChange.LogoutStarted)
+                operation = DiagnosticOperation.AuthorizeDownloadRemoval
+                val authorization =
+                    runCatchingCancellable {
+                        withContext(workDispatcher) { issuer(scope, preview) }
+                    }.getOrElse { failure ->
+                        if (!refreshing || needsConfirmation) throw failure
+                        // A failed automatic retry of an empty preview requires an explicit decision.
+                        logSettingsFailure("removal-authorization", operation, failure)
+                        completion = awaitLogoutConfirmation(preview)
+                        reduce(SettingsChange.LogoutStarted)
+                        withContext(workDispatcher) { issuer(scope, preview) }
+                    }
+                currentCoroutineContext().ensureActive()
+                operation = DiagnosticOperation.Logout
+                withContext(workDispatcher) {
+                    logoutAction(authorization).getOrThrow()
+                    acquired = null
+                    settingsViewModelLogger.i { "stage=logout event=sign-out result=consumed" }
+                }
+                return completion
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (failure: Throwable) {
+                val stage =
+                    when (operation) {
+                        DiagnosticOperation.GetDownloadRemovalPreview -> "removal-preview"
+                        DiagnosticOperation.AuthorizeDownloadRemoval -> "removal-authorization"
+                        else -> "logout"
+                    }
+                logSettingsFailure(stage, operation, failure)
+                if (failure !is SessionRemovalError.ConfirmationStale || acquired == null) return null
+            } finally {
+                acquired?.let { releaseLogoutPreview(scope, it) }
+            }
+            currentCoroutineContext().ensureActive()
+            refreshing = true
+            reduce(SettingsChange.LogoutPreviewStarted)
+        }
+    }
+
+    private suspend fun awaitLogoutConfirmation(preview: DownloadRemovalPreview): () -> Unit {
+        currentCoroutineContext().ensureActive()
+        val decision = CompletableDeferred<() -> Unit>()
+        logoutConfirmation = decision
+        return try {
+            reduce(SettingsChange.LogoutPreviewLoaded(preview))
+            decision.await()
+        } finally {
+            logoutConfirmation = null
         }
     }
 
@@ -471,93 +511,18 @@ class SettingsViewModel(
         preview: DownloadRemovalPreview,
     ) {
         val release = releaseDownloadRemovalPreviewUseCase ?: return
-        try {
-            withContext(NonCancellable + workDispatcher) { release(scope, preview) }
-        } catch (_: CancellationException) {
-            // The guard was removed before the platform wake.
-        } catch (exception: Throwable) {
-            logSettingsFailure("removal-preview-release", DiagnosticOperation.ReleaseDownloadRemovalPreview, exception)
-        }
-    }
-
-    private suspend fun performLogout(
-        authorization: SessionRemovalAuthorization,
-        onComplete: () -> Unit,
-        scope: SessionRemovalScope.FullLogout?,
-        preview: DownloadRemovalPreview? = null,
-    ) {
-        reduce(SettingsChange.LogoutStarted)
-        val result =
+        withContext(NonCancellable) {
             try {
-                withContext(workDispatcher) { logoutAction(authorization) }
-            } catch (cancellation: CancellationException) {
-                if (scope != null && preview != null) releaseLogoutPreview(scope, preview)
-                throw cancellation
-            } catch (throwable: Throwable) {
-                Result.failure(throwable)
-            }
-        if (result.isSuccess) {
-            logoutRemovalScope = null
-            onComplete()
-        } else if (result.exceptionOrNull() is SessionRemovalError.ConfirmationStale && scope != null && preview != null) {
-            showFreshLogoutRemovalPreview(scope, preview, onComplete)
-        } else {
-            if (scope != null && preview != null) releaseLogoutPreview(scope, preview)
-            result.exceptionOrNull()?.let { failure ->
-                logSettingsFailure("logout", DiagnosticOperation.Logout, failure)
-            }
-            reduce(SettingsChange.LogoutStopped)
-            _events.send(SettingsEvent.LogoutFailed)
-        }
-    }
-
-    private suspend fun loadLogoutRemovalPreview(scope: SessionRemovalScope.FullLogout): DownloadRemovalPreview? {
-        val previewUseCase = getDownloadRemovalPreviewUseCase ?: return null
-        var acquired: DownloadRemovalPreview? = null
-        return try {
-            withContext(workDispatcher) { previewUseCase(scope).also { acquired = it } }
-        } catch (cancellation: CancellationException) {
-            acquired?.let { releaseLogoutPreview(scope, it) }
-            throw cancellation
-        } catch (exception: Throwable) {
-            logSettingsFailure("removal-preview", DiagnosticOperation.GetDownloadRemovalPreview, exception)
-            null
-        }
-    }
-
-    private suspend fun showFreshLogoutRemovalPreview(
-        previousScope: SessionRemovalScope.FullLogout,
-        previousPreview: DownloadRemovalPreview,
-        onComplete: () -> Unit,
-    ) {
-        val scope = fullLogoutScope()
-        if (scope != previousScope) releaseLogoutPreview(previousScope, previousPreview)
-        logoutRemovalScope = scope
-        val preview = loadLogoutRemovalPreview(scope)
-        if (preview == null) {
-            if (scope == previousScope) releaseLogoutPreview(previousScope, previousPreview)
-            reduce(SettingsChange.LogoutPreviewFailed)
-            _events.send(SettingsEvent.LogoutFailed)
-            return
-        }
-        if (preview.confirmations.none { confirmation -> confirmation.recordCount > 0L }) {
-            val issuer = issueDownloadRemovalAuthorizationUseCase
-            val authorization =
-                try {
-                    issuer?.let { candidate -> withContext(workDispatcher) { candidate(scope, preview) } }
-                } catch (cancellation: CancellationException) {
-                    releaseLogoutPreview(scope, preview)
-                    throw cancellation
-                } catch (exception: Throwable) {
-                    logSettingsFailure("removal-authorization", DiagnosticOperation.AuthorizeDownloadRemoval, exception)
-                    null
-                }
-            if (authorization != null) {
-                performLogout(authorization, onComplete, scope, preview)
-                return
+                val released = withContext(workDispatcher) { release(scope, preview) }
+                val result = if (released) "released" else "not-held"
+                settingsViewModelLogger.i { "stage=removal-preview-release event=release result=$result" }
+            } catch (_: CancellationException) {
+                // The guard was removed before the platform wake.
+                settingsViewModelLogger.i { "stage=removal-preview-release event=release result=wake-cancelled" }
+            } catch (failure: Throwable) {
+                logSettingsFailure("removal-preview-release", DiagnosticOperation.ReleaseDownloadRemovalPreview, failure)
             }
         }
-        reduce(SettingsChange.LogoutPreviewLoaded(preview))
     }
 
     private fun fullLogoutScope(): SessionRemovalScope.FullLogout {
@@ -1412,6 +1377,8 @@ private fun PlaybackTimelineFeedback.diagnosticResult(): String =
         PlaybackTimelineFeedback.SendFailed -> "send-failed"
     }
 
+// Main-confined. Each app-scoped reader can return the same guarded preview to successive Settings owners.
+private val logoutPreviewOwners = mutableMapOf<DownloadRemovalPreviewReader, Job>()
 private val settingsViewModelLogger = diagnosticLogger(DiagnosticTag.SettingsViewModel)
 private val playbackTimelineLogger = diagnosticLogger(DiagnosticTag.PlaybackTimeline)
 

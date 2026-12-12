@@ -757,6 +757,50 @@ class SettingsViewModelTest {
         }
 
     @Test
+    fun clearingSettingsWithLogoutConfirmationOpenReleasesThePreviewWithoutSigningOut() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            Dispatchers.setMain(dispatcher)
+            try {
+                val account = AccountIdentity(session.serverId, session.userId)
+                val preview =
+                    DownloadRemovalPreview(
+                        membershipRevision = 8L,
+                        confirmations =
+                            listOf(
+                                DownloadRemovalConfirmation(account, membershipRevision = 8L, recordCount = 1L, displayedBytes = 128L),
+                            ),
+                    )
+                val repository = FakeAuthRepository()
+                val releaser = FakeRemovalPreviewReleaser()
+                val viewModel =
+                    settingsViewModel(
+                        logoutAction = LogoutAction(repository),
+                        removalPreviewReader = FakeRemovalPreviewReader(preview),
+                        authorizationIssuer = FakeRemovalAuthorizationIssuer(),
+                        previewReleaser = releaser,
+                        workDispatcher = dispatcher,
+                    )
+
+                viewModel.accept(SettingsIntent.Logout())
+                advanceUntilIdle()
+                assertEquals(preview, viewModel.state.value.logoutRemovalPreview)
+                assertEquals(0, releaser.calls)
+
+                viewModel.viewModelScope.cancel()
+                advanceUntilIdle()
+
+                assertEquals(1, releaser.calls)
+                assertEquals(SessionRemovalScope.FullLogout(listOf(account)), releaser.scope)
+                assertEquals(preview, releaser.preview)
+                assertEquals(0, repository.logoutCalls)
+                assertEquals(null, viewModel.state.value.logoutRemovalPreview)
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+
+    @Test
     fun logoutDismissalReleaseSurvivesImmediateViewModelCancellation() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
@@ -1738,6 +1782,7 @@ private class FakeRemovalPreviewReleaser(
     private val failure: Throwable? = null,
 ) : DownloadRemovalPreviewReleaser {
     var calls = 0
+    var scope: SessionRemovalScope? = null
     var preview: DownloadRemovalPreview? = null
 
     override suspend fun invoke(
@@ -1745,6 +1790,7 @@ private class FakeRemovalPreviewReleaser(
         preview: DownloadRemovalPreview,
     ): Boolean {
         calls += 1
+        this.scope = scope
         this.preview = preview
         failure?.let { error -> throw error }
         return true
@@ -2373,6 +2419,7 @@ private class SettingsClientLogRepository : MediaRepository {
     ): Result<PlaybackInfo> = Result.failure(UnsupportedOperationException())
 
     override suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit> = Result.failure(UnsupportedOperationException())

@@ -4,6 +4,7 @@ package com.jellyscope.ui.screen.grid
 
 import com.jellyscope.core.data.repository.MediaRepository
 import com.jellyscope.core.domain.action.SetGridSortAction
+import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.core.domain.model.FindQuery
 import com.jellyscope.core.domain.model.FindResults
 import com.jellyscope.core.domain.model.ImageRefs
@@ -350,6 +351,7 @@ private class GridMediaRepository(
     override suspend fun findPersons(term: String): Result<List<Person>> = Result.success(emptyList())
 
     override suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit> = Result.success(Unit)

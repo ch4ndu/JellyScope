@@ -24,6 +24,8 @@ import com.jellyscope.core.domain.usecase.GetLibraryFiltersUseCase
 import com.jellyscope.core.domain.usecase.GetLibraryItemsUseCase
 import com.jellyscope.core.domain.usecase.GetLibraryShuffleQueueUseCase
 import com.jellyscope.core.domain.usecase.GetLibrarySortUseCase
+import com.jellyscope.core.util.DiagnosticTag
+import com.jellyscope.core.util.diagnosticLogger
 import com.jellyscope.ui.component.toMediaCardUi
 import com.jellyscope.ui.paging.Paginator
 import kotlinx.coroutines.CancellationException
@@ -35,6 +37,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -69,13 +72,19 @@ class LibraryBrowseViewModel(
         )
 
     private val sortKey = "${session.serverId}:${parentId ?: "__root__"}"
-    private val eventsChannel = Channel<LibraryBrowseEvent>(Channel.BUFFERED)
+    private val eventsChannel = Channel<ShuffleCompletion>(Channel.CONFLATED)
     private val pendingSortWrites = Channel<Pair<LibrarySortBy, LibrarySortOrder>>(Channel.CONFLATED)
-    val events: Flow<LibraryBrowseEvent> = eventsChannel.receiveAsFlow()
     private var shuffleJob: Job? = null
 
     // Shuffle admission and completion are Main-confined; only the fetch runs off Main.
     private var shuffleGeneration = 0L
+
+    /** Collect on Main. A queued completion can lose its owner before the collector resumes. */
+    val events: Flow<LibraryBrowseEvent> =
+        eventsChannel.receiveAsFlow().mapNotNull { completion ->
+            completion.event.takeIf { completion.generation == shuffleGeneration }
+        }
+
     private var silentRefreshJob: Job? = null
     private var sortIntentGeneration = 0L
     private val pageGeneration = AtomicLong(0L)
@@ -131,6 +140,7 @@ class LibraryBrowseViewModel(
             is LibraryBrowseIntent.SetSort -> setSort(intent.sortBy, intent.sortOrder)
             is LibraryBrowseIntent.SetFilters -> setFilters(intent.filters)
             LibraryBrowseIntent.ShuffleAll -> shuffleAll()
+            LibraryBrowseIntent.CancelShuffle -> cancelShuffle()
         }
     }
 
@@ -253,23 +263,18 @@ class LibraryBrowseViewModel(
                                 ),
                             )
                         }
-                    result.fold(
-                        onSuccess = { itemIds ->
-                            if (generation != shuffleGeneration) return@fold
-                            if (itemIds.isEmpty()) {
-                                eventsChannel.send(LibraryBrowseEvent.ShuffleEmpty)
-                            } else {
-                                eventsChannel.send(LibraryBrowseEvent.LaunchShuffle(itemIds))
-                            }
-                        },
-                        onFailure = {
-                            if (generation == shuffleGeneration) {
-                                eventsChannel.send(LibraryBrowseEvent.ShuffleUnavailable)
-                            }
-                        },
-                    )
-                } catch (exception: CancellationException) {
-                    throw exception
+                    if (generation != shuffleGeneration) return@launch
+                    val event =
+                        result.fold(
+                            onSuccess = { itemIds ->
+                                if (itemIds.isEmpty()) LibraryBrowseEvent.ShuffleEmpty else LibraryBrowseEvent.LaunchShuffle(itemIds)
+                            },
+                            onFailure = { failure ->
+                                if (failure is CancellationException) throw failure
+                                LibraryBrowseEvent.ShuffleUnavailable
+                            },
+                        )
+                    eventsChannel.trySend(ShuffleCompletion(generation, event))
                 } finally {
                     if (generation == shuffleGeneration) {
                         reduce(LibraryBrowseChange.ShuffleFinished)
@@ -280,6 +285,10 @@ class LibraryBrowseViewModel(
 
     private fun cancelShuffle() {
         shuffleGeneration += 1
+        val buffered = eventsChannel.tryReceive().isSuccess
+        if (buffered || shuffleJob?.isActive == true) {
+            shuffleLogger.i { "stage=library-shuffle event=cancelled state=${if (buffered) "buffered" else "fetching"}" }
+        }
         shuffleJob?.cancel()
         shuffleJob = null
         reduce(LibraryBrowseChange.ShuffleFinished)
@@ -355,6 +364,13 @@ class LibraryBrowseViewModel(
         }
     }
 }
+
+private data class ShuffleCompletion(
+    val generation: Long,
+    val event: LibraryBrowseEvent,
+)
+
+private val shuffleLogger = diagnosticLogger(DiagnosticTag.MediaRepository)
 
 // Silent re-entry refreshes re-fetch the loaded window in one request; past
 // this many items the refresh is skipped rather than hammering the server.

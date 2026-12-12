@@ -191,6 +191,7 @@ private val EmptyMediaRepository =
         ) = error("unused")
 
         override suspend fun setPlayed(
+            expectedAccountIdentity: AccountIdentity,
             itemId: String,
             played: Boolean,
         ) = Result.success(Unit)

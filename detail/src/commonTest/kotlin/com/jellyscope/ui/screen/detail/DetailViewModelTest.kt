@@ -1685,6 +1685,7 @@ private open class QueueMediaRepository(
     override suspend fun findPersons(term: String): Result<List<Person>> = Result.success(emptyList())
 
     override suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit> {
@@ -1693,6 +1694,7 @@ private open class QueueMediaRepository(
     }
 
     override suspend fun setFavorite(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         favorite: Boolean,
     ): Result<Unit> {

@@ -15,19 +15,31 @@ import com.jellyscope.core.domain.playback.EmbeddedSubtitleSelection
 import com.jellyscope.core.domain.playback.LocalSubtitleKind
 import com.jellyscope.core.domain.playback.OfflinePrepareResult
 import com.jellyscope.core.domain.playback.PlannedSubtitle
+import com.jellyscope.core.domain.playback.PlaybackDiagnostic
+import com.jellyscope.core.domain.playback.PlaybackDiagnosticEvent
+import com.jellyscope.core.domain.playback.PlaybackDiagnosticPlatform
+import com.jellyscope.core.domain.playback.PlaybackDiagnosticStage
 import com.jellyscope.core.domain.playback.PlaybackError
 import com.jellyscope.core.domain.playback.PlaybackPlan
 import com.jellyscope.core.domain.playback.PlaybackState
 import com.jellyscope.core.domain.playback.PlaybackStatus
 import com.jellyscope.core.domain.playback.PlayerBackend
 import com.jellyscope.core.domain.playback.PlayerController
+import com.jellyscope.core.domain.playback.PlayerControllerCandidate
+import com.jellyscope.core.domain.playback.StreamMode
 import com.jellyscope.core.domain.playback.SubtitleActivationIdentity
 import com.jellyscope.core.domain.playback.SubtitleActivationState
-import com.jellyscope.core.domain.playback.SubtitleActivationTarget
 import com.jellyscope.core.domain.playback.SubtitleDeliveryMethod
 import com.jellyscope.core.domain.playback.SubtitleKind
 import com.jellyscope.core.domain.playback.buildOfflinePlaybackPlan
+import com.jellyscope.core.domain.playback.formatPlaybackDiagnostic
+import com.jellyscope.core.domain.playback.jellyfinSubtitleTarget
+import com.jellyscope.core.domain.playback.playbackExceptionType
+import com.jellyscope.core.domain.playback.withSubtitleActivationTarget
 import com.jellyscope.core.domain.usecase.GetOfflinePlaybackPlanUseCase
+import com.jellyscope.core.util.DiagnosticTag
+import com.jellyscope.core.util.diagnosticLogger
+import com.jellyscope.core.util.runCatchingCancellable
 import com.jellyscope.tvos.bridge.WatchHandle
 import com.jellyscope.tvos.bridge.watchIn
 import kotlinx.coroutines.CancellationException
@@ -47,6 +59,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
+/**
+ * Owns local-only VLCKit playback for one download. Swift sends controls on Main and
+ * calls [close] to release the player while the final progress write drains independently.
+ */
 class TvOfflinePlaybackPresenter(
     private val request: TvOfflinePlaybackRequest,
     val startWithPlaybackInfoOverlay: Boolean,
@@ -57,6 +73,7 @@ class TvOfflinePlaybackPresenter(
     private val playerControllerFactory: () -> PlayerController,
     private val dispatchers: TvosDispatchers,
 ) : TvPresenter(dispatchers) {
+    private val tvPlaybackDiagnosticLogger = diagnosticLogger(DiagnosticTag.TvPlaybackSessionPresenter)
     private val accountIdentity = request.session.accountIdentity()
     private val _state = MutableStateFlow(TvOfflinePlaybackUiState())
     val state: StateFlow<TvOfflinePlaybackUiState> = _state.asStateFlow()
@@ -73,6 +90,7 @@ class TvOfflinePlaybackPresenter(
     private var plan: PlaybackPlan? = null
     private var startJob: Job? = null
     private var observeJob: Job? = null
+    private var diagnosticsVisible = false
     private var diagnosticsJob: Job? = null
     private var reprepareJob: Job? = null
     private var started = false
@@ -86,6 +104,8 @@ class TvOfflinePlaybackPresenter(
     private var initialOfflineSidecar: PlannedSubtitle.OfflineSidecar? = null
     private var subtitleReprepareGeneration = 0L
     private var reprepareIntent: TvOfflineReprepareIntent? = null
+    private val awaitingReplacement: Boolean
+        get() = reprepareIntent?.replacementMediaPrepared == false
 
     init {
         persistenceScope.launch {
@@ -139,7 +159,7 @@ class TvOfflinePlaybackPresenter(
         val expectedGeneration = ++launchGeneration
         startJob =
             scope.launch {
-                val candidateOwner = TvOfflineControllerCandidateOwner()
+                val candidateOwner = PlayerControllerCandidate()
                 try {
                     val downloadId = runCatching { DownloadId(request.downloadId) }.getOrNull()
                     val offlineRecord =
@@ -173,41 +193,45 @@ class TvOfflinePlaybackPresenter(
                                 subtitleActivationRequestId = initialSubtitleRequestId,
                             )
                         }
-                    val offlinePlan = decorateOfflinePlan(source.initialPlan)
+                    // Retry must revalidate the package before restoring a failed replacement.
+                    val retryIntent =
+                        reprepareIntent?.takeIf { plan?.offlineArtifactRef == source.initialPlan.offlineArtifactRef }
+                    val retryPlan = retryIntent?.let { plan?.copy(startPositionMs = it.positionMs) }
+                    val offlinePlan = decorateOfflinePlan(retryPlan ?: source.initialPlan)
                     val candidate =
                         withContext(dispatchers.work) {
-                            playerControllerFactory().also(candidateOwner::acquire)
+                            candidateOwner.acquire(playerControllerFactory())
                         }
                     if (candidate.activeBackend != PlayerBackend.VlcKit) {
                         publishFailure(PlaybackError.OfflinePlayerUnavailable(PlayerBackend.VlcKit))
                         return@launch
                     }
-                    when (val result = candidate.prepareOffline(offlinePlan)) {
-                        OfflinePrepareResult.Started -> Unit
-                        is OfflinePrepareResult.Unavailable -> {
-                            publishFailure(result.error)
-                            return@launch
-                        }
+                    val result = candidate.prepareOffline(offlinePlan)
+                    currentCoroutineContext().ensureActive()
+                    if (result is OfflinePrepareResult.Unavailable) {
+                        publishFailure(result.error)
+                        return@launch
                     }
                     applyOfflineSelections(candidate, offlinePlan)
-                    currentCoroutineContext().ensureActive()
                     if (closed || expectedGeneration != launchGeneration) return@launch
                     candidateOwner.transferTo { controller ->
                         ownedController = TvOfflineOwnedController(controller)
                     }
                     preparedSource = source
                     plan = offlinePlan
-                    initialOfflineSidecar = offlinePlan.plannedSubtitle as? PlannedSubtitle.OfflineSidecar
+                    reprepareIntent = retryIntent?.copy(replacementMediaPrepared = true)
+                    initialOfflineSidecar = source.initialPlan.plannedSubtitle as? PlannedSubtitle.OfflineSidecar
                     lastPersistedPositionMs = offlinePlan.startPositionMs
                     playerIdentity += 1L
                     observeController()
-                    installedController?.play()
+                    bindDiagnostics()
+                    if (reprepareIntent?.playWhenReady == false) installedController?.pause() else installedController?.play()
                     publish(installedController?.playbackState?.value ?: return@launch)
                 } catch (exception: CancellationException) {
                     throw exception
-                } catch (_: Throwable) {
+                } catch (exception: Throwable) {
                     if (!closed && expectedGeneration == launchGeneration) {
-                        publishFailure(PlaybackError.OfflinePlayerUnavailable(PlayerBackend.VlcKit))
+                        publishFailure(PlaybackError.OfflinePlayerUnavailable(PlayerBackend.VlcKit), exception)
                     }
                 } finally {
                     candidateOwner.releaseUntransferred()
@@ -219,29 +243,28 @@ class TvOfflinePlaybackPresenter(
         if (closed) return
         startJob?.cancel()
         observeJob?.cancel()
-        diagnosticsJob?.cancel()
         reprepareJob?.cancel()
         subtitleReprepareGeneration += 1L
         releaseController()
         preparedSource = null
-        plan = null
+        if (reprepareIntent == null) plan = null
         initialOfflineSidecar = null
         completedPersisted = false
-        reprepareIntent = null
         started = false
         reduce(TvOfflinePlaybackChange.Reset)
         start()
     }
 
     private fun play() {
+        val controller = installedController ?: return
         reprepareIntent = reprepareIntent?.copy(playWhenReady = true)
-        installedController?.play()
+        if (!awaitingReplacement) controller.play()
     }
 
     private fun pause() {
-        reprepareIntent = reprepareIntent?.copy(playWhenReady = false)
         val controller = installedController ?: return
-        controller.pause()
+        reprepareIntent = reprepareIntent?.copy(playWhenReady = false)
+        if (!awaitingReplacement) controller.pause()
         val positionMs = reprepareIntent?.positionMs ?: controller.playbackState.value.positionMs
         persistProgress(positionMs)
     }
@@ -263,7 +286,11 @@ class TvOfflinePlaybackPresenter(
         val duration = controller.playbackState.value.durationMs ?: state.value.durationMs
         val target = positionMs.coerceAtLeast(0L).let { value -> duration?.let(value::coerceAtMost) ?: value }
         reprepareIntent = reprepareIntent?.copy(positionMs = target)
-        controller.seekTo(target)
+        if (awaitingReplacement) {
+            publish(state.value.copy(positionMs = target))
+        } else {
+            controller.seekTo(target)
+        }
         persistProgress(target)
     }
 
@@ -275,6 +302,7 @@ class TvOfflinePlaybackPresenter(
                 ?: return
         val target = AudioActivationTarget(++audioRequestId, currentPlan.itemId, streamIndex)
         plan = currentPlan.copy(selectedAudioStreamIndex = streamIndex, audioActivationTarget = target)
+        if (awaitingReplacement) return
         controller.selectEmbeddedAudio(EmbeddedAudioSelection(target, descriptor))
         publish(controller.playbackState.value)
     }
@@ -283,9 +311,6 @@ class TvOfflinePlaybackPresenter(
         val controller = installedController ?: return
         val currentPlan = plan ?: return
         val replacementRequired = reprepareIntent != null
-        reprepareJob?.cancel()
-        reprepareJob = null
-        subtitleReprepareGeneration += 1L
         if (streamIndex == null) {
             val updatedPlan =
                 currentPlan.copy(
@@ -320,10 +345,10 @@ class TvOfflinePlaybackPresenter(
             currentPlan.embeddedSubtitleTracks.firstOrNull { track -> track.jellyfinStreamIndex == streamIndex }
                 ?: return
         val target =
-            SubtitleActivationTarget(
+            jellyfinSubtitleTarget(
                 requestId = ++subtitleRequestId,
                 itemId = currentPlan.itemId,
-                identity = SubtitleActivationIdentity.JellyfinTrack(streamIndex),
+                streamIndex = streamIndex,
                 kind = LocalSubtitleKind.EmbeddedText,
             )
         val plannedSubtitle =
@@ -359,21 +384,32 @@ class TvOfflinePlaybackPresenter(
         val controller = installedController ?: return
         if (!speed.isFinite() || speed !in tvPlaybackSpeedValues) return
         plan = plan?.copy(playbackSpeed = speed)
+        if (awaitingReplacement) {
+            val choices = preparedSource?.playbackSpeedChoicesBySpeed?.get(speed) ?: return
+            publish(state.value.copy(playbackSpeed = speed, playbackSpeedChoices = choices))
+            return
+        }
         controller.setPlaybackSpeed(speed)
         publish(controller.playbackState.value.copy(playbackSpeed = speed))
     }
 
     private fun setDiagnosticsVisible(visible: Boolean) {
+        diagnosticsVisible = visible
+        bindDiagnostics()
+    }
+
+    private fun bindDiagnostics() {
         diagnosticsJob?.cancel()
         diagnosticsJob = null
-        if (!visible) {
-            reduce(TvOfflinePlaybackChange.DiagnosticsHidden)
+        val controller = installedController
+        if (closed || !diagnosticsVisible || controller == null) {
+            if (state.value.diagnostics.isNotEmpty()) reduce(TvOfflinePlaybackChange.DiagnosticsHidden)
             return
         }
-        val controller = installedController ?: return
         diagnosticsJob =
             scope.launch {
                 controller.runtimeDiagnostics.collect { runtime ->
+                    if (closed || !diagnosticsVisible || installedController !== controller) return@collect
                     reduce {
                         TvOfflinePlaybackChange.DiagnosticsLoaded(
                             tvPlaybackDiagnosticRows(
@@ -394,7 +430,6 @@ class TvOfflinePlaybackPresenter(
         launchGeneration += 1L
         startJob?.cancel()
         observeJob?.cancel()
-        diagnosticsJob?.cancel()
         reprepareJob?.cancel()
         val currentState = installedController?.playbackState?.value
         if (!completedPersisted && currentState != null) {
@@ -411,6 +446,8 @@ class TvOfflinePlaybackPresenter(
         observeJob =
             scope.launch {
                 controller.playbackState.collect { playbackState ->
+                    // VLC stops the outgoing media before acquiring the replacement lease.
+                    if (awaitingReplacement) return@collect
                     val source = preparedSource ?: return@collect
                     val currentPlan = plan ?: return@collect
                     val expectedReprepareGeneration = subtitleReprepareGeneration
@@ -484,37 +521,42 @@ class TvOfflinePlaybackPresenter(
                 .copy(startPositionMs = desiredIntent.positionMs)
         reprepareJob?.cancel()
         val expectedGeneration = ++subtitleReprepareGeneration
+        // Controls update this plan while prepareOffline holds its immutable snapshot.
+        plan = preparedPlan
         reprepareIntent = desiredIntent.copy(replacementMediaPrepared = false)
         reprepareJob =
             scope.launch {
                 reduce(TvOfflinePlaybackChange.Loading)
-                when (val result = controller.prepareOffline(preparedPlan)) {
-                    OfflinePrepareResult.Started -> {
-                        currentCoroutineContext().ensureActive()
-                        val currentIntent = reprepareIntent
-                        if (
-                            closed ||
-                            expectedGeneration != subtitleReprepareGeneration ||
-                            installedController !== controller ||
-                            preparedSource !== source ||
-                            currentIntent == null
-                        ) {
-                            return@launch
-                        }
-                        val installedPlan = preparedPlan.copy(startPositionMs = currentIntent.positionMs)
-                        plan = installedPlan
-                        reprepareIntent = currentIntent.copy(replacementMediaPrepared = true)
-                        applyOfflineSelections(controller, installedPlan)
-                        controller.seekTo(currentIntent.positionMs)
-                        if (currentIntent.playWhenReady) controller.play() else controller.pause()
-                        publish(controller.playbackState.value)
-                    }
-                    is OfflinePrepareResult.Unavailable ->
-                        if (!closed && expectedGeneration == subtitleReprepareGeneration) {
-                            persistProgress(reprepareIntent?.positionMs ?: desiredIntent.positionMs)
-                            publishFailure(result.error)
-                        }
+                val result = runCatchingCancellable { controller.prepareOffline(preparedPlan) }
+                currentCoroutineContext().ensureActive()
+                if (
+                    closed ||
+                    expectedGeneration != subtitleReprepareGeneration ||
+                    installedController !== controller ||
+                    preparedSource !== source
+                ) {
+                    return@launch
                 }
+                val currentIntent = reprepareIntent ?: return@launch
+                val prepared =
+                    result.getOrElse {
+                        OfflinePrepareResult.Unavailable(PlaybackError.OfflinePlayerUnavailable(PlayerBackend.VlcKit))
+                    }
+                if (prepared is OfflinePrepareResult.Unavailable) {
+                    persistProgress(currentIntent.positionMs)
+                    publishFailure(prepared.error, result.exceptionOrNull())
+                    return@launch
+                }
+                val installedPlan = plan?.copy(startPositionMs = currentIntent.positionMs) ?: return@launch
+                plan = installedPlan
+                reprepareIntent = currentIntent.copy(replacementMediaPrepared = true)
+                applyOfflineSelections(controller, installedPlan)
+                if (installedPlan.playbackSpeed != preparedPlan.playbackSpeed) {
+                    controller.setPlaybackSpeed(installedPlan.playbackSpeed)
+                }
+                controller.seekTo(currentIntent.positionMs)
+                if (currentIntent.playWhenReady) controller.play() else controller.pause()
+                publish(controller.playbackState.value)
             }
     }
 
@@ -530,58 +572,18 @@ class TvOfflinePlaybackPresenter(
                         streamIndex = streamIndex,
                     )
                 }
-        val requestedSubtitle = sourcePlan.plannedSubtitle
-        val subtitleTarget =
-            when (requestedSubtitle) {
-                is PlannedSubtitle.OfflineSidecar ->
-                    SubtitleActivationTarget(
-                        requestId = ++subtitleRequestId,
-                        itemId = sourcePlan.itemId,
-                        identity = requestedSubtitle.identity,
-                        kind = LocalSubtitleKind.ExternalText,
-                    )
-                is PlannedSubtitle.LocalAsset ->
-                    SubtitleActivationTarget(
-                        requestId = ++subtitleRequestId,
-                        itemId = sourcePlan.itemId,
-                        identity = SubtitleActivationIdentity.LocalAsset(requestedSubtitle.assetId),
-                        kind = LocalSubtitleKind.ExternalText,
-                    )
-                is PlannedSubtitle.Track ->
-                    SubtitleActivationTarget(
-                        requestId = ++subtitleRequestId,
-                        itemId = sourcePlan.itemId,
-                        identity = SubtitleActivationIdentity.JellyfinTrack(requestedSubtitle.streamIndex),
-                        kind =
-                            when {
-                                requestedSubtitle.deliveryMethod == SubtitleDeliveryMethod.External ->
-                                    LocalSubtitleKind.ExternalText
-                                requestedSubtitle.kind == SubtitleKind.Bitmap -> LocalSubtitleKind.EmbeddedBitmap
-                                else -> LocalSubtitleKind.EmbeddedText
-                            },
-                    )
-                is PlannedSubtitle.Off, is PlannedSubtitle.Unavailable -> null
-            }
-        val plannedSubtitle =
-            when (requestedSubtitle) {
-                is PlannedSubtitle.OfflineSidecar ->
-                    requestedSubtitle.copy(
-                        activationTarget = checkNotNull(subtitleTarget),
-                    )
-                is PlannedSubtitle.LocalAsset -> requestedSubtitle.copy(activationTarget = subtitleTarget)
-                is PlannedSubtitle.Track -> requestedSubtitle.copy(activationTarget = subtitleTarget)
-                is PlannedSubtitle.Off, is PlannedSubtitle.Unavailable -> requestedSubtitle
-            }
-        return sourcePlan.copy(
-            audioActivationTarget = audioTarget,
-            selectedSubtitleStreamIndex =
-                sourcePlan.selectedSubtitleStreamIndex.takeUnless {
-                    requestedSubtitle is PlannedSubtitle.LocalAsset ||
-                        requestedSubtitle is PlannedSubtitle.OfflineSidecar
-                },
-            subtitleActivationTarget = subtitleTarget,
-            plannedSubtitle = plannedSubtitle,
-        )
+        val planWithAudio = sourcePlan.copy(audioActivationTarget = audioTarget)
+        // Offline has no Encode recovery. Off and unavailable tracks consume no activation ID.
+        return when (sourcePlan.plannedSubtitle) {
+            PlannedSubtitle.Off, is PlannedSubtitle.Unavailable -> planWithAudio.copy(subtitleActivationTarget = null)
+            else ->
+                planWithAudio.withSubtitleActivationTarget(
+                    requestId = ++subtitleRequestId,
+                    itemId = sourcePlan.itemId,
+                    selectedSubtitleIsExternal = false,
+                    matchLocalFileToPlan = true,
+                )
+        }
     }
 
     private fun applyOfflineSelections(
@@ -656,13 +658,30 @@ class TvOfflinePlaybackPresenter(
         reduce(TvOfflinePlaybackChange.Projected(projectedState))
     }
 
-    private fun publishFailure(error: PlaybackError) {
+    private fun publishFailure(
+        error: PlaybackError,
+        exception: Throwable? = null,
+    ) {
+        tvPlaybackDiagnosticLogger.w {
+            formatPlaybackDiagnostic(
+                PlaybackDiagnostic(
+                    stage = PlaybackDiagnosticStage.Prepare,
+                    event = PlaybackDiagnosticEvent.Failed,
+                    platform = PlaybackDiagnosticPlatform.TvOs,
+                    requestedBackend = PlayerBackend.VlcKit,
+                    streamMode = StreamMode.Offline,
+                    errorCategory = error,
+                    exceptionType = exception?.playbackExceptionType(),
+                ),
+            )
+        }
         reduce { TvOfflinePlaybackChange.Failed(installedController != null, playerIdentity, error) }
     }
 
     private fun releaseController() {
         val owned = ownedController
         ownedController = null
+        bindDiagnostics()
         val controller = owned?.controller ?: return
         controller.stop()
         controller.release()
@@ -851,27 +870,6 @@ private sealed interface TvOfflinePersistenceCommand {
     ) : TvOfflinePersistenceCommand
 
     data object Close : TvOfflinePersistenceCommand
-}
-
-private class TvOfflineControllerCandidateOwner {
-    private var controller: PlayerController? = null
-
-    fun acquire(candidate: PlayerController) {
-        check(controller == null) { "Offline controller candidate is already owned." }
-        controller = candidate
-    }
-
-    fun transferTo(block: (PlayerController) -> Unit) {
-        val candidate = checkNotNull(controller) { "Offline controller candidate is not owned." }
-        block(candidate)
-        controller = null
-    }
-
-    fun releaseUntransferred() {
-        val candidate = controller
-        controller = null
-        candidate?.release()
-    }
 }
 
 private const val OFFLINE_PROGRESS_INTERVAL_MS = 5_000L

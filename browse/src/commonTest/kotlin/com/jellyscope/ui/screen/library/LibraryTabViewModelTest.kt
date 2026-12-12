@@ -5,6 +5,7 @@ package com.jellyscope.ui.screen.library
 import com.jellyscope.core.data.local.LibraryViewPreferencesStore
 import com.jellyscope.core.data.repository.MediaRepository
 import com.jellyscope.core.domain.action.SetLastLibraryIdAction
+import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.core.domain.model.FindQuery
 import com.jellyscope.core.domain.model.FindResults
 import com.jellyscope.core.domain.model.Library
@@ -239,6 +240,7 @@ private class FakeLibrariesRepository(
     ): Result<PlaybackInfo> = unused()
 
     override suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit> = unused()

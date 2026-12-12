@@ -430,6 +430,7 @@ internal class FakeTvMediaRepository(
     }
 
     override suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit> {
@@ -438,6 +439,7 @@ internal class FakeTvMediaRepository(
     }
 
     override suspend fun setFavorite(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         favorite: Boolean,
     ): Result<Unit> {

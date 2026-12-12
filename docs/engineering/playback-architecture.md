@@ -53,6 +53,16 @@ owns Compose presentation. Root DI binds implementations.
 
 ## 5. Platform and backend ownership
 
+Create an empty `PlayerControllerCandidate` before dispatching construction.
+Register the controller inside the factory block so cancellation on the
+return to Main cannot lose it. The host takes ownership after installation
+succeeds. The caller releases any untransferred controller in `finally`.
+
+Compose and tvOS use `SeekReplacementState` to retain the original Stop
+position and replay the newest held seek. They share subtitle activation
+and `SegmentAutoSkip` decisions. Each host admits the request, validates the
+plan, installs the replacement and settles reporting and recovery in order.
+
 Share identical decisions in a tested `commonMain` kernel. Controllers own
 native verbs, event wiring, play intent, timing, offline leases and lifecycle.
 Use `RetrySelectionPolicy` for the

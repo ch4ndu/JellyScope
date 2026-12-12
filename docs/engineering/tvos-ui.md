@@ -82,7 +82,9 @@ watched status. Accept person and filter-only queries. Typing clears person
 selection and keeps questionnaire filters. All, Movies, Shows and Episodes
 select cached sections. Retain query, filters, results, focus and navigation
 across detail/player return and tab changes. Record recents per account on
-submit, recent selection or person selection. Filter edits add no blank recents.
+submit, recent selection or person selection. Typing and filter changes
+replace the search while accepted history writes stay ordered. Clear
+invalidates older writes. Filter edits add no blank recents.
 Keep useful results and offer Retry after failure.
 
 ### Image quality
@@ -133,6 +135,9 @@ device-wide Player Clock setting (read at playback start) is on.
 Progress updates do not steal focus or rebuild AVKit menus. Controls expose
 speed, supported subtitle style, AVKit video sizing and sanitized diagnostics.
 Timing and VLC video sizing are explicitly unavailable.
+
+When VLC reloads a downloaded subtitle, keep the latest accepted audio,
+speed, position and play or pause choice. Apply them after preparation.
 
 ### OpenSubtitles
 

@@ -32,6 +32,12 @@ owners and the [user guides](../USAGE.md) for usage instructions.
 
 ### Replace a backend in the player
 
+Retire controller observations before release. Compose groups diagnostics,
+frame measurements, video output, transitions and volume under one lifetime.
+Playback reporting drains separately. tvOS reconnects diagnostics to the
+new controller only while the panel is visible. Capture failure facts on
+Main and check the owner after capability lookup.
+
 - For an eligible remote session, preflight an explicit switch with a
   clean target plan while the
   original controller, playback and reporting remain installed. Carry

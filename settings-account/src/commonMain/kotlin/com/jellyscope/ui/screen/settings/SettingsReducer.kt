@@ -36,17 +36,11 @@ internal sealed interface SettingsChange {
 
     data object LogoutPreviewStarted : SettingsChange
 
-    data object LogoutPreviewFailed : SettingsChange
-
     data class LogoutPreviewLoaded(
         val preview: DownloadRemovalPreview,
     ) : SettingsChange
 
     data object LogoutStopped : SettingsChange
-
-    data object LogoutConfirmed : SettingsChange
-
-    data object LogoutDismissed : SettingsChange
 
     data object LogoutStarted : SettingsChange
 
@@ -219,7 +213,6 @@ internal fun reduceSettings(
                 }
             }
         SettingsChange.LogoutPreviewStarted -> current.copy(isLoggingOut = true, isLoadingLogoutRemovalPreview = true)
-        SettingsChange.LogoutPreviewFailed -> current.copy(isLoggingOut = false, isLoadingLogoutRemovalPreview = false)
         is SettingsChange.LogoutPreviewLoaded ->
             with(change) {
                 current.copy(
@@ -228,15 +221,12 @@ internal fun reduceSettings(
                     logoutRemovalPreview = preview,
                 )
             }
-        SettingsChange.LogoutStopped -> current.copy(isLoggingOut = false)
-        SettingsChange.LogoutConfirmed -> current.copy(isLoggingOut = true, logoutRemovalPreview = null)
-        SettingsChange.LogoutDismissed ->
+        SettingsChange.LogoutStarted, SettingsChange.LogoutStopped ->
             current.copy(
-                isLoggingOut = false,
+                isLoggingOut = change == SettingsChange.LogoutStarted,
                 isLoadingLogoutRemovalPreview = false,
                 logoutRemovalPreview = null,
             )
-        SettingsChange.LogoutStarted -> current.copy(isLoggingOut = true)
         SettingsChange.DeviceRefreshStarted ->
             current.copy(
                 isRefreshingPlayerDevicePolicy = true,

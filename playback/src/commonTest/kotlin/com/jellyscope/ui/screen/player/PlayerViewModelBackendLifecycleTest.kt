@@ -433,6 +433,34 @@ class PlayerViewModelBackendLifecycleTest {
         }
 
     @Test
+    fun explicitDisposeIgnoresLateControllerAndDeviceSettingsUpdates() =
+        runPlayerViewModelTest {
+            val controller = FakeVolumePlayerController(confirmInitialAudio = true)
+            val deviceSettings = FakePlayerDeviceSettingsStore(PlayerDeviceSettings(matchDisplayRefreshRate = true))
+            val viewModel =
+                playerFixture(
+                    volumeController = controller,
+                    playerDeviceSettingsStore = deviceSettings,
+                ).viewModel
+            runCurrent()
+
+            viewModel.dispose()
+            val content = assertIs<PlayerUiState.Content>(viewModel.state.value)
+            val diagnostics = viewModel.runtimeDiagnostics.value
+            assertEquals(PlayerVolumeState(), content.volumeControl)
+            assertTrue(viewModel.matchDisplayRefreshRate.value)
+
+            controller.volumeStateFlow.value = PlayerVolumeState(volumePercent = 23)
+            controller.runtimeDiagnosticsFlow.value = diagnostics.copy(videoWidth = 1280)
+            deviceSettings.setSettings(PlayerDeviceSettings(matchDisplayRefreshRate = false))
+            runCurrent()
+
+            assertSame(content, viewModel.state.value)
+            assertEquals(diagnostics, viewModel.runtimeDiagnostics.value)
+            assertTrue(viewModel.matchDisplayRefreshRate.value)
+        }
+
+    @Test
     fun publishesVolumeControlAndDelegatesVolumeActions() =
         runPlayerViewModelTest {
             try {

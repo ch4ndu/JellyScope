@@ -10,6 +10,7 @@ import com.jellyscope.core.data.repository.SessionRepository
 import com.jellyscope.core.domain.action.AddRecentSearchAction
 import com.jellyscope.core.domain.action.ClearRecentSearchesAction
 import com.jellyscope.core.domain.action.SessionRemovalAuthorization
+import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.core.domain.model.FindQuery
 import com.jellyscope.core.domain.model.FindResults
 import com.jellyscope.core.domain.model.JellyfinImageUrlBuilder
@@ -599,6 +600,7 @@ private class RecordingMediaRepository(
     }
 
     override suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit> = Result.success(Unit)

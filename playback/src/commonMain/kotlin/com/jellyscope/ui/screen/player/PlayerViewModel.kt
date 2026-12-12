@@ -41,6 +41,7 @@ import com.jellyscope.core.domain.playback.BackendSourceDescriptor
 import com.jellyscope.core.domain.playback.Chapter
 import com.jellyscope.core.domain.playback.DEFAULT_PLAYBACK_SPEED
 import com.jellyscope.core.domain.playback.DeviceProfileProvider
+import com.jellyscope.core.domain.playback.DisplacedRecoveryLineage
 import com.jellyscope.core.domain.playback.EmbeddedAudioSelection
 import com.jellyscope.core.domain.playback.EmbeddedSubtitleSelection
 import com.jellyscope.core.domain.playback.LocalSubtitleKind
@@ -84,6 +85,7 @@ import com.jellyscope.core.domain.playback.PlaybackQualityCapOrigin
 import com.jellyscope.core.domain.playback.PlaybackQualityMode
 import com.jellyscope.core.domain.playback.PlaybackQualityPolicy
 import com.jellyscope.core.domain.playback.PlaybackRecoveryDecision
+import com.jellyscope.core.domain.playback.PlaybackRecoveryIntent
 import com.jellyscope.core.domain.playback.PlaybackRuntimeDiagnostics
 import com.jellyscope.core.domain.playback.PlaybackSessionRecoveryDecision
 import com.jellyscope.core.domain.playback.PlaybackSessionRecoveryInput
@@ -96,10 +98,12 @@ import com.jellyscope.core.domain.playback.PlaybackTransitionReason
 import com.jellyscope.core.domain.playback.PlayerBackend
 import com.jellyscope.core.domain.playback.PlayerBackendPlatform
 import com.jellyscope.core.domain.playback.PlayerController
+import com.jellyscope.core.domain.playback.PlayerControllerCandidate
 import com.jellyscope.core.domain.playback.PlayerStillWatchingAutomaticAdvance
 import com.jellyscope.core.domain.playback.PlayerStillWatchingState
 import com.jellyscope.core.domain.playback.PlayerVolumeController
-import com.jellyscope.core.domain.playback.PlayerVolumeState
+import com.jellyscope.core.domain.playback.SeekReplacementState
+import com.jellyscope.core.domain.playback.SegmentAutoSkip
 import com.jellyscope.core.domain.playback.SoftwarePlaybackProgress
 import com.jellyscope.core.domain.playback.SoftwarePlaybackProgressOutcome
 import com.jellyscope.core.domain.playback.SoftwarePlaybackRecoveryDecision
@@ -116,10 +120,14 @@ import com.jellyscope.core.domain.playback.SubtitleSelectionKey
 import com.jellyscope.core.domain.playback.SubtitleStyle
 import com.jellyscope.core.domain.playback.SubtitleTrackOption
 import com.jellyscope.core.domain.playback.TrickplayInfo
+import com.jellyscope.core.domain.playback.VideoOutputObservation
 import com.jellyscope.core.domain.playback.audioOptions
 import com.jellyscope.core.domain.playback.canRejectPlaybackChange
 import com.jellyscope.core.domain.playback.currentSegment
 import com.jellyscope.core.domain.playback.defaultSubtitleStreamIndex
+import com.jellyscope.core.domain.playback.isExternalSubtitle
+import com.jellyscope.core.domain.playback.jellyfinSubtitleTarget
+import com.jellyscope.core.domain.playback.localKind
 import com.jellyscope.core.domain.playback.millisecondsToTicks
 import com.jellyscope.core.domain.playback.offlineControllerFallbackAllowed
 import com.jellyscope.core.domain.playback.playerQualityOptions
@@ -129,6 +137,7 @@ import com.jellyscope.core.domain.playback.preferredSubtitleStreamIndex
 import com.jellyscope.core.domain.playback.qualityOptions
 import com.jellyscope.core.domain.playback.resolveOfflinePlaybackBackend
 import com.jellyscope.core.domain.playback.resolvePlayerBackend
+import com.jellyscope.core.domain.playback.resolveSelectedSubtitleMediaStream
 import com.jellyscope.core.domain.playback.strongestPendingRecoveryTrigger
 import com.jellyscope.core.domain.playback.subtitleKind
 import com.jellyscope.core.domain.playback.subtitleOptions
@@ -136,6 +145,7 @@ import com.jellyscope.core.domain.playback.thresholdClass
 import com.jellyscope.core.domain.playback.toBitrateConstraint
 import com.jellyscope.core.domain.playback.unambiguousAudioStreamIndexes
 import com.jellyscope.core.domain.playback.withReplacementSeekTarget
+import com.jellyscope.core.domain.playback.withSubtitleActivationTarget
 import com.jellyscope.core.domain.usecase.GetChronologicalEpisodeQueueUseCase
 import com.jellyscope.core.domain.usecase.GetItemDetailUseCase
 import com.jellyscope.core.domain.usecase.GetItemsByIdsUseCase
@@ -174,6 +184,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -324,7 +335,7 @@ class PlayerViewModel(
             },
         )
     private var autoplayGeneration = 0L
-    private val autoSkippedSegmentKeys = mutableSetOf<String>()
+    private val segmentAutoSkip = SegmentAutoSkip()
 
     // Prevents controller emissions from republishing the outgoing item.
     private var queueSwitchInFlight = false
@@ -344,17 +355,9 @@ class PlayerViewModel(
     // The replan request generation and target of the Audio recovery request that actually launched.
     private var audioRecoveryRequestGeneration: Long? = null
     private var audioRecoveryRequestTarget: AudioActivationTarget? = null
-    private var seekReplacement = PlayerSeekReplacementState()
-    private var displacedRecovery = PlayerDisplacedRecoveryLineage()
+    private var seekReplacement = SeekReplacementState()
+    private var displacedRecovery = DisplacedRecoveryLineage()
     private var installedReportingStopped = false
-
-    private data class TrackChangeProposal(
-        val operation: PlayerPlaybackChangeOperation,
-        val audioStreamIndex: Int?,
-        val subtitleStreamIndex: Int?,
-        val subtitleSelection: SubtitleSelectionIntent,
-        val localAsset: LocalSubtitleAsset?,
-    )
 
     private var desiredPlayWhenReady = true
     private var playbackIntentRevision = 0L
@@ -392,11 +395,8 @@ class PlayerViewModel(
     private var explicitAudioStreamIndex: Int? = null
     private var stillWatchingState = PlayerStillWatchingState()
     private var reportingJob: Job? = null
-    private var runtimeDiagnosticsJob: Job? = null
-    private var droppedFrameMeasurementsJob: Job? = null
-    private var videoOutputObservationsJob: Job? = null
-    private var playbackTransitionObservationsJob: Job? = null
-    private var volumeStateJob: Job? = null
+    private var controllerObservations: PlayerControllerObservations? = null
+    private var recordedFailurePrepareEpoch: Long? = null
     private var playlistMetadataJob: Job? = null
     private var derivedEpisodeQueueJob: Job? = null
     private var queueSwitchJob: Job? = null
@@ -422,7 +422,6 @@ class PlayerViewModel(
 
     // Launch generation of a startup prepare or same-plan Retry still establishing its install; callbacks wait for it.
     private var startupPrepareGeneration: Long? = null
-    private var volumeControl: PlayerVolumeState? = (playerController as? PlayerVolumeController)?.volumeState?.value
 
     private var playbackGuidance: PlaybackHealthGuidance? = null
     private var lastHealthSignal: PlaybackHealthSignalKind? = null
@@ -520,24 +519,16 @@ class PlayerViewModel(
             playbackState = _playbackState,
         )
 
-    init {
-        observePlayerDeviceSettings()
-        observeRuntimeDiagnostics()
-        observeVolumeState()
-        observeTimingState()
-        load()
-    }
-
-    private fun observePlayerDeviceSettings() {
+    private val deviceSettingsJob =
         viewModelScope.launch {
             observePlayerDeviceSettingsUseCase().collect { settings ->
-                _matchDisplayRefreshRate.value = settings.matchDisplayRefreshRate
+                if (isActive && !disposed) _matchDisplayRefreshRate.value = settings.matchDisplayRefreshRate
             }
         }
-    }
 
-    private fun observeTimingState() {
-        timingCoordinator.observe()
+    init {
+        observeController()
+        load()
     }
 
     fun accept(intent: PlayerIntent) {
@@ -703,10 +694,8 @@ class PlayerViewModel(
         if (_softwarePlaybackRecovery.value != null) return
         val target = positionMs.coerceAtLeast(0L)
         if (installationAttempt != null) {
-            if (seekReplacement.targetMs != null) {
-                seekReplacement = seekReplacement.queueLatest(target)
-                publishContent()
-            }
+            seekReplacement = seekReplacement.queueDuringInstallation(target) ?: return
+            publishContent()
             return
         }
         if (queueSwitchInFlight) return
@@ -729,25 +718,21 @@ class PlayerViewModel(
         excludeSoftwarePlaybackProgress()
         restartPlaybackHealthEvidence(PlaybackHealthExclusionReason.Seek)
         settleRetryReporting()
-        val currentPlan = plan
-        val outsideTranscodedWindow =
-            playerController.transcodeSeekRestartsStream &&
-                currentPlan?.streamMode == StreamMode.Transcode &&
-                !isWithinTranscodedWindow(target, currentPlan)
-        // A proposal that displaced recovery cannot hand playback back to the unresolved stream.
-        if (outsideTranscodedWindow || (supersedesProposal && displacedRecovery.isDisplacing)) {
-            if (!wasHeld) {
-                val stopPositionMs = playerController.playbackState.value.positionMs
-                seekReplacement = seekReplacement.copy(stopPositionMs = stopPositionMs)
-            }
-            seekReplacement = seekReplacement.copy(targetMs = target)
+        seekReplacement =
+            seekReplacement.forSeek(
+                targetMs = target,
+                plan = plan,
+                playbackState = playerController.playbackState.value,
+                transcodeSeekRestartsStream = playerController.transcodeSeekRestartsStream,
+                displacedRecovery = supersedesProposal && displacedRecovery.isDisplacing,
+            )
+        if (seekReplacement.targetMs != null) {
             playbackHealthCoordinator.suspendForInstallation()
             playerController.pause()
             publishContent()
-            replanAtPosition(target, userSeek = true)
+            replanAtPosition(target, change = ReplanChange.Seek)
             return
         }
-        seekReplacement = seekReplacement.clearHold()
         playerController.seekTo(target)
         if (wasHeld && desiredPlayWhenReady) playerController.play()
         if (wasHeld) playbackHealthCoordinator.resumeAfterInstallation(playerController.playbackState.value)
@@ -757,15 +742,6 @@ class PlayerViewModel(
             isPaused = playerController.playbackState.value.status == PlaybackStatus.Paused,
             eventName = PlaybackProgressEvent.TimeUpdate,
         )
-    }
-
-    // Only the produced transcode window supports an in-stream seek.
-    private fun isWithinTranscodedWindow(
-        targetPositionMs: Long,
-        currentPlan: PlaybackPlan,
-    ): Boolean {
-        val bufferedAheadMs = playerController.playbackState.value.bufferedPositionMs
-        return targetPositionMs in currentPlan.startPositionMs..bufferedAheadMs
     }
 
     private fun retry() {
@@ -1012,7 +988,7 @@ class PlayerViewModel(
         allowCurrentTargetRetry: Boolean,
         launchOptions: PlayerLaunchOptions?,
     ): Boolean {
-        seekReplacement = PlayerSeekReplacementState()
+        seekReplacement = SeekReplacementState()
 
         if (!isKidsSingleAsset || !canAcceptPlaybackStart()) {
             return false
@@ -1289,16 +1265,15 @@ class PlayerViewModel(
         }
     }
 
-    // Auto-skip fires once per segment identity in each item session.
     private fun maybeAutoSkipSegment(enrichedPlaybackState: PlaybackState) {
-        if (enrichedPlaybackState.status != PlaybackStatus.Playing || queueSwitchInFlight) return
-        // A pending replacement can rewind the skip. Leave the key for a later playing tick.
-        if (backendSwitchInProgress || replanJob?.isActive == true) return
-        val segment = enrichedPlaybackState.currentSegment ?: return
-        if (activePlaybackPreferences.policyFor(segment.type) != SegmentSkipPolicy.AutoSkip) return
-        val key = "${segment.type.name}:${segment.startTicks}:${segment.endTicks}"
-        if (!autoSkippedSegmentKeys.add(key)) return
-        seekTo(segment.endMs)
+        val target =
+            segmentAutoSkip.takeTargetMs(
+                status = enrichedPlaybackState.status,
+                segment = enrichedPlaybackState.currentSegment,
+                preferences = activePlaybackPreferences,
+                replacementPending = queueSwitchInFlight || backendSwitchInProgress || replanJob?.isActive == true,
+            ) ?: return
+        seekTo(target)
     }
 
     private fun skipCurrentSegment() {
@@ -1374,7 +1349,7 @@ class PlayerViewModel(
     }
 
     private fun performStop(stopController: Boolean) {
-        seekReplacement = PlayerSeekReplacementState()
+        seekReplacement = SeekReplacementState()
 
         recoveryClosedByStop = true
         clearSoftwarePlaybackRecovery(SoftwarePlaybackRecoveryDecision.Stopped)
@@ -1575,8 +1550,8 @@ class PlayerViewModel(
         }
         if (currentPlan.streamMode != StreamMode.DirectPlay) {
             replanAtCurrentPosition(
-                trackProposal =
-                    TrackChangeProposal(
+                proposal =
+                    ReplanChange.Track(
                         PlayerPlaybackChangeOperation.Audio,
                         streamIndex,
                         requestedSubtitleStreamIndex,
@@ -1908,8 +1883,8 @@ class PlayerViewModel(
         } else {
             publishContent(pickerVisible = PlayerPicker.None)
             replanAtCurrentPosition(
-                trackProposal =
-                    TrackChangeProposal(
+                proposal =
+                    ReplanChange.Track(
                         PlayerPlaybackChangeOperation.Subtitle,
                         requestedAudioStreamIndex,
                         streamIndex,
@@ -1978,8 +1953,8 @@ class PlayerViewModel(
                 }
                 replanJob = null
                 replanAtCurrentPosition(
-                    trackProposal =
-                        TrackChangeProposal(
+                    proposal =
+                        ReplanChange.Track(
                             PlayerPlaybackChangeOperation.Subtitle,
                             requestedAudioStreamIndex,
                             null,
@@ -2000,7 +1975,7 @@ class PlayerViewModel(
         )
 
     private fun settleCancelledSeekHold(restorePlayback: Boolean = true) {
-        seekReplacement = PlayerSeekReplacementState()
+        seekReplacement = SeekReplacementState()
         if (!restorePlayback) return
         if (desiredPlayWhenReady) playerController.play() else playerController.pause()
         playbackHealthCoordinator.resumeAfterInstallation(playerController.playbackState.value)
@@ -2108,10 +2083,7 @@ class PlayerViewModel(
         proposedQualitySessionState: PlayerQualitySessionState,
         preserveRecoveryBudgetOnCommit: Boolean = false,
     ) {
-        replanAtCurrentPosition(
-            proposedQualitySessionState = proposedQualitySessionState,
-            preserveRecoveryBudgetOnQualityCommit = preserveRecoveryBudgetOnCommit,
-        )
+        replanAtCurrentPosition(ReplanChange.Quality(proposedQualitySessionState, preserveRecoveryBudgetOnCommit))
     }
 
     private fun dismissPlaybackActionNotice() {
@@ -2258,8 +2230,9 @@ class PlayerViewModel(
         timingCoordinator.reloadForCurrentTracks()
     }
 
+    /** Stops observation and queues final Stop and pending saves when the player leaves composition. */
     fun dispose() {
-        seekReplacement = PlayerSeekReplacementState()
+        seekReplacement = SeekReplacementState()
 
         recoveryClosedByStop = true
         externalLaunchEpoch += 1L
@@ -2275,16 +2248,8 @@ class PlayerViewModel(
         emitPlaybackHealthSummary()
         endPlaybackHealthSession()
         audioRecoveryTarget = null
-        reportingJob?.cancel()
-        reportingJob = null
-        runtimeDiagnosticsJob?.cancel()
-        runtimeDiagnosticsJob = null
-        droppedFrameMeasurementsJob?.cancel()
-        droppedFrameMeasurementsJob = null
-        videoOutputObservationsJob?.cancel()
-        videoOutputObservationsJob = null
-        playbackTransitionObservationsJob?.cancel()
-        playbackTransitionObservationsJob = null
+        deviceSettingsJob.cancel()
+        stopObservingController()
         localSubtitleAssetsJob?.cancel()
         timingCoordinator.dispose()
         saveSubtitleSelectionAction?.drainLatest()
@@ -2295,6 +2260,7 @@ class PlayerViewModel(
         queueSwitchJob = null
         activePlaybackTimelineFacts = null
         playlistMetadataJob?.cancel()
+        playlistMetadataJob = null
         derivedEpisodeQueueJob?.cancel()
         playbackReportingCoordinator.dispose(playerController.playbackState.value.positionMs)
         releaseOwnedPlayerController()
@@ -2337,7 +2303,7 @@ class PlayerViewModel(
         retainedKidsSelection: RetainedKidsPlaybackSelection? = null,
     ): Boolean {
         desiredPlayWhenReady = true
-        seekReplacement = PlayerSeekReplacementState()
+        seekReplacement = SeekReplacementState()
         userProposalGeneration = null
         displacedRecovery = displacedRecovery.copy(isDisplacing = false)
         if (!isKidsSingleAsset && currentOfflineDownloadId == null) {
@@ -2385,7 +2351,7 @@ class PlayerViewModel(
         trickplayByMediaSourceId = emptyMap()
         autoRecoveryState = autoRecoveryCoordinator.reset(launchGeneration, currentItemId, backend)
         pendingPictureInPictureRecoveryTrigger = null
-        autoSkippedSegmentKeys.clear()
+        segmentAutoSkip.reset()
         alternateBackendFallbackAttempted = false
         playbackSessionRecoveryState =
             playbackSessionRecoveryPolicy.reset(launchGeneration, currentItemId)
@@ -2984,7 +2950,8 @@ class PlayerViewModel(
                 ).withSubtitleActivationTarget(
                     requestId = activationRequestId,
                     itemId = itemId,
-                    selectedSubtitle = selectedSubtitleMediaStream(),
+                    selectedSubtitleIsExternal = selectedSubtitleMediaStream()?.isExternalSubtitle() == true,
+                    matchLocalFileToPlan = false,
                 ).copy(
                     playbackSpeed = playbackSpeed,
                     subtitleStyle = subtitleStyle,
@@ -3508,56 +3475,6 @@ class PlayerViewModel(
             replanRequestGeneration == requestGeneration &&
             isCurrentPlaybackLaunch(launchGeneration, itemId)
 
-    private fun ownsCurrentQualityProposal(
-        requestGeneration: Long,
-        launchGeneration: Long,
-        itemId: String,
-        controller: PlayerController,
-        installedPlan: PlaybackPlan?,
-    ): Boolean =
-        installedPlan != null &&
-            isCurrentReplan(requestGeneration, launchGeneration, itemId) &&
-            installationAttempt == null &&
-            playerController === controller &&
-            this.installedPlan === installedPlan
-
-    /**
-     * A failure handled across diagnostics capture may now belong to a replaced install. A held
-     * lock means the next owner has already been admitted; recovery queued behind it would take
-     * the lock from an admitted Kids launch.
-     */
-    private fun ownsCapturedControllerFailure(
-        controller: PlayerController,
-        launchGeneration: Long,
-        selectionGeneration: Long,
-        installedPlan: PlaybackPlan?,
-    ): Boolean =
-        !disposed &&
-            !recoveryClosedByStop &&
-            installationAttempt == null &&
-            !controllerInstallMutex.isLocked &&
-            offlineReprepareGeneration == null &&
-            playerController === controller &&
-            playbackLaunchGeneration == launchGeneration &&
-            selectedPlaybackGeneration == selectionGeneration &&
-            this.installedPlan === installedPlan
-
-    private fun preservesPlaybackForQualityFailure(
-        requestGeneration: Long,
-        launchGeneration: Long,
-        itemId: String,
-        controller: PlayerController,
-        installedPlan: PlaybackPlan?,
-    ): Boolean =
-        ownsCurrentQualityProposal(
-            requestGeneration = requestGeneration,
-            launchGeneration = launchGeneration,
-            itemId = itemId,
-            controller = controller,
-            installedPlan = installedPlan,
-        ) &&
-            controller.playbackState.value.status in playbackChangeActiveStatuses
-
     private fun commitQualityProposal(
         proposedQualitySessionState: PlayerQualitySessionState,
         preserveRecoveryBudget: Boolean,
@@ -3633,7 +3550,9 @@ class PlayerViewModel(
             .withSubtitleActivationTarget(
                 requestId = activationRequestId,
                 itemId = itemId,
-                selectedSubtitle = selectedSubtitle.takeIf { playbackPlan.mediaSourceId == requestedMediaSourceId },
+                selectedSubtitleIsExternal =
+                    playbackPlan.mediaSourceId == requestedMediaSourceId && selectedSubtitle?.isExternalSubtitle() == true,
+                matchLocalFileToPlan = false,
             ).copy(
                 chapters = chapters,
                 trickplay =
@@ -3649,100 +3568,96 @@ class PlayerViewModel(
     }
 
     private fun observePlaybackState() {
-        if (reportingJob != null) {
-            return
-        }
+        val observations = controllerObservations ?: return
+        if (reportingJob != null || disposed) return
 
         // Register before starting: the body may run inline and reach an installer that captures reportingJob.
         val job =
             viewModelScope.launch(start = CoroutineStart.LAZY) {
-                // Edge handling is fast and idempotent; avoid child jobs per emission.
-                playerController.playbackState.collect { playbackState ->
-                    handlePlaybackState(playbackState)
+                observations.controller.playbackState.collect { playbackState ->
+                    if (isActive && observations.isActive) handlePlaybackState(playbackState)
                 }
             }
         reportingJob = job
         job.start()
     }
 
-    private fun observeRuntimeDiagnostics() {
-        runtimeDiagnosticsJob?.cancel()
-        droppedFrameMeasurementsJob?.cancel()
-        videoOutputObservationsJob?.cancel()
-        playbackTransitionObservationsJob?.cancel()
+    private fun observeController() {
+        if (disposed || !playerControllerFieldOwned) return
         val controller = playerController
         val controllerBackend = backend
+        val observations = PlayerControllerObservations(viewModelScope, controller, playbackHealthCoordinator)
+        controllerObservations = observations
         _runtimeDiagnostics.value = controller.runtimeDiagnostics.value
-        runtimeDiagnosticsJob =
-            viewModelScope.launch {
-                controller.runtimeDiagnostics.collect { diagnostics ->
-                    _runtimeDiagnostics.value = diagnostics
-                    maybeCompletePlaybackLaunch(controller, diagnostics)
-                    // Diagnostics only: renderer-target color never reaches planning, health or recovery.
-                    if (concreteControllerInstalled) {
-                        playerDiagnosticsRecorder.recordOutputColorIfChanged(
-                            playerDiagnosticContext(
-                                backend = controllerBackend,
-                                prepareSequence = diagnostics.prepareEpoch,
-                                runtimeDiagnostics = diagnostics,
-                            ),
-                        )
-                    }
+        observations.start(
+            onDiagnostics = { diagnostics ->
+                _runtimeDiagnostics.value = diagnostics
+                if (observations.isActive) maybeCompletePlaybackLaunch(controller, diagnostics)
+                // Renderer-target color is diagnostic only.
+                if (observations.isActive && concreteControllerInstalled) {
+                    playerDiagnosticsRecorder.recordOutputColorIfChanged(
+                        playerDiagnosticContext(
+                            backend = controllerBackend,
+                            prepareSequence = diagnostics.prepareEpoch,
+                            runtimeDiagnostics = diagnostics,
+                        ),
+                    )
                 }
-            }
-        droppedFrameMeasurementsJob =
-            viewModelScope.launch {
-                controller.droppedFrameMeasurements.collect { measurement ->
-                    playbackHealthCoordinator.recordDroppedFrameMeasurement(measurement)
+            },
+            onVideoOutput = { observation -> observeFirstVideoOutput(controller, observation) },
+            onVolumeChanged = {
+                if (state.value is PlayerUiState.Content) {
+                    publishContent(playbackState = playbackState.value)
                 }
-            }
-        videoOutputObservationsJob =
-            viewModelScope.launch {
-                controller.videoOutputObservations.collect { observation ->
-                    playbackHealthCoordinator.observeVideoOutput(observation)
-                    if (
-                        controller.videoOutputMeasurementCapabilities.isSupported &&
-                        observation.generation == firstVideoOutputState.expectedPrepareEpoch
-                    ) {
-                        val wasObserved = firstVideoOutputState.debug.state == PlaybackFirstVideoOutputState.Observed
-                        firstVideoOutputState =
-                            firstVideoOutputState.acceptReliablePositiveObservation(
-                                observationPrepareEpoch = observation.generation,
-                                isPresented = observation.presented,
-                                observedAtMs = observation.observedAtMs,
-                            )
-                        if (
-                            !wasObserved &&
-                            firstVideoOutputState.debug.state == PlaybackFirstVideoOutputState.Observed
-                        ) {
-                            playerDiagnosticsRecorder.recordFirstVideoOutput(
-                                context =
-                                    playerDiagnosticContext(
-                                        prepareSequence = firstVideoOutputState.expectedPrepareEpoch,
-                                    ),
-                                facts =
-                                    PlayerFirstVideoOutputDiagnosticFacts(
-                                        state = firstVideoOutputState.debug.state,
-                                        observed = true,
-                                        evidence = firstVideoOutputState.debug.evidence,
-                                    ),
-                            )
-                        }
-                        if (
-                            firstVideoOutputState.debug.state == PlaybackFirstVideoOutputState.Observed &&
-                            state.value is PlayerUiState.Content
-                        ) {
-                            publishContent(playbackState = playbackState.value)
-                        }
-                    }
-                }
-            }
-        playbackTransitionObservationsJob =
-            viewModelScope.launch {
-                controller.playbackTransitionObservations.collect { observation ->
-                    playbackHealthCoordinator.observePlaybackTransition(observation)
-                }
-            }
+            },
+        )
+        if (observations.isActive) timingCoordinator.observe()
+    }
+
+    /** An installer running inside reporting must finish the handoff before cancelling itself. */
+    private fun stopObservingController(installer: Job? = null): Job? {
+        val previousReportingJob = reportingJob
+        reportingJob = null
+        val observations = controllerObservations
+        controllerObservations = null
+        recordedFailurePrepareEpoch = null
+        observations?.cancel()
+        if (previousReportingJob != installer) previousReportingJob?.cancel()
+        return previousReportingJob
+    }
+
+    private fun observeFirstVideoOutput(
+        controller: PlayerController,
+        observation: VideoOutputObservation,
+    ) {
+        if (
+            !controller.videoOutputMeasurementCapabilities.isSupported ||
+            observation.generation != firstVideoOutputState.expectedPrepareEpoch
+        ) {
+            return
+        }
+        val wasObserved = firstVideoOutputState.debug.state == PlaybackFirstVideoOutputState.Observed
+        firstVideoOutputState =
+            firstVideoOutputState.acceptReliablePositiveObservation(
+                observationPrepareEpoch = observation.generation,
+                isPresented = observation.presented,
+                observedAtMs = observation.observedAtMs,
+            )
+        if (firstVideoOutputState.debug.state != PlaybackFirstVideoOutputState.Observed) return
+        if (!wasObserved) {
+            playerDiagnosticsRecorder.recordFirstVideoOutput(
+                context = playerDiagnosticContext(prepareSequence = firstVideoOutputState.expectedPrepareEpoch),
+                facts =
+                    PlayerFirstVideoOutputDiagnosticFacts(
+                        state = firstVideoOutputState.debug.state,
+                        observed = true,
+                        evidence = firstVideoOutputState.debug.evidence,
+                    ),
+            )
+        }
+        if (state.value is PlayerUiState.Content) {
+            publishContent(playbackState = playbackState.value)
+        }
     }
 
     private fun armSoftwarePlaybackRecovery() {
@@ -3774,24 +3689,6 @@ class PlayerViewModel(
                     evidence = firstVideoOutputState.debug.evidence,
                 ),
         )
-    }
-
-    private fun observeVolumeState() {
-        volumeStateJob?.cancel()
-        val volumeController = playerController as? PlayerVolumeController
-        volumeControl = volumeController?.volumeState?.value
-        if (volumeController == null) {
-            return
-        }
-        volumeStateJob =
-            viewModelScope.launch {
-                volumeController.volumeState.collect { state ->
-                    volumeControl = state
-                    if (this@PlayerViewModel.state.value is PlayerUiState.Content) {
-                        publishContent(playbackState = this@PlayerViewModel.playbackState.value)
-                    }
-                }
-            }
     }
 
     private fun restartPlaybackStateObservation() {
@@ -4020,23 +3917,8 @@ class PlayerViewModel(
                     operation = PlayerInstallationOperation.Controller,
                 )
             playbackHealthCoordinator.suspendForInstallation()
-            val previousReportingJob = reportingJob
-            val currentJob = currentCoroutineContext()[Job]
-            reportingJob = null
-            if (previousReportingJob != null && previousReportingJob != currentJob) {
-                previousReportingJob.cancel()
-            }
-            runtimeDiagnosticsJob?.cancel()
-            runtimeDiagnosticsJob = null
-            droppedFrameMeasurementsJob?.cancel()
-            droppedFrameMeasurementsJob = null
-            videoOutputObservationsJob?.cancel()
-            videoOutputObservationsJob = null
-            playbackTransitionObservationsJob?.cancel()
-            playbackTransitionObservationsJob = null
-            volumeStateJob?.cancel()
-            volumeStateJob = null
-            val candidateOwner = ControllerCandidateOwner()
+            val previousReportingJob = stopObservingController(installer = currentCoroutineContext()[Job])
+            val candidateOwner = PlayerControllerCandidate()
             try {
                 excludeSoftwarePlaybackProgress()
                 markPlaybackHealthExclusion(PlaybackHealthExclusionReason.BackendReplacement)
@@ -4046,7 +3928,7 @@ class PlayerViewModel(
                 val replacementController =
                     try {
                         withContext(workDispatcher) {
-                            constructPlayerController(resolvedBackend).also(candidateOwner::acquire)
+                            candidateOwner.acquire(constructPlayerController(resolvedBackend))
                         }
                     } catch (exception: CancellationException) {
                         throw exception
@@ -4067,7 +3949,7 @@ class PlayerViewModel(
                             throw exception
                         }
                         withContext(workDispatcher) {
-                            constructPlayerController(PlayerBackend.ExoPlayer).also(candidateOwner::acquire)
+                            candidateOwner.acquire(constructPlayerController(PlayerBackend.ExoPlayer))
                         }
                     }
                 val candidateBackend = replacementController.activeBackend
@@ -4129,9 +4011,7 @@ class PlayerViewModel(
                     } ?: return@withLock null
                 backendResolvedForSession = true
                 _playbackState.value = playerController.playbackState.value
-                observeRuntimeDiagnostics()
-                observeVolumeState()
-                observeTimingState()
+                observeController()
                 observePlaybackState()
                 previousReportingJob?.cancel()
                 drainStopRequestedDuringControllerInstall(stopController = true)
@@ -4148,10 +4028,12 @@ class PlayerViewModel(
             }
         }
 
-    private fun drainStopRequestedDuringControllerInstall(stopController: Boolean) {
-        if (!stopRequestedDuringControllerInstall) return
+    /** Returns true when this call consumed a deferred Stop, even if stopping runs callbacks inline. */
+    private fun drainStopRequestedDuringControllerInstall(stopController: Boolean): Boolean {
+        if (!stopRequestedDuringControllerInstall) return false
         stopRequestedDuringControllerInstall = false
         performStop(stopController)
+        return true
     }
 
     /**
@@ -4187,7 +4069,9 @@ class PlayerViewModel(
         playerControllerFieldOwned = false
         concreteControllerInstalled = false
         backendResolvedForSession = false
-        timingCoordinator.cancelLoad()
+        // Offline prepare failure and aborted transfers can release an already observed controller.
+        stopObservingController()
+        timingCoordinator.detachController()
         playerController.release()
     }
 
@@ -4251,7 +4135,7 @@ class PlayerViewModel(
 
     private fun abortBackendSwitchInstallation(
         switch: BackendSwitchSnapshot,
-        candidateOwner: ControllerCandidateOwner,
+        candidateOwner: PlayerControllerCandidate,
         replacementControllerTransferred: Boolean,
     ) {
         candidateOwner.releaseUntransferred()
@@ -4462,8 +4346,7 @@ class PlayerViewModel(
                 )
             playbackHealthCoordinator.suspendForInstallation()
             var previousReportingJob: Job? = null
-            val currentJob = currentCoroutineContext()[Job]
-            val candidateOwner = ControllerCandidateOwner()
+            val candidateOwner = PlayerControllerCandidate()
             var releasedHealthyController = false
             var replacementControllerTransferred = false
             var transactionSettled = false
@@ -4500,21 +4383,7 @@ class PlayerViewModel(
                     return@withLock false
                 }
 
-                previousReportingJob = reportingJob
-                reportingJob = null
-                if (previousReportingJob != null && previousReportingJob != currentJob) {
-                    previousReportingJob.cancel()
-                }
-                runtimeDiagnosticsJob?.cancel()
-                runtimeDiagnosticsJob = null
-                droppedFrameMeasurementsJob?.cancel()
-                droppedFrameMeasurementsJob = null
-                videoOutputObservationsJob?.cancel()
-                videoOutputObservationsJob = null
-                playbackTransitionObservationsJob?.cancel()
-                playbackTransitionObservationsJob = null
-                volumeStateJob?.cancel()
-                volumeStateJob = null
+                previousReportingJob = stopObservingController(installer = currentCoroutineContext()[Job])
                 excludeSoftwarePlaybackProgress()
                 markPlaybackHealthExclusion(PlaybackHealthExclusionReason.BackendReplacement)
                 reduce(PlayerChange.Loading)
@@ -4525,14 +4394,14 @@ class PlayerViewModel(
                 val replacementController =
                     try {
                         withContext(workDispatcher) {
-                            constructPlayerController(switch.targetBackend).also(candidateOwner::acquire)
+                            candidateOwner.acquire(constructPlayerController(switch.targetBackend))
                         }
                     } catch (exception: CancellationException) {
                         throw exception
                     } catch (_: Throwable) {
                         if (switch.targetBackend == switch.defaultBackend) throw BackendSwitchInstallationException()
                         withContext(workDispatcher) {
-                            constructPlayerController(switch.defaultBackend).also(candidateOwner::acquire)
+                            candidateOwner.acquire(constructPlayerController(switch.defaultBackend))
                         }
                     }
                 val actualBackend = replacementController.activeBackend
@@ -4632,9 +4501,7 @@ class PlayerViewModel(
                     return@withLock false
                 }
                 _playbackState.value = playerController.playbackState.value
-                observeRuntimeDiagnostics()
-                observeVolumeState()
-                observeTimingState()
+                observeController()
                 observePlaybackState()
                 if (!isCurrentBackendSwitch(switch) || stopRequestedDuringControllerInstall) {
                     abortBackendSwitchInstallation(
@@ -4812,6 +4679,7 @@ class PlayerViewModel(
     }
 
     private suspend fun handlePlaybackState(playbackState: PlaybackState) {
+        val observations = controllerObservations ?: return
         if (installationAttempt != null) return
         if (offlineReprepareGeneration != null) return
         // Stop closed recovery: drop this failure before publication or a suspending capture.
@@ -4819,10 +4687,15 @@ class PlayerViewModel(
         // Startup observes the current failure again once its prepare settles.
         if (startupPrepareGeneration != null && playbackState.status == PlaybackStatus.Failed) return
         // Failure capture suspends; capture the install authority it must still own afterwards.
-        val controllerAtState = playerController
         val launchGenerationAtState = playbackLaunchGeneration
         val selectionGenerationAtState = selectedPlaybackGeneration
         val installedPlanAtState = installedPlan
+        val failurePrepareEpoch =
+            if (playbackState.status == PlaybackStatus.Failed) {
+                observations.controller.runtimeDiagnostics.value.prepareEpoch
+            } else {
+                null
+            }
         val terminalStopPosition =
             if (seekReplacement.targetMs != null) {
                 seekReplacement.stopPositionMs ?: playbackState.positionMs
@@ -4837,6 +4710,7 @@ class PlayerViewModel(
             }
         val enrichedPlaybackState = visiblePlaybackState.withPlaybackMetadata().withReplacementSeekTarget(seekReplacement.targetMs)
         _playbackState.value = enrichedPlaybackState
+        if (!observations.isActive) return
         if (displacedRecovery.isDisplacing) {
             val audioResolved =
                 displacedRecovery.audioTarget == null ||
@@ -4845,7 +4719,7 @@ class PlayerViewModel(
                 displacedRecovery.subtitleTarget == null ||
                     (playbackState.subtitleActivation as? SubtitleActivationState.Active)?.target == displacedRecovery.subtitleTarget
             if (audioResolved && subtitleResolved) {
-                displacedRecovery = PlayerDisplacedRecoveryLineage()
+                displacedRecovery = DisplacedRecoveryLineage()
             }
         }
         if (seekReplacement.targetMs != null && playbackState.status != PlaybackStatus.Failed) {
@@ -4854,36 +4728,26 @@ class PlayerViewModel(
         }
         val installedAudioChanged = updateInstalledAudio(enrichedPlaybackState)
         recordTrackDiagnostics(enrichedPlaybackState)
-        if (observeSoftwarePlaybackRecovery(enrichedPlaybackState)) {
-            if (
-                enrichedPlaybackState.status == PlaybackStatus.Failed &&
-                !ownsCapturedControllerFailure(
-                    controller = controllerAtState,
-                    launchGeneration = launchGenerationAtState,
-                    selectionGeneration = selectionGenerationAtState,
-                    installedPlan = installedPlanAtState,
-                )
-            ) {
-                return
-            }
+        val softwareRecovery = observeSoftwarePlaybackRecovery(enrichedPlaybackState)
+        if (!softwareRecovery) playbackHealthCoordinator.observePlaybackState(enrichedPlaybackState)
+        if (!observations.isActive) return
+        if (
+            enrichedPlaybackState.status == PlaybackStatus.Failed &&
+            !captureControllerFailure(
+                observations = observations,
+                launchGeneration = launchGenerationAtState,
+                selectionGeneration = selectionGenerationAtState,
+                installedPlan = installedPlanAtState,
+                prepareEpoch = failurePrepareEpoch,
+            )
+        ) {
+            return
+        }
+        if (softwareRecovery) {
             publishContent(playbackState = enrichedPlaybackState)
             reportPlaybackState(enrichedPlaybackState)
             lastStatus = enrichedPlaybackState.status
             return
-        }
-        playbackHealthCoordinator.observePlaybackState(enrichedPlaybackState)
-        if (enrichedPlaybackState.status == PlaybackStatus.Failed) {
-            captureControllerFailure()
-            if (
-                !ownsCapturedControllerFailure(
-                    controller = controllerAtState,
-                    launchGeneration = launchGenerationAtState,
-                    selectionGeneration = selectionGenerationAtState,
-                    installedPlan = installedPlanAtState,
-                )
-            ) {
-                return
-            }
         }
 
         val completed = enrichedPlaybackState.status == PlaybackStatus.Completed
@@ -4982,12 +4846,37 @@ class PlayerViewModel(
         lastStatus = enrichedPlaybackState.status
     }
 
-    private suspend fun captureControllerFailure() {
-        val diagnosticsContext = playbackDiagnosticsContext ?: return
+    /** Returns whether this failure still owns recovery after the optional capability probe. */
+    private suspend fun captureControllerFailure(
+        observations: PlayerControllerObservations,
+        launchGeneration: Long,
+        selectionGeneration: Long,
+        installedPlan: PlaybackPlan?,
+        prepareEpoch: Long?,
+    ): Boolean {
+        // A held install lock already admits the next owner, including a waiting Kids launch.
+        fun ownsFailure(): Boolean =
+            admitsPlaybackSessionRecovery() &&
+                controllerObservations === observations &&
+                observations.isActive &&
+                playbackLaunchGeneration == launchGeneration &&
+                selectedPlaybackGeneration == selectionGeneration &&
+                this.installedPlan === installedPlan &&
+                observations.controller.runtimeDiagnostics.value.prepareEpoch == prepareEpoch
+
+        if (!ownsFailure()) return false
+        val diagnosticsContext = playbackDiagnosticsContext ?: return true
+        if (prepareEpoch != null && recordedFailurePrepareEpoch == prepareEpoch) return true
+        val failedBackend = backend
+        val source =
+            mediaStreams.toDiagnosticsSourceDescriptor(
+                container = selectedSourceContainer ?: plan?.container,
+                selectedAudioStreamIndex = installedAudioStreamIndex ?: requestedAudioStreamIndex,
+            )
         val capabilities =
             try {
                 withContext(workDispatcher) {
-                    deviceProfileProvider?.capabilities(backend)
+                    deviceProfileProvider?.capabilities(failedBackend)
                 }
             } catch (exception: CancellationException) {
                 throw exception
@@ -4995,15 +4884,15 @@ class PlayerViewModel(
                 null
             }
         currentCoroutineContext().ensureActive()
+        if (!ownsFailure()) return false
+        if (prepareEpoch != null && recordedFailurePrepareEpoch == prepareEpoch) return true
         diagnosticsContext.recordFailure(
-            backend = backend,
+            backend = failedBackend,
             capabilities = capabilities,
-            source =
-                mediaStreams.toDiagnosticsSourceDescriptor(
-                    container = selectedSourceContainer ?: plan?.container,
-                    selectedAudioStreamIndex = installedAudioStreamIndex ?: requestedAudioStreamIndex,
-                ),
+            source = source,
         )
+        recordedFailurePrepareEpoch = prepareEpoch
+        return true
     }
 
     private fun maybeCompleteRecoveredPlaybackGuidance() {
@@ -5044,13 +4933,12 @@ class PlayerViewModel(
         }
     }
 
-    private suspend fun observeSoftwarePlaybackRecovery(playbackState: PlaybackState): Boolean {
+    private fun observeSoftwarePlaybackRecovery(playbackState: PlaybackState): Boolean {
         val prompt = _softwarePlaybackRecovery.value
         if (prompt != null) {
             if (!prompt.switching && playbackState.status == PlaybackStatus.Playing) playerController.pause()
             if (playbackState.status == PlaybackStatus.Failed || playbackState.status == PlaybackStatus.Completed) {
                 _softwarePlaybackRecovery.value = prompt.copy(canSwitch = false, canContinue = false)
-                if (playbackState.status == PlaybackStatus.Failed) captureControllerFailure()
             }
             return true
         }
@@ -5239,7 +5127,7 @@ class PlayerViewModel(
                             allowVideoStreamCopy = false,
                             clientTrigger = PlaybackClientTrigger.PlayerFailureFallback,
                             bitrateConstraint = activePlaybackBitrateConstraint(),
-                            recoveryIntent = com.jellyscope.core.domain.playback.PlaybackRecoveryIntent.Compatibility,
+                            recoveryIntent = PlaybackRecoveryIntent.Compatibility,
                         ),
                     forcePlay = true,
                 )
@@ -5254,7 +5142,7 @@ class PlayerViewModel(
                         PlaybackInfoRequestPolicy(
                             clientTrigger = PlaybackClientTrigger.PlayerFailureFallback,
                             bitrateConstraint = PlaybackBitrateConstraint.AutoSessionLimit(decision.maxBitrateBps),
-                            recoveryIntent = com.jellyscope.core.domain.playback.PlaybackRecoveryIntent.Quality,
+                            recoveryIntent = PlaybackRecoveryIntent.Quality,
                         ),
                     forcePlay = true,
                 )
@@ -5476,7 +5364,7 @@ class PlayerViewModel(
                 replanAtPosition(
                     targetPositionMs = playbackState.positionMs,
                     requestPolicy = decision.requestPolicy,
-                    audioRecovery = decision.target,
+                    change = ReplanChange.AudioRecovery(decision.target),
                     pausedAtRequestOverride = pausedAtRequestOverride,
                 )
                 true
@@ -5495,8 +5383,7 @@ class PlayerViewModel(
                 replanAtPosition(
                     targetPositionMs = playbackState.positionMs,
                     requestPolicy = decision.requestPolicy,
-                    nonFatalSubtitleFallback = decision.target,
-                    subtitleFallbackGeneration = fallbackGeneration,
+                    change = ReplanChange.SubtitleFallback(decision.target, fallbackGeneration),
                     pausedAtRequestOverride = pausedAtRequestOverride,
                 )
                 true
@@ -5648,547 +5535,533 @@ class PlayerViewModel(
         }
     }
 
-    private fun replanAtCurrentPosition(
-        proposedQualitySessionState: PlayerQualitySessionState? = null,
-        preserveRecoveryBudgetOnQualityCommit: Boolean = false,
-        trackProposal: TrackChangeProposal? = null,
+    /** A proposal can retain healthy playback on rejection. Activation recoveries have their own failure rules. */
+    private sealed interface ReplanChange {
+        sealed interface Proposal : ReplanChange {
+            val operation: PlayerPlaybackChangeOperation
+        }
+
+        data object Seek : Proposal {
+            override val operation = PlayerPlaybackChangeOperation.Seek
+        }
+
+        class Quality(
+            val selection: PlayerQualitySessionState,
+            val preserveRecoveryBudget: Boolean,
+        ) : Proposal {
+            override val operation = PlayerPlaybackChangeOperation.Quality
+        }
+
+        class Track(
+            override val operation: PlayerPlaybackChangeOperation,
+            val audioStreamIndex: Int?,
+            val subtitleStreamIndex: Int?,
+            val subtitleSelection: SubtitleSelectionIntent,
+            val localAsset: LocalSubtitleAsset?,
+        ) : Proposal
+
+        class AudioRecovery(
+            val target: AudioActivationTarget,
+        ) : ReplanChange
+
+        class SubtitleFallback(
+            val target: SubtitleActivationTarget,
+            val generation: Long,
+        ) : ReplanChange
+    }
+
+    /** Main-confined ownership across planning, outgoing Stop and the installed plan handoff. */
+    private inner class ReplanAttempt(
+        private val generation: Long,
+        val change: ReplanChange?,
+        forcePlay: Boolean,
+        pausedAtRequestOverride: Boolean?,
     ) {
+        val controller = this@PlayerViewModel.playerController
+        private val outgoingPlan = installedPlan
+        val shouldPlay: Boolean
+
+        init {
+            val nativePaused = seekReplacement.targetMs == null && controller.playbackState.value.status == PlaybackStatus.Paused
+            shouldPlay = desiredPlayWhenReady && !(pausedAtRequestOverride ?: (nativePaused && !forcePlay))
+        }
+
+        val intentRevision = playbackIntentRevision
+        val proposalWasActive =
+            change is ReplanChange.Proposal &&
+                outgoingPlan != null &&
+                controller.playbackState.value.status in playbackChangeActiveStatuses
+        val itemId = currentItemId
+        val launchGeneration = playbackLaunchGeneration
+
+        fun isCurrent(): Boolean = isCurrentReplan(generation, launchGeneration, itemId)
+
+        fun ownsOutgoingPlan(): Boolean = isCurrent() && playerController === controller && installedPlan === outgoingPlan
+
+        fun ownsProposal(): Boolean = outgoingPlan != null && installationAttempt == null && ownsOutgoingPlan()
+
+        fun ownsReplacement(replacement: PlaybackPlan): Boolean =
+            isCurrent() && playerController === controller && installedPlan === replacement && admitsPlaybackSessionRecovery()
+
+        fun matchesSubtitleFallback(): Boolean {
+            val fallback = change as? ReplanChange.SubtitleFallback ?: return true
+            val target = fallback.target
+            return fallback.generation == subtitleFallbackGeneration &&
+                subtitleFallbackTarget == target &&
+                target.itemId == itemId &&
+                currentItemId == itemId &&
+                plan?.subtitleActivationTarget == target &&
+                (requestedSubtitleSelection as? SubtitleSelectionIntent.Track)?.streamIndex == target.streamIndex
+        }
+
+        // Reconsider a deferred Failed once, only while this Audio request still owns the slot.
+        fun releaseSilentAudioRecovery() {
+            if (change !is ReplanChange.AudioRecovery || audioRecoveryRequestGeneration != generation) return
+            clearAudioRecoveryRequest()
+            if (
+                isCurrent() &&
+                admitsPlaybackSessionRecovery() &&
+                playerController === controller &&
+                controller.playbackState.value.status == PlaybackStatus.Failed
+            ) {
+                restartPlaybackStateObservation()
+            }
+        }
+    }
+
+    private class ReplanSource(
+        val id: String,
+        val streams: List<PlaybackMediaStream>,
+        val container: String?,
+        val audioStreamIndex: Int?,
+        val subtitleSelection: SubtitleSelectionIntent,
+        val localAsset: SubtitleAsset.LocalFile?,
+        val selectedSubtitle: PlaybackMediaStream?,
+    )
+
+    private enum class ReplanInstallation {
+        Aborted,
+        PrepareFailed,
+        Installed,
+    }
+
+    private fun replanAtCurrentPosition(proposal: ReplanChange.Proposal? = null) {
         replanAtPosition(
             targetPositionMs = seekReplacement.targetMs ?: playerController.playbackState.value.positionMs,
-            proposedQualitySessionState = proposedQualitySessionState,
-            preserveRecoveryBudgetOnQualityCommit = preserveRecoveryBudgetOnQualityCommit,
-            trackProposal = trackProposal,
+            change = proposal,
         )
     }
 
-    // Fetch fresh PlaybackInfo and re-prepare at the target position.
     private fun replanAtPosition(
         targetPositionMs: Long,
         requestPolicy: PlaybackInfoRequestPolicy = PlaybackInfoRequestPolicy(),
         forcePlay: Boolean = false,
-        nonFatalSubtitleFallback: SubtitleActivationTarget? = null,
-        subtitleFallbackGeneration: Long? = null,
-        audioRecovery: AudioActivationTarget? = null,
-        proposedQualitySessionState: PlayerQualitySessionState? = null,
-        preserveRecoveryBudgetOnQualityCommit: Boolean = false,
+        change: ReplanChange? = null,
         pausedAtRequestOverride: Boolean? = null,
-        trackProposal: TrackChangeProposal? = null,
-        userSeek: Boolean = false,
     ) {
         if (installationAttempt != null) return
         invalidateBackendSwitch()
-        // Offline plans never enter the remote replan path.
         if (plan?.streamMode == StreamMode.Offline) return
-        val mediaSource = selectedMediaSourceId ?: return
-        val userChange = proposedQualitySessionState != null || trackProposal != null || userSeek
+        val sourceId = selectedMediaSourceId ?: return
+        val userChange = change is ReplanChange.Proposal
         if (userChange) captureUserChangeRecovery()
-        val qualitySessionForRequest = proposedQualitySessionState ?: qualitySession
-        val requestGeneration = ++replanRequestGeneration
-        userProposalGeneration = requestGeneration.takeIf { userChange }
-        // Every launched request takes the slot; only an Audio recovery records pending ownership.
-        audioRecoveryRequestGeneration = requestGeneration.takeIf { audioRecovery != null }
-        audioRecoveryRequestTarget = audioRecovery
-        val controllerAtRequest = playerController
-        val installedPlanAtRequest = installedPlan
-        val nativePausedAtRequest =
-            seekReplacement.targetMs == null && controllerAtRequest.playbackState.value.status == PlaybackStatus.Paused
-        val playbackShouldPlayAtRequest =
-            desiredPlayWhenReady &&
-                !(pausedAtRequestOverride ?: (nativePausedAtRequest && !forcePlay))
-        val playbackIntentRevisionAtRequest = playbackIntentRevision
-        val proposalWasActiveAtRequest =
-            userChange &&
-                installedPlanAtRequest != null &&
-                controllerAtRequest.playbackState.value.status in playbackChangeActiveStatuses
+        val proposedQuality = (change as? ReplanChange.Quality)?.selection
+        val quality = proposedQuality ?: qualitySession
+        val generation = ++replanRequestGeneration
+        userProposalGeneration = generation.takeIf { userChange }
+        audioRecoveryRequestGeneration = generation.takeIf { change is ReplanChange.AudioRecovery }
+        audioRecoveryRequestTarget = (change as? ReplanChange.AudioRecovery)?.target
+        val attempt = ReplanAttempt(generation, change, forcePlay, pausedAtRequestOverride)
         val target = targetPositionMs.coerceAtLeast(0L)
-        val effectiveRequestPolicy =
+        val policy =
             requestPolicy.copy(
                 backend = backend,
                 bitrateConstraint =
-                    requestPolicy.bitrateConstraint.takeUnless { constraint ->
-                        constraint == PlaybackBitrateConstraint.NoClientLimit
-                    } ?: proposedQualitySessionState
-                        ?.policy
-                        ?.toBitrateConstraint()
+                    requestPolicy.bitrateConstraint.takeUnless { it == PlaybackBitrateConstraint.NoClientLimit }
+                        ?: proposedQuality?.policy?.toBitrateConstraint()
                         ?: activePlaybackBitrateConstraint(),
+                diagnosticSessionSequence = playbackDiagnosticSession,
             )
-        val selectedSubtitle =
-            if (trackProposal != null) {
-                resolveSelectedSubtitleMediaStream(mediaStreams, trackProposal.subtitleStreamIndex)
-            } else {
-                selectedSubtitleMediaStream()
-            }
-        val selectedAudioStreamIndex = if (trackProposal != null) trackProposal.audioStreamIndex else requestedAudioStreamIndex
-        val subtitleSelection = trackProposal?.subtitleSelection ?: requestedSubtitleSelection
-        val localSubtitleAsset = (if (trackProposal != null) trackProposal.localAsset else requestedLocalSubtitleAsset)?.toPlaybackAsset()
-        val detailMediaStreams = mediaStreams
-        val sourceContainer = selectedSourceContainer
-        val replanItemId = currentItemId
-        val replanGeneration = playbackLaunchGeneration
-        val replanDiagnosticSession = playbackDiagnosticSession
-        val diagnosticContext = playerDiagnosticContext()
-        if (!userChange) {
-            autoplayGeneration += 1
-            excludeSoftwarePlaybackProgress()
-            markPlaybackHealthExclusion(PlaybackHealthExclusionReason.Replan)
-            if (nonFatalSubtitleFallback == null) {
-                invalidateSubtitleFallback()
-            }
-        }
-        val activationRequestId =
-            if (!userChange) {
-                nextSubtitleActivationRequestId()
-            } else {
+        val source = snapshotReplanSource(sourceId, change as? ReplanChange.Track)
+        val diagnostics = playerDiagnosticContext()
+        // Proposals consume an activation ID only after their response is accepted.
+        val activationId =
+            if (userChange) {
                 null
+            } else {
+                autoplayGeneration += 1
+                excludeSoftwarePlaybackProgress()
+                markPlaybackHealthExclusion(PlaybackHealthExclusionReason.Replan)
+                if (change !is ReplanChange.SubtitleFallback) invalidateSubtitleFallback()
+                nextSubtitleActivationRequestId()
             }
         replanJob?.cancel()
         replanJob =
             viewModelScope.launch {
-                // An Audio request that exits without installing or publishing a failure releases its
-                // ownership, then lets the collector re-evaluate a failure it deferred, once and only
-                // while no newer request owns the slot.
-                fun releaseSilentAudioRecovery() {
-                    if (audioRecovery == null || audioRecoveryRequestGeneration != requestGeneration) return
-                    clearAudioRecoveryRequest()
-                    if (
-                        isCurrentReplan(requestGeneration, replanGeneration, replanItemId) &&
-                        admitsPlaybackSessionRecovery() &&
-                        playerController === controllerAtRequest &&
-                        playerController.playbackState.value.status == PlaybackStatus.Failed
-                    ) {
-                        restartPlaybackStateObservation()
-                    }
-                }
                 if (installationAttempt != null) return@launch
-                if (forcePlay) {
-                    reduce(PlayerChange.Loading)
-                }
-                val correlatedRequestPolicy =
-                    effectiveRequestPolicy.copy(
-                        diagnosticSessionSequence = replanDiagnosticSession,
-                    )
-
-                val playbackPlan =
-                    try {
-                        withContext(workDispatcher) {
-                            playbackInfoPlanner.plan(
-                                session = session,
-                                itemId = replanItemId,
-                                mediaSourceId = mediaSource,
-                                startPositionTicks = millisecondsToTicks(target),
-                                audioStreamIndex = selectedAudioStreamIndex,
-                                detailMediaStreams = detailMediaStreams,
-                                subtitleSelection = subtitleSelection,
-                                localSubtitleAsset = localSubtitleAsset,
-                                maxStreamingBitrate = qualitySessionForRequest.maximumBitrateBps,
-                                qualityPolicy = qualitySessionForRequest.policy,
-                                qualityCapOrigin = qualitySessionForRequest.capOrigin,
-                                requestPolicy = correlatedRequestPolicy,
-                                // Preserve the known container in fallback diagnostics.
-                                sourceContainer = sourceContainer,
-                            )
-                        }
-                    } catch (exception: CancellationException) {
-                        throw exception
-                    } catch (exception: Throwable) {
-                        currentCoroutineContext().ensureActive()
-                        if (!isCurrentReplan(requestGeneration, replanGeneration, replanItemId)) return@launch
-                        playerDiagnosticsRecorder.recordPlannerAttemptFailure(
-                            context = diagnosticContext,
-                            facts =
-                                PlayerPlannerFailureDiagnosticFacts(
-                                    exception = exception,
-                                    requestPolicy = correlatedRequestPolicy,
-                                    qualityPolicy = qualitySessionForRequest.policy,
-                                    qualityCapOrigin = qualitySessionForRequest.capOrigin,
-                                    requestCapBitrateBps = qualitySessionForRequest.maximumBitrateBps,
-                                ),
-                        )
-                        val planningError = planningPlaybackError(exception)
-                        val canPreserveQualityFailure =
-                            userChange &&
-                                proposalWasActiveAtRequest &&
-                                canRejectPlaybackChange(
-                                    true,
-                                    !installedReportingStopped,
-                                    displacedRecovery.isDisplacing,
-                                    _state.value is PlayerUiState.Error,
-                                    controllerAtRequest.playbackState.value.status,
-                                ) &&
-                                preservesPlaybackForQualityFailure(
-                                    requestGeneration = requestGeneration,
-                                    launchGeneration = replanGeneration,
-                                    itemId = replanItemId,
-                                    controller = controllerAtRequest,
-                                    installedPlan = installedPlanAtRequest,
-                                )
-                        if (canPreserveQualityFailure && seekReplacement.targetMs != null) {
-                            seekReplacement = seekReplacement.clearHold()
-                            if (desiredPlayWhenReady) controllerAtRequest.play()
-                            playbackHealthCoordinator.resumeAfterInstallation(controllerAtRequest.playbackState.value)
-                        }
-                        val qualityFailurePreserved =
-                            canPreserveQualityFailure &&
-                                publishPlaybackChangeRejection(
-                                    operation =
-                                        trackProposal?.operation
-                                            ?: if (userSeek) PlayerPlaybackChangeOperation.Seek else PlayerPlaybackChangeOperation.Quality,
-                                    error = planningError,
-                                    context = diagnosticContext,
-                                )
-                        if (!qualityFailurePreserved && nonFatalSubtitleFallback != null) {
-                            if (
-                                isCurrentSubtitleFallback(
-                                    target = nonFatalSubtitleFallback,
-                                    generation = subtitleFallbackGeneration,
-                                    itemId = replanItemId,
-                                )
-                            ) {
-                                markSubtitleFallbackUnavailable(nonFatalSubtitleFallback)
-                            }
-                        } else if (!qualityFailurePreserved && audioRecovery != null) {
-                            if (audioRecoveryTarget == audioRecovery) {
-                                reduce(PlayerChange.Failed(PlayerUiState.Error(error = PlaybackError.UnsupportedMedia)))
-                            } else {
-                                releaseSilentAudioRecovery()
-                            }
-                        } else if (!qualityFailurePreserved) {
-                            reduce(PlayerChange.Failed(startupPlanningError(exception)))
-                        }
-                        if (!qualityFailurePreserved) {
-                            playerDiagnosticsRecorder.recordTerminalOutcome(
-                                context = playerDiagnosticContext(),
-                                facts =
-                                    PlayerTerminalDiagnosticFacts(
-                                        outcome = PlaybackTerminalOutcome.Failed,
-                                        error =
-                                            if (audioRecovery != null) {
-                                                PlaybackError.UnsupportedMedia
-                                            } else {
-                                                planningError
-                                            },
-                                        autoRecoveryTrigger = null,
-                                        recoveryDecision = null,
-                                    ),
-                            )
-                        }
-                        return@launch
-                    }
-
-                if (!isCurrentReplan(requestGeneration, replanGeneration, replanItemId)) return@launch
-
-                if (installationAttempt != null) return@launch
-
-                if (nonFatalSubtitleFallback != null) {
-                    if (
-                        !isCurrentSubtitleFallback(
-                            target = nonFatalSubtitleFallback,
-                            generation = subtitleFallbackGeneration,
-                            itemId = replanItemId,
-                        )
-                    ) {
-                        return@launch
-                    }
-                    val fallbackTrack = playbackPlan.plannedSubtitle as? PlannedSubtitle.Track
-                    if (
-                        fallbackTrack?.deliveryMethod != SubtitleDeliveryMethod.Encode ||
-                        fallbackTrack.streamIndex != nonFatalSubtitleFallback.streamIndex
-                    ) {
-                        playerDiagnosticsRecorder.recordDiagnostic(
-                            context = playerDiagnosticContext(),
-                            facts =
-                                PlayerDiagnosticFacts(
-                                    stage = PlaybackDiagnosticStage.Mapping,
-                                    event = PlaybackDiagnosticEvent.Failed,
-                                    trackKind = PlaybackDiagnosticTrackKind.Subtitle,
-                                ),
-                        )
-                        markSubtitleFallbackUnavailable(nonFatalSubtitleFallback)
-                        return@launch
-                    }
-                }
-                if (audioRecovery != null) {
-                    if (audioRecoveryTarget != audioRecovery || plan?.audioActivationTarget != audioRecovery) {
-                        releaseSilentAudioRecovery()
-                        return@launch
-                    }
-                    if (playbackPlan.streamMode == StreamMode.DirectPlay) {
-                        reduce(PlayerChange.Failed(PlayerUiState.Error(error = PlaybackError.UnsupportedMedia)))
-                        return@launch
-                    }
-                }
-
-                if (
-                    userChange &&
-                    !ownsCurrentQualityProposal(
-                        requestGeneration = requestGeneration,
-                        launchGeneration = replanGeneration,
-                        itemId = replanItemId,
-                        controller = controllerAtRequest,
-                        installedPlan = installedPlanAtRequest,
-                    )
-                ) {
-                    return@launch
-                }
-                val committedActivationRequestId = activationRequestId ?: nextSubtitleActivationRequestId()
-
-                val playbackPlanWithMetadata =
-                    enrichPlaybackPlan(
-                        playbackPlan = playbackPlan,
-                        requestedMediaSourceId = mediaSource,
-                        generation = replanGeneration,
-                        itemId = replanItemId,
-                        activationRequestId = committedActivationRequestId,
-                        selectedSubtitle = selectedSubtitle,
-                    ) ?: return@launch
-                if (
-                    nonFatalSubtitleFallback != null &&
-                    !isCurrentSubtitleFallback(
-                        target = nonFatalSubtitleFallback,
-                        generation = subtitleFallbackGeneration,
-                        itemId = replanItemId,
-                    )
-                ) {
-                    return@launch
-                }
-                if (!isCurrentReplan(requestGeneration, replanGeneration, replanItemId)) return@launch
-                currentCoroutineContext().ensureActive()
-                if (!isCurrentReplan(requestGeneration, replanGeneration, replanItemId)) return@launch
-                if (
-                    nonFatalSubtitleFallback != null &&
-                    !isCurrentSubtitleFallback(
-                        target = nonFatalSubtitleFallback,
-                        generation = subtitleFallbackGeneration,
-                        itemId = replanItemId,
-                    )
-                ) {
-                    return@launch
-                }
-                if (
-                    userChange &&
-                    !ownsCurrentQualityProposal(
-                        requestGeneration = requestGeneration,
-                        launchGeneration = replanGeneration,
-                        itemId = replanItemId,
-                        controller = controllerAtRequest,
-                        installedPlan = installedPlanAtRequest,
-                    )
-                ) {
-                    return@launch
-                }
-                // A same-item replan cannot stabilize a queue switch.
-                if (!isCurrentReplan(requestGeneration, replanGeneration, replanItemId)) return@launch
-                var prepareFailedSynchronously = false
-                val replacementInstalled =
-                    controllerInstallMutex.withLock {
-                        currentCoroutineContext().ensureActive()
-                        if (stopRequestedDuringControllerInstall) {
-                            drainStopRequestedDuringControllerInstall(stopController = true)
-                            return@withLock false
-                        }
-                        if (
-                            installationAttempt != null ||
-                            !isCurrentReplan(requestGeneration, replanGeneration, replanItemId) ||
-                            playerController !== controllerAtRequest ||
-                            installedPlan !== installedPlanAtRequest
-                        ) {
-                            return@withLock false
-                        }
-                        if (
-                            userChange &&
-                            !ownsCurrentQualityProposal(
-                                requestGeneration = requestGeneration,
-                                launchGeneration = replanGeneration,
-                                itemId = replanItemId,
-                                controller = controllerAtRequest,
-                                installedPlan = installedPlanAtRequest,
-                            )
-                        ) {
-                            return@withLock false
-                        }
-
-                        userProposalGeneration = null
-                        installationAttempt =
-                            PlayerInstallationAttempt(
-                                launchGeneration = replanGeneration,
-                                itemId = replanItemId,
-                                operation = PlayerInstallationOperation.Replan,
-                            )
-                        playbackHealthCoordinator.suspendForInstallation()
-                        try {
-                            installedReportingStopped = true
-                            playbackReportingCoordinator.stopNow(
-                                positionMs =
-                                    seekReplacement.stopPositionMs ?: controllerAtRequest.playbackState.value.positionMs,
-                            )
-                            currentCoroutineContext().ensureActive()
-                            if (stopRequestedDuringControllerInstall) {
-                                drainStopRequestedDuringControllerInstall(stopController = true)
-                                return@withLock false
-                            }
-                            if (
-                                !isCurrentReplan(requestGeneration, replanGeneration, replanItemId) ||
-                                playerController !== controllerAtRequest ||
-                                installedPlan !== installedPlanAtRequest
-                            ) {
-                                performStop(stopController = true)
-                                return@withLock false
-                            }
-                            // This owned install is a new attempt for a shown Error.
-                            if (_state.value is PlayerUiState.Error) reduce(PlayerChange.Loading)
-                            if (proposedQualitySessionState != null) {
-                                commitQualityProposal(
-                                    proposedQualitySessionState = proposedQualitySessionState,
-                                    preserveRecoveryBudget = preserveRecoveryBudgetOnQualityCommit,
-                                )
-                            }
-                            trackProposal?.takeIf { playbackPlanWithMetadata.mediaSourceId == mediaSource }?.let { proposal ->
-                                requestedAudioStreamIndex = proposal.audioStreamIndex
-                                if (proposal.operation == PlayerPlaybackChangeOperation.Audio) {
-                                    explicitAudioStreamIndex = proposal.audioStreamIndex
-                                }
-                                requestedSubtitleStreamIndex = proposal.subtitleStreamIndex
-                                requestedSubtitleSelection = proposal.subtitleSelection
-                                requestedLocalSubtitleAsset = proposal.localAsset
-                                if (proposal.operation == PlayerPlaybackChangeOperation.Audio) {
-                                    updateKidsTrackIntent(audioStreamIndex = proposal.audioStreamIndex)
-                                } else {
-                                    updateKidsTrackIntent(subtitleSelection = proposal.subtitleSelection)
-                                }
-                                if (proposal.operation == PlayerPlaybackChangeOperation.Subtitle) {
-                                    persistSubtitleSelection(proposal.subtitleSelection)
-                                    playerController.selectEmbeddedSubtitle(null)
-                                }
-                                rememberSelection(persistDurable = proposal.operation == PlayerPlaybackChangeOperation.Audio)
-                            }
-                            playbackChangeNotice = null
-                            displacedRecovery = displacedRecovery.copy(isDisplacing = false)
-                            // An accepted install settles any pending Audio ownership.
-                            clearAudioRecoveryRequest()
-                            installPlan(playbackPlanWithMetadata, resetReporting = true, stabilizesQueueSwitch = false)
-                            reduce(PlayerChange.SeekUnavailable)
-                            if (nonFatalSubtitleFallback != null) {
-                                subtitleFallbackTarget = null
-                            }
-                            loadTimingOffsets()
-                            currentCoroutineContext().ensureActive()
-                            if (stopRequestedDuringControllerInstall) {
-                                drainStopRequestedDuringControllerInstall(stopController = true)
-                                return@withLock false
-                            }
-                            playbackLaunchMarker = null
-                            excludeSoftwarePlaybackProgress()
-                            markPlaybackHealthExclusion(PlaybackHealthExclusionReason.Prepare)
-                            playerDiagnosticsRecorder.recordPrepareRequested(playerDiagnosticContext())
-                            playerController.prepare(playbackPlanWithMetadata)
-                            if (playerController.playbackState.value.status == PlaybackStatus.Failed) {
-                                installedPlan = null
-                                prepareFailedSynchronously = !stopRequestedDuringControllerInstall
-                                drainStopRequestedDuringControllerInstall(stopController = true)
-                                return@withLock false
-                            }
-                            installedPlan = playbackPlanWithMetadata
-                            playerController.runtimeDiagnostics.value.prepareEpoch
-                                ?.let(playbackHealthCoordinator::expectVideoOutput)
-                            armSoftwarePlaybackRecovery()
-                            armFirstVideoOutputState()
-                            playerDiagnosticsRecorder.recordPrepareDispatched(playerDiagnosticContext())
-                            applyInitialEmbeddedSelections(playbackPlanWithMetadata)
-                            if (stopRequestedDuringControllerInstall) {
-                                drainStopRequestedDuringControllerInstall(stopController = true)
-                                return@withLock false
-                            }
-                            if (playbackIntentRevision == playbackIntentRevisionAtRequest) {
-                                desiredPlayWhenReady = playbackShouldPlayAtRequest
-                            }
-                            if (desiredPlayWhenReady && seekReplacement.queuedTargetMs == null) {
-                                playerController.play()
-                            } else {
-                                playerController.pause()
-                            }
-                            if (seekReplacement.queuedTargetMs == null) {
-                                seekReplacement = seekReplacement.clearHold()
-                            }
-                            publishContent(pickerVisible = PlayerPicker.None)
-                            if (stopRequestedDuringControllerInstall) {
-                                drainStopRequestedDuringControllerInstall(stopController = true)
-                                false
-                            } else {
-                                true
-                            }
-                        } finally {
-                            finishControllerInstallation(replanGeneration)
-                        }
-                    }
-                if (replacementInstalled && seekReplacement.queuedTargetMs != null) {
-                    val newest = seekReplacement.queuedTargetMs
-                    seekReplacement = seekReplacement.copy(queuedTargetMs = null)
-                    val stopPositionMs = playerController.playbackState.value.positionMs
-                    seekReplacement = seekReplacement.copy(stopPositionMs = stopPositionMs)
-                    replanJob = null
-                    newest?.let { seekTo(it) }
-                    return@launch
-                }
-                if (replacementInstalled) {
-                    // The released lease can admit a waiter, Stop, queue switch or replacement controller,
-                    // so recovery credit needs this request to still own its accepted install.
-                    fun ownsInstalledReplacement(): Boolean =
-                        isCurrentReplan(requestGeneration, replanGeneration, replanItemId) &&
-                            playerController === controllerAtRequest &&
-                            installedPlan === playbackPlanWithMetadata &&
-                            admitsPlaybackSessionRecovery()
-                    var recoveryCreditArmed = false
-                    if (
-                        ownsInstalledReplacement() &&
-                        playerController.playbackState.value.status != PlaybackStatus.Failed
-                    ) {
-                        // Credit follows the caller's intent. A forced planner retry relabels only its internal
-                        // server request as Compatibility; the installed plan keeps the caller's intent.
-                        if (
-                            requestPolicy.recoveryIntent == com.jellyscope.core.domain.playback.PlaybackRecoveryIntent.Compatibility ||
-                            requestPolicy.clientTrigger == PlaybackClientTrigger.BackendFallback
-                        ) {
-                            pendingRecoveredPlaybackGuidanceItemId = replanItemId
-                            recoveryCreditArmed = true
-                        } else if (requestPolicy.recoveryIntent == com.jellyscope.core.domain.playback.PlaybackRecoveryIntent.Quality) {
-                            val installedLimit =
-                                playbackPlanWithMetadata.bitrateConstraint as? PlaybackBitrateConstraint.AutoSessionLimit
-                            if (installedLimit != null) {
-                                pendingRecoveredAutoQualityBps = installedLimit.bitrateBps
-                                recoveryCreditArmed = true
-                            }
-                        }
-                    }
-                    if (isCurrentReplan(requestGeneration, replanGeneration, replanItemId)) {
-                        maybeStartInstalledActivationFallback(controllerAtRequest, playbackPlanWithMetadata)
-                    }
-                    // A Failed published after prepare's check (e.g. by play) was dropped by the install guard.
-                    // The planned activation handoff keeps priority; if this request still owns the install,
-                    // restart observation so StateFlow redelivers the failure through ordinary recovery.
-                    if (
-                        ownsInstalledReplacement() &&
-                        playerController.playbackState.value.status == PlaybackStatus.Failed &&
-                        lastStatus != PlaybackStatus.Failed
-                    ) {
-                        restartPlaybackStateObservation()
-                        return@launch
-                    }
-                    // The install guard may have dropped this install's only Playing emission. Real controllers
-                    // publish Loading inside prepare, so a current Playing is newer than this install.
-                    if (
-                        recoveryCreditArmed &&
-                        ownsInstalledReplacement() &&
-                        _softwarePlaybackRecovery.value == null &&
-                        playerController.playbackState.value.status == PlaybackStatus.Playing
-                    ) {
-                        maybeCompleteRecoveredPlaybackGuidance()
-                    }
-                } else if (prepareFailedSynchronously) {
-                    // The install guard intentionally suppresses controller
-                    // publications until the replacement boundary is released.
-                    handlePlaybackState(playerController.playbackState.value)
+                if (forcePlay) reduce(PlayerChange.Loading)
+                val planned = planReplacement(attempt, source, target, quality, policy, diagnostics) ?: return@launch
+                val replacement = validateReplacement(attempt, source, planned, activationId) ?: return@launch
+                // Settle only after the installer releases its lock and resumes health observation.
+                when (installReplacement(attempt, source.id, replacement)) {
+                    ReplanInstallation.Aborted -> Unit
+                    ReplanInstallation.PrepareFailed -> handlePlaybackState(playerController.playbackState.value)
+                    ReplanInstallation.Installed -> settleReplacement(attempt, replacement, requestPolicy)
                 }
             }
+    }
+
+    private fun snapshotReplanSource(
+        sourceId: String,
+        proposal: ReplanChange.Track?,
+    ): ReplanSource {
+        // A proposed Off or local file deliberately clears the previous server stream.
+        val subtitleIndex = if (proposal != null) proposal.subtitleStreamIndex else requestedSubtitleStreamIndex
+        return ReplanSource(
+            id = sourceId,
+            streams = mediaStreams,
+            container = selectedSourceContainer,
+            audioStreamIndex = if (proposal != null) proposal.audioStreamIndex else requestedAudioStreamIndex,
+            subtitleSelection = proposal?.subtitleSelection ?: requestedSubtitleSelection,
+            localAsset = (if (proposal != null) proposal.localAsset else requestedLocalSubtitleAsset)?.toPlaybackAsset(),
+            selectedSubtitle = resolveSelectedSubtitleMediaStream(mediaStreams, subtitleIndex),
+        )
+    }
+
+    private suspend fun planReplacement(
+        attempt: ReplanAttempt,
+        source: ReplanSource,
+        targetMs: Long,
+        quality: PlayerQualitySessionState,
+        policy: PlaybackInfoRequestPolicy,
+        diagnostics: PlayerDiagnosticContext,
+    ): PlaybackPlan? {
+        val itemId = attempt.itemId
+        return try {
+            withContext(workDispatcher) {
+                playbackInfoPlanner.plan(
+                    session = session,
+                    itemId = itemId,
+                    mediaSourceId = source.id,
+                    startPositionTicks = millisecondsToTicks(targetMs),
+                    audioStreamIndex = source.audioStreamIndex,
+                    detailMediaStreams = source.streams,
+                    subtitleSelection = source.subtitleSelection,
+                    localSubtitleAsset = source.localAsset,
+                    maxStreamingBitrate = quality.maximumBitrateBps,
+                    qualityPolicy = quality.policy,
+                    qualityCapOrigin = quality.capOrigin,
+                    requestPolicy = policy,
+                    sourceContainer = source.container,
+                )
+            }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Throwable) {
+            currentCoroutineContext().ensureActive()
+            if (!attempt.isCurrent()) return null
+            playerDiagnosticsRecorder.recordPlannerAttemptFailure(
+                context = diagnostics,
+                facts =
+                    PlayerPlannerFailureDiagnosticFacts(
+                        exception = exception,
+                        requestPolicy = policy,
+                        qualityPolicy = quality.policy,
+                        qualityCapOrigin = quality.capOrigin,
+                        requestCapBitrateBps = quality.maximumBitrateBps,
+                    ),
+            )
+            settlePlanningFailure(attempt, exception, diagnostics)
+            null
+        }
+    }
+
+    private fun settlePlanningFailure(
+        attempt: ReplanAttempt,
+        exception: Throwable,
+        diagnostics: PlayerDiagnosticContext,
+    ) {
+        val error = planningPlaybackError(exception)
+        val change = attempt.change
+        if (change is ReplanChange.Proposal && rejectReplanProposal(attempt, change.operation, error, diagnostics)) return
+        when (change) {
+            is ReplanChange.SubtitleFallback -> {
+                if (attempt.matchesSubtitleFallback()) markSubtitleFallbackUnavailable(change.target)
+            }
+            is ReplanChange.AudioRecovery -> {
+                if (audioRecoveryTarget == change.target) {
+                    reduce(PlayerChange.Failed(PlayerUiState.Error(error = PlaybackError.UnsupportedMedia)))
+                } else {
+                    attempt.releaseSilentAudioRecovery()
+                }
+            }
+            else -> reduce(PlayerChange.Failed(startupPlanningError(exception)))
+        }
+        playerDiagnosticsRecorder.recordTerminalOutcome(
+            context = playerDiagnosticContext(),
+            facts =
+                PlayerTerminalDiagnosticFacts(
+                    outcome = PlaybackTerminalOutcome.Failed,
+                    error = if (change is ReplanChange.AudioRecovery) PlaybackError.UnsupportedMedia else error,
+                    autoRecoveryTrigger = null,
+                    recoveryDecision = null,
+                ),
+        )
+    }
+
+    private fun rejectReplanProposal(
+        attempt: ReplanAttempt,
+        operation: PlayerPlaybackChangeOperation,
+        error: PlaybackError,
+        diagnostics: PlayerDiagnosticContext,
+    ): Boolean {
+        val controller = attempt.controller
+        val canKeepPlayback =
+            attempt.proposalWasActive &&
+                canRejectPlaybackChange(
+                    currentOwner = true,
+                    reportingIntact = !installedReportingStopped,
+                    displacedRecovery = displacedRecovery.isDisplacing,
+                    failedPresentation = _state.value is PlayerUiState.Error,
+                    nativeStatus = controller.playbackState.value.status,
+                ) &&
+                attempt.ownsProposal() &&
+                controller.playbackState.value.status in playbackChangeActiveStatuses
+        if (!canKeepPlayback) return false
+        if (seekReplacement.targetMs != null) {
+            seekReplacement = seekReplacement.clearHold()
+            if (desiredPlayWhenReady) controller.play()
+            playbackHealthCoordinator.resumeAfterInstallation(controller.playbackState.value)
+        }
+        return publishPlaybackChangeRejection(operation, error, diagnostics)
+    }
+
+    private suspend fun validateReplacement(
+        attempt: ReplanAttempt,
+        source: ReplanSource,
+        planned: PlaybackPlan,
+        activationId: Long?,
+    ): PlaybackPlan? {
+        if (!attempt.isCurrent() || installationAttempt != null) return null
+        when (val change = attempt.change) {
+            is ReplanChange.SubtitleFallback -> {
+                if (!attempt.matchesSubtitleFallback()) return null
+                val track = planned.plannedSubtitle as? PlannedSubtitle.Track
+                if (track?.deliveryMethod != SubtitleDeliveryMethod.Encode || track.streamIndex != change.target.streamIndex) {
+                    playerDiagnosticsRecorder.recordDiagnostic(
+                        context = playerDiagnosticContext(),
+                        facts =
+                            PlayerDiagnosticFacts(
+                                stage = PlaybackDiagnosticStage.Mapping,
+                                event = PlaybackDiagnosticEvent.Failed,
+                                trackKind = PlaybackDiagnosticTrackKind.Subtitle,
+                            ),
+                    )
+                    markSubtitleFallbackUnavailable(change.target)
+                    return null
+                }
+            }
+            is ReplanChange.AudioRecovery -> {
+                if (audioRecoveryTarget != change.target || plan?.audioActivationTarget != change.target) {
+                    attempt.releaseSilentAudioRecovery()
+                    return null
+                }
+                if (planned.streamMode == StreamMode.DirectPlay) {
+                    reduce(PlayerChange.Failed(PlayerUiState.Error(error = PlaybackError.UnsupportedMedia)))
+                    return null
+                }
+            }
+            is ReplanChange.Proposal -> if (!attempt.ownsProposal()) return null
+            null -> Unit
+        }
+        val replacement =
+            enrichPlaybackPlan(
+                playbackPlan = planned,
+                requestedMediaSourceId = source.id,
+                generation = attempt.launchGeneration,
+                itemId = attempt.itemId,
+                activationRequestId = activationId ?: nextSubtitleActivationRequestId(),
+                selectedSubtitle = source.selectedSubtitle,
+            ) ?: return null
+        if (!attempt.matchesSubtitleFallback() || !attempt.isCurrent()) return null
+        currentCoroutineContext().ensureActive()
+        if (!attempt.isCurrent() || !attempt.matchesSubtitleFallback()) return null
+        if (attempt.change is ReplanChange.Proposal && !attempt.ownsProposal()) return null
+        return replacement.takeIf { attempt.isCurrent() }
+    }
+
+    private suspend fun installReplacement(
+        attempt: ReplanAttempt,
+        sourceId: String,
+        replacement: PlaybackPlan,
+    ): ReplanInstallation =
+        controllerInstallMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            if (drainStopRequestedDuringControllerInstall(stopController = true)) return@withLock ReplanInstallation.Aborted
+            if (installationAttempt != null || !attempt.ownsOutgoingPlan()) return@withLock ReplanInstallation.Aborted
+            if (attempt.change is ReplanChange.Proposal && !attempt.ownsProposal()) return@withLock ReplanInstallation.Aborted
+
+            userProposalGeneration = null
+            installationAttempt =
+                PlayerInstallationAttempt(
+                    launchGeneration = attempt.launchGeneration,
+                    itemId = attempt.itemId,
+                    operation = PlayerInstallationOperation.Replan,
+                )
+            playbackHealthCoordinator.suspendForInstallation()
+            try {
+                installedReportingStopped = true
+                playbackReportingCoordinator.stopNow(
+                    positionMs = seekReplacement.stopPositionMs ?: attempt.controller.playbackState.value.positionMs,
+                )
+                currentCoroutineContext().ensureActive()
+                if (drainStopRequestedDuringControllerInstall(stopController = true)) return@withLock ReplanInstallation.Aborted
+                if (!attempt.ownsOutgoingPlan()) {
+                    performStop(stopController = true)
+                    return@withLock ReplanInstallation.Aborted
+                }
+                commitReplacement(attempt.change, sourceId, replacement)
+                loadTimingOffsets()
+                currentCoroutineContext().ensureActive()
+                if (drainStopRequestedDuringControllerInstall(stopController = true)) return@withLock ReplanInstallation.Aborted
+                prepareReplacement(attempt, replacement)
+            } finally {
+                finishControllerInstallation(attempt.launchGeneration)
+            }
+        }
+
+    /** Only an admitted replacement can commit a proposal. A same-item replan cannot stabilize a queue switch. */
+    private fun commitReplacement(
+        change: ReplanChange?,
+        sourceId: String,
+        replacement: PlaybackPlan,
+    ) {
+        if (_state.value is PlayerUiState.Error) reduce(PlayerChange.Loading)
+        when {
+            change is ReplanChange.Quality -> commitQualityProposal(change.selection, change.preserveRecoveryBudget)
+            change is ReplanChange.Track && replacement.mediaSourceId == sourceId -> commitTrackProposal(change)
+        }
+        playbackChangeNotice = null
+        displacedRecovery = displacedRecovery.copy(isDisplacing = false)
+        clearAudioRecoveryRequest()
+        installPlan(replacement, resetReporting = true, stabilizesQueueSwitch = false)
+        reduce(PlayerChange.SeekUnavailable)
+        if (change is ReplanChange.SubtitleFallback) subtitleFallbackTarget = null
+    }
+
+    private fun commitTrackProposal(proposal: ReplanChange.Track) {
+        val audioChange = proposal.operation == PlayerPlaybackChangeOperation.Audio
+        requestedAudioStreamIndex = proposal.audioStreamIndex
+        if (audioChange) explicitAudioStreamIndex = proposal.audioStreamIndex
+        requestedSubtitleStreamIndex = proposal.subtitleStreamIndex
+        requestedSubtitleSelection = proposal.subtitleSelection
+        requestedLocalSubtitleAsset = proposal.localAsset
+        if (audioChange) {
+            updateKidsTrackIntent(audioStreamIndex = proposal.audioStreamIndex)
+        } else {
+            updateKidsTrackIntent(subtitleSelection = proposal.subtitleSelection)
+        }
+        if (proposal.operation == PlayerPlaybackChangeOperation.Subtitle) {
+            persistSubtitleSelection(proposal.subtitleSelection)
+            playerController.selectEmbeddedSubtitle(null)
+        }
+        rememberSelection(persistDurable = audioChange)
+    }
+
+    private fun prepareReplacement(
+        attempt: ReplanAttempt,
+        replacement: PlaybackPlan,
+    ): ReplanInstallation {
+        playbackLaunchMarker = null
+        excludeSoftwarePlaybackProgress()
+        markPlaybackHealthExclusion(PlaybackHealthExclusionReason.Prepare)
+        playerDiagnosticsRecorder.recordPrepareRequested(playerDiagnosticContext())
+        playerController.prepare(replacement)
+        if (playerController.playbackState.value.status == PlaybackStatus.Failed) {
+            installedPlan = null
+            val stopped = drainStopRequestedDuringControllerInstall(stopController = true)
+            return if (stopped) ReplanInstallation.Aborted else ReplanInstallation.PrepareFailed
+        }
+        installedPlan = replacement
+        playerController.runtimeDiagnostics.value.prepareEpoch
+            ?.let(playbackHealthCoordinator::expectVideoOutput)
+        armSoftwarePlaybackRecovery()
+        armFirstVideoOutputState()
+        playerDiagnosticsRecorder.recordPrepareDispatched(playerDiagnosticContext())
+        applyInitialEmbeddedSelections(replacement)
+        if (drainStopRequestedDuringControllerInstall(stopController = true)) return ReplanInstallation.Aborted
+
+        // User input during planning takes precedence over the captured native pause.
+        if (playbackIntentRevision == attempt.intentRevision) desiredPlayWhenReady = attempt.shouldPlay
+        if (desiredPlayWhenReady && seekReplacement.queuedTargetMs == null) {
+            playerController.play()
+        } else {
+            playerController.pause()
+        }
+        if (seekReplacement.queuedTargetMs == null) seekReplacement = seekReplacement.clearHold()
+        publishContent(pickerVisible = PlayerPicker.None)
+        if (drainStopRequestedDuringControllerInstall(stopController = true)) return ReplanInstallation.Aborted
+        return ReplanInstallation.Installed
+    }
+
+    private fun settleReplacement(
+        attempt: ReplanAttempt,
+        replacement: PlaybackPlan,
+        requestPolicy: PlaybackInfoRequestPolicy,
+    ) {
+        val newest = seekReplacement.queuedTargetMs
+        if (newest != null) {
+            seekReplacement = seekReplacement.dequeueForInstalledStream(playerController.playbackState.value.positionMs)
+            replanJob = null
+            seekTo(newest)
+            return
+        }
+
+        // A waiting installer can take ownership on unlock. Only the accepted replacement earns recovery credit.
+        val recoveryCreditArmed =
+            attempt.ownsReplacement(replacement) &&
+                playerController.playbackState.value.status != PlaybackStatus.Failed &&
+                armReplanRecoveryCredit(attempt.itemId, requestPolicy, replacement)
+        if (attempt.isCurrent()) {
+            maybeStartInstalledActivationFallback(attempt.controller, replacement)
+        }
+        // Activation gets priority over a later Failed (for example, from play) missed under the install guard.
+        if (
+            attempt.ownsReplacement(replacement) &&
+            playerController.playbackState.value.status == PlaybackStatus.Failed &&
+            lastStatus != PlaybackStatus.Failed
+        ) {
+            restartPlaybackStateObservation()
+            return
+        }
+        // The guarded install can also have dropped the only Playing emission for this prepare.
+        if (
+            recoveryCreditArmed &&
+            attempt.ownsReplacement(replacement) &&
+            _softwarePlaybackRecovery.value == null &&
+            playerController.playbackState.value.status == PlaybackStatus.Playing
+        ) {
+            maybeCompleteRecoveredPlaybackGuidance()
+        }
+    }
+
+    /** A forced server retry may relabel its internal request. Credit follows the caller's recovery intent. */
+    private fun armReplanRecoveryCredit(
+        itemId: String,
+        requestPolicy: PlaybackInfoRequestPolicy,
+        replacement: PlaybackPlan,
+    ): Boolean {
+        if (
+            requestPolicy.recoveryIntent == PlaybackRecoveryIntent.Compatibility ||
+            requestPolicy.clientTrigger == PlaybackClientTrigger.BackendFallback
+        ) {
+            pendingRecoveredPlaybackGuidanceItemId = itemId
+            return true
+        }
+        if (requestPolicy.recoveryIntent != PlaybackRecoveryIntent.Quality) return false
+        val limit = replacement.bitrateConstraint as? PlaybackBitrateConstraint.AutoSessionLimit ?: return false
+        pendingRecoveredAutoQualityBps = limit.bitrateBps
+        return true
     }
 
     /**
@@ -6410,7 +6283,7 @@ class PlayerViewModel(
             PlayerUiState.Content(
                 playbackState = enrichedPlaybackState,
                 pendingSeekPlayWhenReady = desiredPlayWhenReady.takeIf { seekReplacement.targetMs != null },
-                volumeControl = volumeControl,
+                volumeControl = controllerObservations?.volumeControl,
                 audioUnavailable = enrichedPlaybackState.audioUnavailable,
                 metadata = metadata,
                 // Stable list identity preserves Compose strong skipping.
@@ -6542,6 +6415,7 @@ class PlayerViewModel(
             prepareEpoch = marker.prepareEpoch ?: return,
             durationMs = durationMs,
         )
+        if (playbackLaunchMarker !== marker || controllerObservations?.controller !== controller) return
         playbackLaunchMarker = null
         if (_state.value is PlayerUiState.Content) {
             publishContent()
@@ -6626,18 +6500,6 @@ class PlayerViewModel(
         replanJob = null
     }
 
-    private fun isCurrentSubtitleFallback(
-        target: SubtitleActivationTarget,
-        generation: Long?,
-        itemId: String,
-    ): Boolean =
-        generation == subtitleFallbackGeneration &&
-            subtitleFallbackTarget == target &&
-            target.itemId == itemId &&
-            currentItemId == itemId &&
-            plan?.subtitleActivationTarget == target &&
-            (requestedSubtitleSelection as? SubtitleSelectionIntent.Track)?.streamIndex == target.streamIndex
-
     private fun newAudioActivationTarget(streamIndex: Int): AudioActivationTarget =
         audioActivationTarget(
             requestId = ++audioActivationRequestId,
@@ -6649,7 +6511,7 @@ class PlayerViewModel(
         streamIndex: Int,
         kind: LocalSubtitleKind,
     ): SubtitleActivationTarget =
-        subtitleActivationTarget(
+        jellyfinSubtitleTarget(
             requestId = nextSubtitleActivationRequestId(),
             itemId = currentItemId,
             streamIndex = streamIndex,
@@ -6883,7 +6745,7 @@ class PlayerViewModel(
         stopPositionMs: Long,
         explicitPlaybackAction: Boolean,
     ) {
-        seekReplacement = PlayerSeekReplacementState()
+        seekReplacement = SeekReplacementState()
 
         if (queueIds.size <= 1 || index !in queueIds.indices) {
             return
@@ -6979,18 +6841,15 @@ class PlayerViewModel(
     }
 
     private fun fetchPlaylistMetadata() {
-        if (isKidsSingleAsset) return
-        if (queueIds.size <= 1) {
-            return
-        }
-        if (playlistMetadataJob?.isActive == true) {
-            return
-        }
+        if (disposed || isKidsSingleAsset || queueIds.size <= 1 || playlistMetadataJob?.isActive == true) return
 
-        playlistMetadataJob =
-            viewModelScope.launch {
+        val job =
+            viewModelScope.launch(start = CoroutineStart.LAZY) {
+                val owner = coroutineContext[Job]
                 try {
                     val resolvedItemsById = queueProjection.resolveQueueItems(queueIds)
+                    if (!isActive || disposed || playlistMetadataJob !== owner) return@launch
+                    // A shuffle keeps the same request but owns the new order and current index.
                     val existingItemsById = playlist?.items.orEmpty().associateBy { item -> item.id }
                     val appliedQueueIds = queueIds
                     playlist =
@@ -7006,9 +6865,11 @@ class PlayerViewModel(
                         )
                     publishContent()
                 } finally {
-                    playlistMetadataJob = null
+                    if (playlistMetadataJob === owner) playlistMetadataJob = null
                 }
             }
+        playlistMetadataJob = job
+        job.start()
     }
 }
 
@@ -7109,28 +6970,6 @@ private class OfflineControllerUnavailableException(
     val requiredBackend: PlayerBackend,
     cause: Throwable?,
 ) : IllegalStateException("Offline controller backend unavailable.", cause)
-
-private class ControllerCandidateOwner {
-    private var controller: PlayerController? = null
-
-    fun acquire(candidate: PlayerController): PlayerController {
-        check(controller == null) { "Controller candidate is already owned." }
-        controller = candidate
-        return candidate
-    }
-
-    fun transferTo(block: (PlayerController) -> Unit) {
-        val candidate = checkNotNull(controller) { "Controller candidate is not owned." }
-        block(candidate)
-        controller = null
-    }
-
-    fun releaseUntransferred() {
-        val candidate = controller
-        controller = null
-        candidate?.release()
-    }
-}
 
 private const val SOFTWARE_PLAYBACK_PREPARE_GRACE_MS = 10_000L
 private const val SOFTWARE_PLAYBACK_TRANSITION_EXCLUSION_MS = 2_000L

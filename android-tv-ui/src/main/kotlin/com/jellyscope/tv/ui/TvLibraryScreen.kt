@@ -50,17 +50,17 @@ import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.model.activeCount
 import com.jellyscope.tv.TvUiPreferencesStore
 import com.jellyscope.tv.tvRouteViewModel
+import com.jellyscope.tv.ui.focus.LocalTvFocusCoordinator
 import com.jellyscope.ui.component.MediaCardUi
 import com.jellyscope.ui.component.OnResumeEffect
-import com.jellyscope.ui.image.LocalDemoPresentation
 import com.jellyscope.ui.screen.detail.requestFocusSafely
-import com.jellyscope.ui.screen.library.LibraryBrowseEvent
 import com.jellyscope.ui.screen.library.LibraryBrowseIntent
 import com.jellyscope.ui.screen.library.LibraryBrowseUiState
 import com.jellyscope.ui.screen.library.LibraryBrowseViewModel
 import com.jellyscope.ui.screen.library.LibraryHubIntent
 import com.jellyscope.ui.screen.library.LibraryHubViewModel
 import com.jellyscope.ui.screen.library.LibraryRecommendationRowState
+import com.jellyscope.ui.screen.library.rememberLibraryShuffleAction
 import com.jellyscope.ui.theme.LocalAppBackgroundBrush
 import com.jellyscope.ui.theme.LocalJellyfinPalette
 import kotlinx.coroutines.delay
@@ -235,6 +235,7 @@ internal fun TvLibraryScreen(
                 onItemSelected = onItemSelected,
                 onItemPlayDirect = onItemPlayDirect,
                 onShuffleQueue = onShuffleQueue,
+                isLibrarySelected = { hubViewModel.state.value.selectedView == LibraryInnerView.Library },
                 hideTitle = true,
                 contentAutofocusEnabled = false,
                 reserveLeadingSpaceForTabs = true,
@@ -297,6 +298,7 @@ private fun TvLibraryBrowseRoute(
     onItemSelected: (MediaCardUi) -> Unit,
     onItemPlayDirect: (MediaCardUi) -> Unit,
     onShuffleQueue: (List<String>) -> Unit,
+    isLibrarySelected: () -> Boolean = { true },
     hideTitle: Boolean = false,
     contentAutofocusEnabled: Boolean = true,
     reserveLeadingSpaceForTabs: Boolean = false,
@@ -317,30 +319,32 @@ private fun TvLibraryBrowseRoute(
             demo = { LibraryBrowseViewModel(it, parentId, collectionType) },
         )
     val state by libraryViewModel.state.collectAsStateWithLifecycle()
-    val guest = LocalDemoPresentation.current
     val tvUiPreferencesStore = koinInject<TvUiPreferencesStore>()
     val showGridHero by tvUiPreferencesStore.showLibraryGridHero.collectAsStateWithLifecycle()
-    var shuffleNotice by remember { mutableStateOf<String?>(null) }
-    val emptyMessage = stringResource(R.string.tv_library_shuffle_empty)
-    val unavailableMessage = stringResource(R.string.tv_library_shuffle_unavailable)
-    val currentOnShuffleQueue = rememberUpdatedState(onShuffleQueue)
+    // AnimatedContent can keep a library composed after a different route owns input.
+    val coordinator = LocalTvFocusCoordinator.current
+    val entryId = remember(coordinator) { coordinator?.activeRouteEntryId }
+    val activeEntry = coordinator?.activeRouteEntryId == entryId
+    var shuffleNotice by remember(libraryViewModel, state.filters, activeEntry) { mutableStateOf<String?>(null) }
 
     OnResumeEffect {
         libraryViewModel.accept(LibraryBrowseIntent.Refresh)
     }
 
-    LaunchedEffect(libraryViewModel, emptyMessage, unavailableMessage) {
-        libraryViewModel.events.collect { event ->
-            when (event) {
-                is LibraryBrowseEvent.LaunchShuffle -> {
-                    shuffleNotice = null
-                    currentOnShuffleQueue.value(event.itemIds)
-                }
-                LibraryBrowseEvent.ShuffleEmpty -> shuffleNotice = emptyMessage
-                LibraryBrowseEvent.ShuffleUnavailable -> shuffleNotice = unavailableMessage
-            }
+    val onShuffleAll: () -> Unit =
+        if (activeEntry) {
+            rememberLibraryShuffleAction(
+                viewModel = libraryViewModel,
+                filters = state.filters,
+                onShuffleQueue = onShuffleQueue,
+                onShuffleMessage = { shuffleNotice = it },
+                isCurrent = { coordinator?.activeRouteEntryId == entryId && isLibrarySelected() },
+                emptyMessage = stringResource(R.string.tv_library_shuffle_empty),
+                unavailableMessage = stringResource(R.string.tv_library_shuffle_unavailable),
+            )
+        } else {
+            {}
         }
-    }
 
     LaunchedEffect(initialFilters, state.filters) {
         val filters = initialFilters ?: return@LaunchedEffect
@@ -360,11 +364,10 @@ private fun TvLibraryBrowseRoute(
         onLoadMore = { libraryViewModel.accept(LibraryBrowseIntent.LoadMore) },
         onSortSelected = { sortBy, sortOrder -> libraryViewModel.accept(LibraryBrowseIntent.SetSort(sortBy, sortOrder)) },
         onFiltersSelected = { libraryViewModel.accept(LibraryBrowseIntent.SetFilters(it)) },
-        onShuffleAll =
-            guest?.unavailable ?: {
-                shuffleNotice = null
-                libraryViewModel.accept(LibraryBrowseIntent.ShuffleAll)
-            },
+        onShuffleAll = {
+            shuffleNotice = null
+            onShuffleAll()
+        },
         shuffleNotice = shuffleNotice,
         showGridHero = showGridHero,
         hideTitle = hideTitle,

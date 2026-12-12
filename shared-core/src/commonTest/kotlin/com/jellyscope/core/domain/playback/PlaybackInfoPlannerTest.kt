@@ -4,6 +4,7 @@ package com.jellyscope.core.domain.playback
 
 import com.jellyscope.core.data.local.PlayerDeviceSettingsStore
 import com.jellyscope.core.data.repository.MediaRepository
+import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.core.domain.model.FindQuery
 import com.jellyscope.core.domain.model.FindResults
 import com.jellyscope.core.domain.model.Library
@@ -2260,6 +2261,7 @@ private class FailingPlaybackInfoRepository : MediaRepository {
     ): Result<PlaybackInfo> = Result.failure(IllegalStateException())
 
     override suspend fun setPlayed(
+        expectedAccountIdentity: AccountIdentity,
         itemId: String,
         played: Boolean,
     ): Result<Unit> = Result.failure(UnsupportedOperationException())

@@ -25,13 +25,17 @@ import com.jellyscope.core.util.formatSafeFailureDiagnostic
 import com.jellyscope.tvos.bridge.WatchHandle
 import com.jellyscope.tvos.bridge.watchIn
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class TvSearchPresenter(
@@ -55,6 +59,7 @@ class TvSearchPresenter(
     private var suggestionsGeneration = 0L
     private var recentsGeneration = 0L
     private val recentSearchOwner = addRecentSearch?.capture(session.accountIdentity())
+    private val recentWriteMutex = Mutex()
 
     init {
         loadRecents(keepExistingOnFailure = false)
@@ -65,6 +70,7 @@ class TvSearchPresenter(
     }
 
     fun accept(intent: TvSearchIntent) {
+        if (!scope.isActive) return
         when (intent) {
             is TvSearchIntent.SetQuery -> setQuery(intent.query)
             is TvSearchIntent.Submit -> submit(intent.query)
@@ -160,7 +166,7 @@ class TvSearchPresenter(
         scope
             .launch {
                 try {
-                    if (withContext(workDispatcher) { clearHistory(clear) }) {
+                    if (withContext(workDispatcher) { clearHistory(clear) } && isActive) {
                         addRecentSearch?.publishIfCurrent(clear.revision) {
                             reduce(TvSearchChange.RecentsCleared)
                         }
@@ -218,23 +224,13 @@ class TvSearchPresenter(
     }
 
     private fun executeSearch(recentLabel: String?) {
-        val revision = recentLabel?.let { addRecentSearch?.revisionFor(recentSearchOwner) }
-        if (visitRecents != null && recentLabel != null) {
-            visitRecents.update { current ->
-                (listOf(recentLabel) + current.filterNot { it.equals(recentLabel, ignoreCase = true) }).take(RECENT_SEARCH_LIMIT)
-            }
-            reduce(TvSearchChange.RecentsLoaded(visitRecents.value))
-        }
+        if (recentLabel != null) recordRecent(recentLabel)
         searchJob?.cancel()
         generation += 1
         val request = state.value.toRequest()
         val currentGeneration = generation
         reduce(TvSearchChange.SearchStarted)
-        searchJob =
-            scope.launch {
-                if (recentLabel != null && revision != null) persistRecent(recentLabel, revision)
-                runSearch(request, currentGeneration)
-            }
+        searchJob = scope.launch { runSearch(request, currentGeneration) }
     }
 
     private suspend fun runSearch(
@@ -324,25 +320,40 @@ class TvSearchPresenter(
         reduce(TvSearchChange.Idle)
     }
 
-    private suspend fun persistRecent(
-        label: String,
-        revision: AddRecentSearchAction.HistoryRevision,
-    ) {
+    private fun recordRecent(label: String) {
         val recent = label.trim().takeIf { value -> value.isNotBlank() } ?: return
-        try {
-            if (withContext(workDispatcher) { addRecentSearch?.invoke(revision, recent) == true }) {
-                refreshRecents(revision, keepExistingOnFailure = true)
+        if (visitRecents != null) {
+            visitRecents.update { current ->
+                (listOf(recent) + current.filterNot { it.equals(recent, ignoreCase = true) }).take(RECENT_SEARCH_LIMIT)
             }
-        } catch (exception: CancellationException) {
-            throw exception
-        } catch (exception: Throwable) {
-            searchLogger.w {
-                formatSafeFailureDiagnostic(
-                    stage = "recent-searches",
-                    event = "save-failed",
-                    operation = DiagnosticOperation.AddRecentSearch,
-                    throwable = exception,
-                )
+            reduce(TvSearchChange.RecentsLoaded(visitRecents.value))
+            return
+        }
+        val save = addRecentSearch ?: return
+        val revision = save.revisionFor(recentSearchOwner) ?: return
+        // Enter the write queue in submission order. A slow reread must not hold up the next write.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val saved =
+                    recentWriteMutex.withLock {
+                        withContext(workDispatcher) { save(revision, recent) }
+                    }
+                if (saved) {
+                    refreshRecents(revision, keepExistingOnFailure = true)
+                } else {
+                    searchLogger.i { "stage=recent-searches event=save-rejected result=stale" }
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Throwable) {
+                searchLogger.w {
+                    formatSafeFailureDiagnostic(
+                        stage = "recent-searches",
+                        event = "save-failed",
+                        operation = DiagnosticOperation.AddRecentSearch,
+                        throwable = exception,
+                    )
+                }
             }
         }
     }
@@ -380,7 +391,7 @@ class TvSearchPresenter(
                 }
                 null
             }
-        if (currentGeneration == recentsGeneration && (recents != null || !keepExistingOnFailure)) {
+        if (scope.isActive && currentGeneration == recentsGeneration && (recents != null || !keepExistingOnFailure)) {
             addRecentSearch.publishIfCurrent(revision) {
                 reduce(TvSearchChange.RecentsLoaded(recents ?: emptyList()))
             }

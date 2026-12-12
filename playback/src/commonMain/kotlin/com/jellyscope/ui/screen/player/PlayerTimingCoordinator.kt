@@ -15,7 +15,9 @@ import com.jellyscope.core.domain.usecase.GetPlaybackTimingOffsetUseCase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -46,15 +48,16 @@ internal class PlayerTimingCoordinator(
         timingState = controller?.timingState?.value?.normalized() ?: PlayerTimingState.Unsupported
         timingStateJob =
             controller?.let { timingController ->
-                scope.launch {
+                scope.launch(start = CoroutineStart.LAZY) {
                     timingController.timingState.collect { state ->
                         // Ignore an outgoing controller after replacement or release.
-                        if (!ownsTiming(owner, timingController)) return@collect
+                        if (!isActive || !ownsTiming(owner, timingController)) return@collect
                         timingState = state.normalized()
                         onTimingStateChanged()
                     }
                 }
             }
+        timingStateJob?.start()
     }
 
     fun adjust(
@@ -174,9 +177,15 @@ internal class PlayerTimingCoordinator(
         timingLoadJob = null
     }
 
-    fun dispose() {
+    /** Retire controller-bound work while keeping pending timing saves for the ViewModel lifetime. */
+    fun detachController() {
         cancelLoad()
         timingStateJob?.cancel()
+        timingStateJob = null
+    }
+
+    fun dispose() {
+        detachController()
         saveAction?.drainLatest()
     }
 
