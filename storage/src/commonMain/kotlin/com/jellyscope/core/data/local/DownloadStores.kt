@@ -278,10 +278,11 @@ interface DownloadRecordStore {
         updatedAtEpochMs: Long,
     ): Boolean = false
 
-    /** Completes the retry state transition only after sibling presentation cleanup succeeded. */
+    /** Requeues after cleanup with the existing durable staging checkpoint or zero for a fresh transfer. */
     suspend fun retryAfterPresentationDelete(
         downloadId: DownloadId,
         expectedAttemptGeneration: Long,
+        retainedCheckpointBytes: Long,
         updatedAtEpochMs: Long,
     ): Boolean = false
 
@@ -524,11 +525,13 @@ internal class RoomDownloadRecordStore(
     override suspend fun retryAfterPresentationDelete(
         downloadId: DownloadId,
         expectedAttemptGeneration: Long,
+        retainedCheckpointBytes: Long,
         updatedAtEpochMs: Long,
     ): Boolean =
         dao.retryAfterPresentationDelete(
             downloadId = downloadId.value,
             expectedAttemptGeneration = expectedAttemptGeneration,
+            retainedCheckpointBytes = retainedCheckpointBytes,
             updatedAtEpochMs = updatedAtEpochMs,
         )
 

@@ -1,40 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import SharedTv
 import SwiftUI
 import UIKit
 
 struct PlayerTransportView: View {
     @ObservedObject var model: PlaybackModel
-    @State private var pendingPositionMs: Int64?
-
-    private var displayedPositionMs: Int64 {
-        pendingPositionMs ?? model.positionMs
-    }
+    let identity: PlaybackActionIdentity?
 
     var body: some View {
         VStack(spacing: 14) {
-            HStack(spacing: 18) {
-                Text(playerTimeLabel(displayedPositionMs))
-                    .monospacedDigit()
-                PlayerTimelineControl(
-                    positionMs: displayedPositionMs,
-                    durationMs: model.durationMs ?? 0,
-                    isScrubbing: pendingPositionMs != nil,
-                    onAdjust: adjustPendingPosition,
-                    onCommit: commitPendingPosition,
-                    onCancel: cancelPendingPosition
-                )
-                .frame(height: 54)
-                Text(playerTimeLabel(model.durationMs ?? 0))
-                    .monospacedDigit()
-            }
+            PlayerTimeline(model: model, identity: identity)
+                .id(identity)
             HStack(spacing: 22) {
                 Button { model.playPreviousEpisode() } label: {
                     Label("Previous", systemImage: "backward.end.fill")
                 }
                 .disabled(model.isOffline || !model.queue.hasPrevious)
 
-                Button { model.seek(to: max(0, model.positionMs - 15_000)) } label: {
+                Button { seek(by: -15_000) } label: {
                     Label("Back 15 Seconds", systemImage: "gobackward.15")
                 }
 
@@ -45,7 +29,7 @@ struct PlayerTransportView: View {
                     )
                 }
 
-                Button { model.seek(to: min(model.durationMs ?? Int64.max, model.positionMs + 15_000)) } label: {
+                Button { seek(by: 15_000) } label: {
                     Label("Forward 15 Seconds", systemImage: "goforward.15")
                 }
 
@@ -60,16 +44,58 @@ struct PlayerTransportView: View {
         .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 16))
     }
 
+    private func seek(by deltaMs: Int64) {
+        guard let position = model.transportPosition(for: identity) else { return }
+        model.seek(to: min(max(position + deltaMs, 0), model.durationMs ?? Int64.max), identity: identity)
+    }
+}
+
+private struct PlayerTimeline: View {
+    @ObservedObject var model: PlaybackModel
+    let identity: PlaybackActionIdentity?
+    @State private var positionWatch: WatchHandle?
+    @State private var observedPositionMs: Int64?
+    @State private var pendingPositionMs: Int64?
+
+    var body: some View {
+        let positionMs = pendingPositionMs ?? observedPositionMs ?? model.transportPosition(for: identity) ?? 0
+        HStack(spacing: 18) {
+            Text(playerTimeLabel(positionMs))
+                .monospacedDigit()
+            PlayerTimelineControl(
+                positionMs: positionMs,
+                durationMs: model.durationMs ?? 0,
+                isScrubbing: pendingPositionMs != nil,
+                onAdjust: adjustPendingPosition,
+                onCommit: commitPendingPosition,
+                onCancel: cancelPendingPosition
+            )
+            .frame(height: 54)
+            Text(playerTimeLabel(model.durationMs ?? 0))
+                .monospacedDigit()
+        }
+        .onAppear {
+            guard let identity, positionWatch == nil else { return }
+            positionWatch = model.watchVlcPosition(for: identity) { [position = $observedPositionMs] value in
+                position.wrappedValue = value
+            }
+        }
+        .onDisappear {
+            positionWatch?.close()
+            positionWatch = nil
+        }
+    }
+
     private func adjustPendingPosition(by deltaMs: Int64) {
         let durationMs = max(model.durationMs ?? 0, 0)
-        let base = pendingPositionMs ?? model.positionMs
+        guard let base = pendingPositionMs ?? model.transportPosition(for: identity) else { return }
         pendingPositionMs = min(max(base + deltaMs, 0), durationMs)
     }
 
     private func commitPendingPosition() {
         guard let pendingPositionMs else { return }
         self.pendingPositionMs = nil
-        model.seek(to: pendingPositionMs)
+        model.seek(to: pendingPositionMs, identity: identity)
     }
 
     private func cancelPendingPosition() {

@@ -2,9 +2,9 @@
 
 package com.jellyscope.core.download
 
-import com.jellyscope.core.domain.playback.playbackExceptionType
 import com.jellyscope.core.util.DiagnosticTag
 import com.jellyscope.core.util.diagnosticLogger
+import com.jellyscope.core.util.formatSafeFailureDiagnostic
 import kotlinx.atomicfu.atomic
 import kotlinx.atomicfu.locks.ReentrantLock
 import kotlinx.coroutines.CancellationException
@@ -23,7 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.atomicfu.locks.withLock as withLifecycleLock
 
 /**
- * Owns the one app-active wake job used by the iOS/JVM lifecycle hosts.
+ * Owns the one app-active wake job used by the Apple and JVM lifecycle hosts.
  *
  * The mutex protects installation, removal, and the cancellation barrier for
  * the retained [Deferred]. The transfer and its cancellation join both run
@@ -164,6 +164,9 @@ internal class DownloadWakeJobGate(
         try {
             while (true) {
                 awaitActiveLifecycleRecovery().exceptionOrNull()?.let { failure ->
+                    logger.w {
+                        formatSafeFailureDiagnostic("download-wake", "rejected", failure) + " reason=LifecycleRecovery"
+                    }
                     return Result.failure(failure)
                 }
                 awaitExpirationAdmission().exceptionOrNull()?.let { failure ->
@@ -192,6 +195,7 @@ internal class DownloadWakeJobGate(
                                 reserveGenerationAttachment(generation)?.let { reservation ->
                                     try {
                                         onGenerationInstalled(generation, true)
+                                        logger.i { "stage=download-wake event=joined generation=$generation" }
                                         Result.success(
                                             Launch(
                                                 generation = generation,
@@ -212,24 +216,28 @@ internal class DownloadWakeJobGate(
                                     nextWakeGeneration += 1L
                                     val created =
                                         scope.async(dispatcher, start = CoroutineStart.LAZY) {
-                                            logger.i { "stage=download-wake event=started" }
+                                            logger.i { "stage=download-wake event=started generation=$generation" }
                                             try {
                                                 block(generation).also { result ->
                                                     result.fold(
-                                                        onSuccess = { logger.i { "stage=download-wake event=completed" } },
+                                                        onSuccess = {
+                                                            logger.i { "stage=download-wake event=completed generation=$generation" }
+                                                        },
                                                         onFailure = { failure ->
                                                             logger.w {
-                                                                "stage=download-wake event=failed exceptionType=${failure.playbackExceptionType()}"
+                                                                formatSafeFailureDiagnostic("download-wake", "failed", failure) +
+                                                                    " generation=$generation"
                                                             }
                                                         },
                                                     )
                                                 }
                                             } catch (cancellation: CancellationException) {
-                                                logger.i { "stage=download-wake event=cancelled" }
+                                                logger.i { "stage=download-wake event=cancelled generation=$generation" }
                                                 throw cancellation
                                             } catch (throwable: Throwable) {
                                                 logger.w {
-                                                    "stage=download-wake event=failed exceptionType=${throwable.playbackExceptionType()}"
+                                                    formatSafeFailureDiagnostic("download-wake", "failed", throwable) +
+                                                        " generation=$generation"
                                                 }
                                                 Result.failure(throwable)
                                             }
@@ -263,16 +271,15 @@ internal class DownloadWakeJobGate(
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (throwable: Throwable) {
-            logger.w { "stage=download-wake event=failed exceptionType=${throwable.playbackExceptionType()}" }
+            logger.w { formatSafeFailureDiagnostic("download-wake", "failed", throwable) }
             return Result.failure(throwable)
         }
     }
 
     /**
      * Records the foreground boundary before its asynchronous cancellation
-     * begins. A foreground-only launch holds this same lock through writer
-     * creation, so it either starts while active or is retained for the next
-     * active transition.
+     * begins. Foreground admission holds the same lock through installation.
+     * Inactive requests are rejected, and the host may retain a joined follow-up.
      */
     fun markLifecycleInactive() {
         lifecycleLock.withLifecycleLock {

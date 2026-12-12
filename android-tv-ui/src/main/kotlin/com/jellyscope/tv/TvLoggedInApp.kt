@@ -107,7 +107,6 @@ import com.jellyscope.ui.screen.seerr.SeerrViewModel
 import com.jellyscope.ui.theme.LocalAppBackgroundBrush
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -164,8 +163,9 @@ fun TvLoggedInApp(
             localState.recordsStatus != DownloadRecordsStatus.Ready -> true
             else -> localState.records.any { it.state == DownloadState.Completed }
         }
-    val detailEntryStore =
-        remember(session.serverId, session.userId, online) { TvDetailEntryStore() }
+    val accountIdentity = session.accountIdentity()
+    val detailEntryStore = remember(accountIdentity, boundaryEpoch, online) { TvDetailEntryStore() }
+    val seriesStore = remember(accountIdentity, boundaryEpoch, online) { TvRouteViewModelStore<String>() }
     val homeStateHolder = rememberSaveableStateHolder()
     val gridStateHolder = rememberSaveableStateHolder()
     val libraryStateHolder = rememberSaveableStateHolder()
@@ -206,10 +206,6 @@ fun TvLoggedInApp(
     var collectionOriginLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
     var personItemId by rememberSaveable { mutableStateOf("") }
     var seriesItemId by rememberSaveable { mutableStateOf(preview?.takeIf { it.kind == MediaKind.Series }?.id.orEmpty()) }
-    val seriesSeasonViewModelStoreOwner =
-        remember(session.serverId, session.userId, seriesItemId, online) {
-            TvSeriesSeasonViewModelStoreOwner()
-        }
     var seasonItemId by rememberSaveable { mutableStateOf("") }
     var gridRow by rememberSaveable { mutableStateOf(HomeRow.ContinueWatching.name) }
     var libraryParentId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -230,7 +226,7 @@ fun TvLoggedInApp(
     rememberSaveable(stateSaver = legacyPlayerQueueDiscardSaver) {
         mutableStateOf(Unit)
     }
-    var playerQueues by remember(session.accountIdentity(), boundaryEpoch) {
+    var playerQueues by remember(accountIdentity, boundaryEpoch) {
         mutableStateOf(emptyMap<TvRouteEntryId, List<String>>())
     }
     var initialLibraries by remember(session.serverId, session.userId, online) { mutableStateOf(emptyList<Library>()) }
@@ -248,13 +244,9 @@ fun TvLoggedInApp(
         }
     }
 
-    val retainSeriesSeasonViewModel =
-        shouldRetainTvSeriesSeasonViewModel(
-            route = route,
-            history = routeHistory,
-        )
-
+    val retainedSeries = remember(route, seriesItemId, routeHistory) { retainedSeriesIds(route, seriesItemId, routeHistory) }
     SideEffect {
+        seriesStore.updateRetainedEntries(retainedSeries)
         detailEntryStore.updateRetainedEntries(
             retainedDetailEntryIds(
                 route = route,
@@ -272,18 +264,8 @@ fun TvLoggedInApp(
         onDispose { detailEntryStore.clear() }
     }
 
-    DisposableEffect(seriesSeasonViewModelStoreOwner) {
-        onDispose { seriesSeasonViewModelStoreOwner.viewModelStore.clear() }
-    }
-
-    LaunchedEffect(
-        retainSeriesSeasonViewModel,
-        seriesSeasonViewModelStoreOwner,
-    ) {
-        if (!retainSeriesSeasonViewModel) {
-            delay(TV_NAV_TRANSITION_MS.toLong())
-            seriesSeasonViewModelStoreOwner.viewModelStore.clear()
-        }
+    DisposableEffect(seriesStore) {
+        onDispose { seriesStore.clear() }
     }
 
     if (preview == null && online && refreshedLibraries == null) {
@@ -970,10 +952,7 @@ fun TvLoggedInApp(
                                 presentationEpoch = focusCoordinator.presentationEpoch,
                                 detailItemId = detailItemId.takeIf { route == TvRoute.Detail.name }.orEmpty(),
                                 downloadDetailId = downloadDetailId.takeIf { route == TvRoute.DownloadDetail.name }.orEmpty(),
-                                seriesItemId =
-                                    seriesItemId
-                                        .takeIf { route == TvRoute.Series.name || route == TvRoute.Season.name }
-                                        .orEmpty(),
+                                seriesItemId = seriesItemId.takeIf { route.isTvSeriesSeasonRoute() }.orEmpty(),
                                 seasonItemId = seasonItemId.takeIf { route == TvRoute.Season.name }.orEmpty(),
                                 personItemId = personItemId.takeIf { route == TvRoute.Person.name }.orEmpty(),
                                 gridRow = if (route == TvRoute.Grid.name) gridRow else "",
@@ -1132,7 +1111,7 @@ fun TvLoggedInApp(
                             !downloadsVisible &&
                                 launcher != null &&
                                 (animatedRoute == TvRoute.Downloads.name || animatedRoute == TvRoute.DownloadDetail.name) -> Unit
-                            animatedRoute == TvRoute.Series.name || animatedRoute == TvRoute.Season.name -> {
+                            animatedRoute.isTvSeriesSeasonRoute() -> {
                                 val showingSeason = animatedRoute == TvRoute.Season.name
                                 BackHandler {
                                     popRoute()
@@ -1188,16 +1167,12 @@ fun TvLoggedInApp(
                                         onRelatedItemSelected = { item -> openTvItem(item) },
                                         onPlayRelatedDirect = { item -> playTvItemDirect(item) },
                                         onPersonSelected = { selectedPersonId -> openPerson(selectedPersonId) },
-                                        viewModelStoreOwner = seriesSeasonViewModelStoreOwner,
+                                        viewModelStoreOwner = seriesStore.renderedOwner(renderKey.seriesItemId),
                                     )
                                 }
                             }
                             animatedRoute == TvRoute.Detail.name -> {
                                 val renderedItemId = renderKey.detailItemId
-                                DisposableEffect(detailEntryStore, renderKey.entryId) {
-                                    detailEntryStore.onEntryRendered(renderKey.entryId)
-                                    onDispose { detailEntryStore.onEntryDisposed(renderKey.entryId) }
-                                }
                                 BackHandler { popRoute() }
                                 TvRouteScope(key = "detail-${renderKey.entryId.value}-$renderedItemId") {
                                     TvDetailAdapter(
@@ -1241,7 +1216,7 @@ fun TvLoggedInApp(
                                             )
                                         },
                                         entryId = renderKey.entryId,
-                                        viewModelStoreOwner = detailEntryStore.ownerFor(renderKey.entryId),
+                                        viewModelStoreOwner = detailEntryStore.renderedOwner(renderKey.entryId),
                                     )
                                 }
                             }

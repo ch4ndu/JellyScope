@@ -80,6 +80,7 @@ import com.jellyscope.core.util.DiagnosticTag
 import com.jellyscope.core.util.LogBufferSize
 import com.jellyscope.core.util.diagnosticLogger
 import com.jellyscope.core.util.formatSafeFailureDiagnostic
+import com.jellyscope.core.util.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -247,19 +248,27 @@ class SettingsViewModel(
             write = setRememberLastLibraryViewAction::invoke,
             operation = DiagnosticOperation.SetRememberLastLibraryView,
         )
+    private var pendingPlaybackSave: PlaybackPreferences? = null
     private val playbackPreferencesWriter =
         LatestValueWriter<PlaybackPreferences>(
             scope = viewModelScope,
             dispatcher = workDispatcher,
             write = { preferences ->
-                savePlaybackPreferencesAction(
-                    accountIdentity = session.accountIdentity(),
-                    preferences = preferences,
-                )
-            },
-            operation = DiagnosticOperation.SavePlaybackPreferences,
-            onFailure = {
-                reduce(SettingsChange.PlaybackWriteFailed)
+                val result =
+                    runCatchingCancellable {
+                        savePlaybackPreferencesAction(session.accountIdentity(), preferences)
+                    }.onFailure { failure ->
+                        logSettingsFailure("settings-write", DiagnosticOperation.SavePlaybackPreferences, failure)
+                    }
+                viewModelScope.launch {
+                    // A newer edit can supersede an in-flight save, even if it restores an equal value.
+                    if (pendingPlaybackSave === preferences) {
+                        pendingPlaybackSave = null
+                        if (result.isFailure) reduce(SettingsChange.PlaybackWriteFailed)
+                    } else if (result.isFailure) {
+                        settingsViewModelLogger.i { "stage=playback-preferences event=save-failed result=superseded" }
+                    }
+                }
             },
         )
     private val playerDeviceSettingsWriter =
@@ -565,7 +574,19 @@ class SettingsViewModel(
     }
 
     private fun reloadPlaybackPreferences() {
-        loadPlaybackPreferences()
+        val current = _state.value
+        if (current.isLoadingPlaybackPreferences || pendingPlaybackSave != null) {
+            val reason = if (current.isLoadingPlaybackPreferences) "loading" else "saving"
+            settingsViewModelLogger.i { "stage=playback-preferences event=reload-rejected result=$reason" }
+            return
+        }
+        if (current.isPlaybackPreferencesLoaded && current.playbackPreferencesError) {
+            settingsViewModelLogger.i { "stage=playback-preferences event=retry result=save" }
+            savePlaybackPreferences { it }
+        } else {
+            settingsViewModelLogger.i { "stage=playback-preferences event=reload result=requested" }
+            loadPlaybackPreferences()
+        }
     }
 
     private fun setDefaultMaxBitrateBps(defaultMaxBitrateBps: Long?) {
@@ -1244,9 +1265,16 @@ class SettingsViewModel(
     }
 
     private fun savePlaybackPreferences(transform: (PlaybackPreferences) -> PlaybackPreferences) {
+        val current = _state.value
+        if (!current.isPlaybackPreferencesLoaded) {
+            val reason = if (current.isLoadingPlaybackPreferences) "loading" else "load-failed"
+            settingsViewModelLogger.i { "stage=playback-preferences event=edit-rejected result=$reason" }
+            return
+        }
         reduce(SettingsChange.PlaybackChanged(transform))
         val nextPreferences = _state.value.playbackPreferences
-
+        if (pendingPlaybackSave === nextPreferences) return
+        pendingPlaybackSave = nextPreferences
         playbackPreferencesWriter.submit(nextPreferences)
     }
 

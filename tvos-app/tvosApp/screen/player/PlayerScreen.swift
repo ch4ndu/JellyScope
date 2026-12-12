@@ -163,7 +163,7 @@ struct PlayerScreen: View {
                 .padding(48)
             }
             if model.vlcSurface != nil {
-                PlayerTransportView(model: model)
+                PlayerTransportView(model: model, identity: model.playbackActionIdentity)
                     .padding(.horizontal, 56)
                     .padding(.bottom, 42)
             }
@@ -172,6 +172,12 @@ struct PlayerScreen: View {
 
     private var launcher: some View {
         HStack(spacing: 14) {
+            if model.backend == .vlckit, let identity = model.playbackActionIdentity,
+               let segment = model.onlineState?.activeSegment, segment.askUser {
+                Button(segment.type.skipTitle) {
+                    model.skipActiveSegment(identity: identity, segment: segment)
+                }
+            }
             if !model.isOffline && model.queue.hasNext {
                 Button {
                     model.playNextEpisode()

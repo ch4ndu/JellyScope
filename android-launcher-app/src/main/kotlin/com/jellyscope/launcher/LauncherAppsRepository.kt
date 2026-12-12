@@ -5,7 +5,7 @@ package com.jellyscope.launcher
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -44,10 +44,7 @@ internal class LauncherAppsRepository(
                         .map { it.activityInfo.packageName }
                         .distinct()
                         .mapNotNull { packageName ->
-                            val intent =
-                                packageManager.getLeanbackLaunchIntentForPackage(packageName)
-                                    ?: packageManager.getLaunchIntentForPackage(packageName)
-                            intent?.let { packageManager.resolveActivity(it, 0) }?.let(::app)
+                            preferredLaunchIntent(packageName)?.let { packageManager.resolveActivity(it, 0) }?.let(::app)
                         }.sortedWith(compareBy<LauncherApp> { it.label.lowercase(Locale.getDefault()) }.thenBy { it.componentKey })
                 val available = catalog.associateBy { it.componentKey }
                 // Capture the durable source before Editor.commit can change the
@@ -90,19 +87,33 @@ internal class LauncherAppsRepository(
     @Suppress("DEPRECATION")
     suspend fun launchIntent(key: String): Intent? =
         withContext(Dispatchers.IO) {
-            val component = ComponentName.unflattenFromString(key) ?: return@withContext null
+            val component = ComponentName.unflattenFromString(key)
+            if (component == null || component.packageName == ownPackage) {
+                launcherLogger.i { "stage=app-resolve event=rejected reason=invalid-component" }
+                return@withContext null
+            }
             try {
-                val info = packageManager.getActivityInfo(component, 0)
-                if (!info.enabled || !info.applicationInfo.enabled || !info.exported) return@withContext null
-                Intent.makeMainActivity(component)
-            } catch (failure: PackageManager.NameNotFoundException) {
-                launcherFailure("app-resolve", failure)
-                null
+                val intent = preferredLaunchIntent(component.packageName)
+                if (intent == null || intent.component != component) {
+                    launcherLogger.i { "stage=app-resolve event=rejected reason=stale-component" }
+                    return@withContext null
+                }
+                val activity = packageManager.resolveActivity(intent, 0)?.activityInfo
+                if (activity == null || !activity.isLaunchable() || ComponentName(activity.packageName, activity.name) != component) {
+                    launcherLogger.i { "stage=app-resolve event=rejected reason=unavailable-component" }
+                    return@withContext null
+                }
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             } catch (failure: SecurityException) {
                 launcherFailure("app-resolve", failure)
                 null
             }
         }
+
+    private fun preferredLaunchIntent(packageName: String): Intent? =
+        packageManager.getLeanbackLaunchIntentForPackage(packageName) ?: packageManager.getLaunchIntentForPackage(packageName)
+
+    private fun ActivityInfo.isLaunchable(): Boolean = packageName != ownPackage && enabled && applicationInfo.enabled && exported
 
     private fun storedOrder(): List<String> =
         try {
@@ -119,7 +130,7 @@ internal class LauncherAppsRepository(
 
     private fun app(info: ResolveInfo): LauncherApp? {
         val activity = info.activityInfo
-        if (activity.packageName == ownPackage || !activity.enabled || !activity.applicationInfo.enabled || !activity.exported) return null
+        if (!activity.isLaunchable()) return null
         val component = ComponentName(activity.packageName, activity.name).flattenToString()
         val label =
             try {

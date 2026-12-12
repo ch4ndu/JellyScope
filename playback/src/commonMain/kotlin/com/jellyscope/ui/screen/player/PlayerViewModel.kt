@@ -288,6 +288,7 @@ class PlayerViewModel(
     private var plan: PlaybackPlan? = null
     private var installedPlan: PlaybackPlan? = null
     private var planReportingAuthority = 0L
+    private var mediaVersions: List<MediaVersion> = emptyList()
     private var selectedMediaSourceId: String? = null
     private var selectedSourceContainer: String? = null
     private var mediaStreams: List<PlaybackMediaStream> = emptyList()
@@ -401,6 +402,7 @@ class PlayerViewModel(
     private var queueSwitchJob: Job? = null
     private var replanJob: Job? = null
     private var replanRequestGeneration = 0L
+    private var userProposalGeneration: Long? = null
     private var localSubtitleAssetsJob: Job? = null
     private var lastStatus: PlaybackStatus = PlaybackStatus.Idle
     private var softwareProgress = SoftwarePlaybackProgress()
@@ -695,6 +697,8 @@ class PlayerViewModel(
         volumeController.setMuted(!volumeController.volumeState.value.muted)
     }
 
+    private fun hasPendingUserProposal(): Boolean = userProposalGeneration == replanRequestGeneration && replanJob?.isActive == true
+
     private fun seekTo(positionMs: Long) {
         if (_softwarePlaybackRecovery.value != null) return
         val target = positionMs.coerceAtLeast(0L)
@@ -707,22 +711,31 @@ class PlayerViewModel(
         }
         if (queueSwitchInFlight) return
         val wasHeld = seekReplacement.targetMs != null
-        if (wasHeld) {
+        val supersedesProposal = hasPendingUserProposal()
+        if (wasHeld || supersedesProposal) {
+            replanRequestGeneration += 1L
             replanJob?.cancel()
             replanJob = null
-            replanRequestGeneration += 1L
+            if (supersedesProposal) {
+                playerDiagnosticsRecorder.recordTransition(
+                    context = playerDiagnosticContext(),
+                    stage = PlaybackDiagnosticStage.Planner,
+                    event = PlaybackDiagnosticEvent.Rejected,
+                    reason = PlaybackTransitionReason.ProposalStale,
+                )
+            }
         }
         invalidateBackendSwitch()
         excludeSoftwarePlaybackProgress()
         restartPlaybackHealthEvidence(PlaybackHealthExclusionReason.Seek)
         settleRetryReporting()
         val currentPlan = plan
-        if (
+        val outsideTranscodedWindow =
             playerController.transcodeSeekRestartsStream &&
-            currentPlan?.streamMode == StreamMode.Transcode &&
-            !isWithinTranscodedWindow(target, currentPlan)
-        ) {
-            // Restart when the target lies outside the server-produced HLS window.
+                currentPlan?.streamMode == StreamMode.Transcode &&
+                !isWithinTranscodedWindow(target, currentPlan)
+        // A proposal that displaced recovery cannot hand playback back to the unresolved stream.
+        if (outsideTranscodedWindow || (supersedesProposal && displacedRecovery.isDisplacing)) {
             if (!wasHeld) {
                 val stopPositionMs = playerController.playbackState.value.positionMs
                 seekReplacement = seekReplacement.copy(stopPositionMs = stopPositionMs)
@@ -1279,6 +1292,8 @@ class PlayerViewModel(
     // Auto-skip fires once per segment identity in each item session.
     private fun maybeAutoSkipSegment(enrichedPlaybackState: PlaybackState) {
         if (enrichedPlaybackState.status != PlaybackStatus.Playing || queueSwitchInFlight) return
+        // A pending replacement can rewind the skip. Leave the key for a later playing tick.
+        if (backendSwitchInProgress || replanJob?.isActive == true) return
         val segment = enrichedPlaybackState.currentSegment ?: return
         if (activePlaybackPreferences.policyFor(segment.type) != SegmentSkipPolicy.AutoSkip) return
         val key = "${segment.type.name}:${segment.startTicks}:${segment.endTicks}"
@@ -1916,6 +1931,7 @@ class PlayerViewModel(
         val item = currentItemId
         val installed = installedPlan
         val request = ++replanRequestGeneration
+        userProposalGeneration = request
         captureUserChangeRecovery()
         invalidateSubtitleFallback()
         replanJob?.cancel()
@@ -2322,6 +2338,7 @@ class PlayerViewModel(
     ): Boolean {
         desiredPlayWhenReady = true
         seekReplacement = PlayerSeekReplacementState()
+        userProposalGeneration = null
         displacedRecovery = displacedRecovery.copy(isDisplacing = false)
         if (!isKidsSingleAsset && currentOfflineDownloadId == null) {
             launchIntentTarget = PlayerPlaybackTarget(itemId, null)
@@ -2363,6 +2380,7 @@ class PlayerViewModel(
         derivedEpisodeQueueJob?.cancel()
         derivedEpisodeQueueJob = null
         currentItemId = itemId
+        mediaVersions = emptyList()
         trickplay = null
         trickplayByMediaSourceId = emptyMap()
         autoRecoveryState = autoRecoveryCoordinator.reset(launchGeneration, currentItemId, backend)
@@ -2430,17 +2448,20 @@ class PlayerViewModel(
 
         chapters = detail.chapters
         trickplayByMediaSourceId = detail.trickplayByMediaSourceId
+        mediaVersions = detail.versions
         selectedMediaSourceId = selectedVersion.id
         selectedSourceContainer = selectedVersion.container
-        observeLocalSubtitleAssets(itemId, selectedVersion.id)
         mediaStreams = selectedVersion.mediaStreams
+        val matchesLaunchSource = requestedMediaSourceId.isNullOrBlank() || requestedMediaSourceId == selectedVersion.id
+        val launchSubtitleSelection = if (matchesLaunchSource) requestedSubtitleSelection else SubtitleSelectionIntent.Unspecified
+        if (!matchesLaunchSource && isKidsSingleAsset) launchIntentTarget = null
         // Resolve launch audio before the backend so Apple Auto routes on the track that will play.
         val durableSelection = launchContext.playbackSelection
         val rememberedSelection =
             resolvePlaybackSelection(
                 durableSelection = durableSelection,
                 sourceSelection = playbackSelectionMemory.sourceSelectionFor(accountIdentity, itemId, selectedVersion.id),
-                legacyItemSelection = playbackSelectionMemory.selectionFor(accountIdentity, itemId),
+                legacyItemSelection = playbackSelectionMemory.selectionFor(accountIdentity, itemId).takeIf { matchesLaunchSource },
                 durableStoreAvailable = launchContext.playbackSelectionOutcome != PlaybackLaunchReadOutcome.Unavailable,
             )
         // A Kids Retry/Replay hint applies only to this attempt on its own source; it is never saved.
@@ -2448,7 +2469,7 @@ class PlayerViewModel(
         val audioTrackOptions = audioOptions(mediaStreams)
         val launchAudioSelection =
             resolveLaunchAudioSelection(
-                explicitLaunchAudioStreamIndex = requestedAudioStreamIndex,
+                explicitLaunchAudioStreamIndex = requestedAudioStreamIndex.takeIf { matchesLaunchSource },
                 durableSelection = durableSelection,
                 rememberedSelection = rememberedSelection,
                 audioTrackOptions = audioTrackOptions,
@@ -2535,23 +2556,25 @@ class PlayerViewModel(
         val subtitleSelectionKey = subtitleSelectionKey(itemId = itemId, mediaSourceId = selectedVersion.id)
         val effectiveSubtitleSelection =
             resolveSubtitleSelection(
-                explicit = requestedSubtitleSelection,
+                explicit = launchSubtitleSelection,
                 stored = launchContext.subtitleSelection,
                 key = subtitleSelectionKey,
                 options = subtitleTrackOptions,
                 playbackPreferences = playbackPreferences,
                 retained = retainedSelection?.subtitleSelection ?: SubtitleSelectionIntent.Unspecified,
             )
+        currentCoroutineContext().ensureActive()
+        if (disposed || !isCurrentPlaybackLaunch(launchGeneration, itemId) || selectedMediaSourceId != selectedVersion.id) {
+            segmentsDeferred.cancel()
+            clearPlaybackLaunch(launchGeneration)
+            return false
+        }
         val effectiveSubtitleStreamIndex = (effectiveSubtitleSelection as? SubtitleSelectionIntent.Track)?.streamIndex
         this.requestedAudioStreamIndex = launchAudioSelection.requestedAudioStreamIndex
         installedAudioStreamIndex = null
         audioRecoveryTarget = null
         this.requestedSubtitleStreamIndex = effectiveSubtitleStreamIndex
         this.requestedSubtitleSelection = effectiveSubtitleSelection
-        if (requestedSubtitleSelection.isValidFor(subtitleTrackOptions)) {
-            // Save the validated raw explicit choice, even when a retained hint is what plays.
-            saveSubtitleSelectionAction?.save(subtitleSelectionKey, requestedSubtitleSelection)
-        }
         val inheritedQualityPolicy = playbackPreferences.effectiveDefaultQualityPolicy(backend)
         qualitySession = qualitySession.inheritLaunchOrDefault(inheritedQualityPolicy)
         playerDiagnosticsRecorder.recordQualityResolved(
@@ -2563,6 +2586,7 @@ class PlayerViewModel(
         )
 
         val selectedSubtitle = selectedSubtitleMediaStream()
+        val localSubtitleAsset = requestedLocalSubtitleAsset?.toPlaybackAsset()
         val activationRequestId = nextSubtitleActivationRequestId()
         val initialRequestPolicy =
             PlaybackInfoRequestPolicy(
@@ -2577,10 +2601,10 @@ class PlayerViewModel(
                         itemId = itemId,
                         mediaSourceId = selectedVersion.id,
                         startPositionTicks = effectiveStartPositionTicks,
-                        audioStreamIndex = this@PlayerViewModel.requestedAudioStreamIndex,
-                        detailMediaStreams = mediaStreams,
+                        audioStreamIndex = launchAudioSelection.requestedAudioStreamIndex,
+                        detailMediaStreams = selectedVersion.mediaStreams,
                         subtitleSelection = effectiveSubtitleSelection,
-                        localSubtitleAsset = requestedLocalSubtitleAsset?.toPlaybackAsset(),
+                        localSubtitleAsset = localSubtitleAsset,
                         maxStreamingBitrate = qualitySession.maximumBitrateBps,
                         qualityPolicy = qualitySession.policy,
                         qualityCapOrigin = qualitySession.capOrigin,
@@ -2649,9 +2673,12 @@ class PlayerViewModel(
             return false
         }
         installPlan(playbackPlanWithMetadata, resetReporting = resetReporting, stabilizesQueueSwitch = true)
-        if (launchAudioSelection.explicitLaunchAudioStreamIndex != null) {
-            // Persist the explicit launch choice, not a later runtime substitution.
-            rememberSelection()
+        if (playbackPlanWithMetadata.mediaSourceId == selectedVersion.id) {
+            // Only the matching version can commit explicit choices, even when a retained hint plays.
+            if (launchAudioSelection.explicitLaunchAudioStreamIndex != null) rememberSelection()
+            if (launchSubtitleSelection.isValidFor(subtitleTrackOptions)) {
+                saveSubtitleSelectionAction?.save(subtitleSelectionKey, launchSubtitleSelection)
+            }
         }
         publishContent(
             playbackState =
@@ -3355,12 +3382,46 @@ class PlayerViewModel(
         if (stored.isValidFor(options)) {
             return requireNotNull(stored)
         }
+        // Empty stream metadata cannot establish that a saved track disappeared.
+        if (explicit == SubtitleSelectionIntent.Unspecified && stored is SubtitleSelectionIntent.Track && mediaStreams.isNotEmpty()) {
+            deleteInvalidSubtitleTrack(key, stored)
+        }
 
         return options
             .preferredSubtitleStreamIndex(playbackPreferences.preferredSubtitleLanguage)
             ?.let(SubtitleSelectionIntent::Track)
             ?: options.defaultSubtitleStreamIndex()?.let(SubtitleSelectionIntent::Track)
             ?: SubtitleSelectionIntent.Off
+    }
+
+    private suspend fun deleteInvalidSubtitleTrack(
+        key: SubtitleSelectionKey,
+        stored: SubtitleSelectionIntent.Track,
+    ) {
+        val action = saveSubtitleSelectionAction ?: return
+        currentCoroutineContext().ensureActive()
+        if (disposed || key.itemId != currentItemId || key.mediaSourceId != selectedMediaSourceId) return
+        val context = playerDiagnosticContext(sessionSequence = playbackDiagnosticSession)
+        playerDiagnosticsRecorder.recordDiagnostic(
+            context = context,
+            facts =
+                PlayerDiagnosticFacts(
+                    stage = PlaybackDiagnosticStage.Persistence,
+                    event = PlaybackDiagnosticEvent.Rejected,
+                    trackKind = PlaybackDiagnosticTrackKind.Subtitle,
+                ),
+        )
+        val deleted =
+            try {
+                action.deleteInvalidTrackIfUnchanged(key, stored)
+            } catch (exception: CancellationException) {
+                recordSelectionWrite(context, exception)
+                throw exception
+            } catch (exception: Throwable) {
+                recordSelectionWrite(context, exception)
+                return
+            }
+        if (deleted) recordSelectionWrite(context, null)
     }
 
     private suspend fun resolveLocalSelection(
@@ -3371,11 +3432,14 @@ class PlayerViewModel(
         deleteInvalid: Boolean,
     ): SubtitleSelectionIntent? {
         val local = selection as? SubtitleSelectionIntent.LocalAsset ?: return null
+        val getAsset = getLocalSubtitleAssetUseCase ?: return null
         val asset =
-            getLocalSubtitleAssetUseCase?.invoke(
+            getAsset(
                 local.assetId,
                 LocalSubtitleContext(key.serverId, key.userId, key.itemId, key.mediaSourceId),
             )
+        currentCoroutineContext().ensureActive()
+        if (disposed || key.itemId != currentItemId || key.mediaSourceId != selectedMediaSourceId) return null
         if (asset == null) {
             if (deleteInvalid) saveSubtitleSelectionAction?.delete(key)
             return null
@@ -3569,10 +3633,14 @@ class PlayerViewModel(
             .withSubtitleActivationTarget(
                 requestId = activationRequestId,
                 itemId = itemId,
-                selectedSubtitle = selectedSubtitle,
+                selectedSubtitle = selectedSubtitle.takeIf { playbackPlan.mediaSourceId == requestedMediaSourceId },
             ).copy(
                 chapters = chapters,
-                trickplay = trickplayByMediaSourceId.trickplayForMediaSource(playbackPlan.mediaSourceId),
+                trickplay =
+                    trickplayByMediaSourceId.trickplayForMediaSource(playbackPlan.mediaSourceId)?.takeUnless { info ->
+                        // A singleton manifest can still belong to a different known version.
+                        info.mediaSourceId != playbackPlan.mediaSourceId && mediaVersions.any { it.id == info.mediaSourceId }
+                    },
                 mediaSegments = mediaSegments,
                 playbackSpeed = playbackSpeed,
                 subtitleStyle = subtitleStyle,
@@ -4248,6 +4316,8 @@ class PlayerViewModel(
                         PlaybackBitrateConstraint.NoClientLimit
                     },
             )
+        val detailMediaStreams = mediaStreams
+        val sourceContainer = selectedSourceContainer
         val playbackPlan =
             try {
                 withContext(workDispatcher) {
@@ -4257,14 +4327,14 @@ class PlayerViewModel(
                         mediaSourceId = switch.mediaSourceId,
                         startPositionTicks = millisecondsToTicks(startPositionMs),
                         audioStreamIndex = switch.requestedAudioStreamIndex,
-                        detailMediaStreams = mediaStreams,
+                        detailMediaStreams = detailMediaStreams,
                         subtitleSelection = switch.requestedSubtitleSelection,
                         localSubtitleAsset = switch.requestedLocalSubtitleAsset?.toPlaybackAsset(),
                         maxStreamingBitrate = qualityPolicy.maxBitrateBps,
                         qualityPolicy = qualityPolicy,
                         qualityCapOrigin = qualityCapOrigin,
                         requestPolicy = requestPolicy,
-                        sourceContainer = selectedSourceContainer,
+                        sourceContainer = sourceContainer,
                     )
                 }
             } catch (exception: CancellationException) {
@@ -5614,6 +5684,7 @@ class PlayerViewModel(
         if (userChange) captureUserChangeRecovery()
         val qualitySessionForRequest = proposedQualitySessionState ?: qualitySession
         val requestGeneration = ++replanRequestGeneration
+        userProposalGeneration = requestGeneration.takeIf { userChange }
         // Every launched request takes the slot; only an Audio recovery records pending ownership.
         audioRecoveryRequestGeneration = requestGeneration.takeIf { audioRecovery != null }
         audioRecoveryRequestTarget = audioRecovery
@@ -5643,9 +5714,7 @@ class PlayerViewModel(
             )
         val selectedSubtitle =
             if (trackProposal != null) {
-                mediaStreams.firstOrNull {
-                    it.index == trackProposal.subtitleStreamIndex
-                }
+                resolveSelectedSubtitleMediaStream(mediaStreams, trackProposal.subtitleStreamIndex)
             } else {
                 selectedSubtitleMediaStream()
             }
@@ -5938,6 +6007,7 @@ class PlayerViewModel(
                             return@withLock false
                         }
 
+                        userProposalGeneration = null
                         installationAttempt =
                             PlayerInstallationAttempt(
                                 launchGeneration = replanGeneration,
@@ -5972,7 +6042,7 @@ class PlayerViewModel(
                                     preserveRecoveryBudget = preserveRecoveryBudgetOnQualityCommit,
                                 )
                             }
-                            trackProposal?.let { proposal ->
+                            trackProposal?.takeIf { playbackPlanWithMetadata.mediaSourceId == mediaSource }?.let { proposal ->
                                 requestedAudioStreamIndex = proposal.audioStreamIndex
                                 if (proposal.operation == PlayerPlaybackChangeOperation.Audio) {
                                     explicitAudioStreamIndex = proposal.audioStreamIndex
@@ -6056,7 +6126,7 @@ class PlayerViewModel(
                     val stopPositionMs = playerController.playbackState.value.positionMs
                     seekReplacement = seekReplacement.copy(stopPositionMs = stopPositionMs)
                     replanJob = null
-                    newest?.let(::seekTo)
+                    newest?.let { seekTo(it) }
                     return@launch
                 }
                 if (replacementInstalled) {
@@ -6250,7 +6320,25 @@ class PlayerViewModel(
         installedReportingStopped = false
         installedPlan = null
         plan = playbackPlan
+        val sourceChanged = playbackPlan.streamMode != StreamMode.Offline && selectedMediaSourceId != playbackPlan.mediaSourceId
         selectedMediaSourceId = playbackPlan.mediaSourceId
+        if (sourceChanged) {
+            // A fallback version can reuse the same track numbers for unrelated streams.
+            val version = mediaVersions.firstOrNull { it.id == playbackPlan.mediaSourceId }
+            mediaStreams = version?.mediaStreams.orEmpty()
+            selectedSourceContainer =
+                playbackPlan.container.takeIf { playbackPlan.streamMode == StreamMode.DirectPlay } ?: version?.container
+            metadata = metadata.copy(qualityBadge = version?.name?.takeIf(String::isNotBlank))
+            requestedAudioStreamIndex = null
+            explicitAudioStreamIndex = null
+            installedAudioStreamIndex = null
+            audioRecoveryTarget = null
+            requestedSubtitleStreamIndex = null
+            requestedSubtitleSelection = SubtitleSelectionIntent.Off
+            requestedLocalSubtitleAsset = null
+            invalidateSubtitleFallback()
+            if (isKidsSingleAsset) launchIntentTarget = null
+        }
         trickplay = playbackPlan.trickplay
         updatePlaybackHealthSessionContext()
         if (stabilizesQueueSwitch) {
@@ -6284,6 +6372,9 @@ class PlayerViewModel(
             playSessionId = playbackPlan.effectivePlaySessionId(),
         )
         planReportingAuthority += 1L
+        if (playbackPlan.streamMode != StreamMode.Offline && (stabilizesQueueSwitch || sourceChanged)) {
+            observeLocalSubtitleAssets(playbackPlan.itemId, playbackPlan.mediaSourceId)
+        }
     }
 
     private fun rejectSynchronouslyFailedPrepare(refreshObservation: Boolean = false): Boolean {
@@ -6480,11 +6571,20 @@ class PlayerViewModel(
     ) {
         localSubtitleAssetsJob?.cancel()
         localSubtitleAssets = emptyList()
+        if (mediaSourceId.isBlank()) return
         val observe = observeLocalSubtitleAssetsUseCase ?: return
         localSubtitleAssetsJob =
             viewModelScope.launch {
                 observe(LocalSubtitleContext(session.serverId, session.userId, itemId, mediaSourceId))
                     .collectLatest { assets ->
+                        if (
+                            disposed ||
+                            currentItemId != itemId ||
+                            selectedMediaSourceId != mediaSourceId ||
+                            currentOfflineDownloadId != null
+                        ) {
+                            return@collectLatest
+                        }
                         localSubtitleAssets = assets
                         if (state.value is PlayerUiState.Content) publishContent()
                     }
@@ -6701,25 +6801,30 @@ class PlayerViewModel(
                     .save(
                         key = PlaybackSelectionKey(session.serverId, session.userId, currentItemId, sourceId),
                         selection = durableSelection,
-                    ).invokeOnCompletion { exception ->
-                        playerDiagnosticsRecorder.recordPersistence(
-                            context = persistenceContext,
-                            facts =
-                                PlayerPersistenceDiagnosticFacts(
-                                    event = PlaybackDiagnosticEvent.Write,
-                                    target = PlaybackPersistenceTarget.PlaybackSelection,
-                                    result =
-                                        when (exception) {
-                                            null -> PlaybackPersistenceResult.Applied
-                                            is CancellationException -> PlaybackPersistenceResult.Cancelled
-                                            else -> PlaybackPersistenceResult.Failed
-                                        },
-                                    exception = exception,
-                                ),
-                        )
-                    }
+                    ).invokeOnCompletion { exception -> recordSelectionWrite(persistenceContext, exception) }
             }
         }
+    }
+
+    private fun recordSelectionWrite(
+        context: PlayerDiagnosticContext,
+        exception: Throwable?,
+    ) {
+        playerDiagnosticsRecorder.recordPersistence(
+            context = context,
+            facts =
+                PlayerPersistenceDiagnosticFacts(
+                    event = PlaybackDiagnosticEvent.Write,
+                    target = PlaybackPersistenceTarget.PlaybackSelection,
+                    result =
+                        when (exception) {
+                            null -> PlaybackPersistenceResult.Applied
+                            is CancellationException -> PlaybackPersistenceResult.Cancelled
+                            else -> PlaybackPersistenceResult.Failed
+                        },
+                    exception = exception,
+                ),
+        )
     }
 
     private fun MediaVersion.sourceBitrateBps(): Long? =

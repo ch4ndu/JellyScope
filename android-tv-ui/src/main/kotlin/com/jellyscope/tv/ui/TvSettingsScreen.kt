@@ -886,16 +886,15 @@ private fun tvSettingsTilePresentation(
                     tvPlaybackTimelineTileValue(state, PlaybackTimelineDelivery.Send),
                 )
         }
-    val playbackStatus =
-        when {
-            state.isLoadingPlaybackPreferences -> stringResource(R.string.tv_loading)
-            state.playbackPreferencesError -> stringResource(R.string.tv_settings_unavailable)
-            else -> null
-        }
-    return if (tile.usesPlaybackPreferences() && playbackStatus != null) {
-        presentation.copy(value = playbackStatus)
-    } else {
-        presentation
+    if (!tile.usesPlaybackPreferences()) return presentation
+    return when {
+        !state.isPlaybackPreferencesLoaded ->
+            presentation.copy(
+                value = stringResource(if (state.playbackPreferencesError) R.string.tv_settings_unavailable else R.string.tv_loading),
+            )
+        state.playbackPreferencesError ->
+            presentation.copy(value = stringResource(R.string.tv_settings_playback_unsaved_value, presentation.value))
+        else -> presentation
     }
 }
 
@@ -1033,14 +1032,16 @@ private fun TvSettingsTileDialog(
     onSavePlaybackTimeline: () -> Unit,
     onSendPlaybackTimeline: () -> Unit,
 ) {
-    if (tile.usesPlaybackPreferences() && (state.isLoadingPlaybackPreferences || state.playbackPreferencesError)) {
+    val usesPlaybackPreferences = tile.usesPlaybackPreferences()
+    if (usesPlaybackPreferences && !state.isPlaybackPreferencesLoaded) {
         TvPlaybackPreferencesStatusDialog(
-            loading = state.isLoadingPlaybackPreferences,
+            loading = !state.playbackPreferencesError,
             onRetry = onRetryPlaybackPreferences,
             onDismiss = onDismiss,
         )
         return
     }
+    val retrySave = onRetryPlaybackPreferences.takeIf { usesPlaybackPreferences && state.playbackPreferencesError }
     when (tile.action()) {
         TvSettingsTileAction.Detail -> {
             val presentation = tvSettingsTilePresentation(tile, state, accountState, focusedCardZoomEnabled, showLibraryGridHero)
@@ -1144,6 +1145,7 @@ private fun TvSettingsTileDialog(
         TvSettingsTileAction.AudioLanguage ->
             TvSettingsTextDialog(
                 title = stringResource(R.string.tv_settings_audio_language),
+                onRetrySave = retrySave,
                 label = stringResource(R.string.tv_settings_audio_language),
                 initialValue = state.playbackPreferences.preferredAudioLanguage.orEmpty(),
                 onApply = { value, dismiss ->
@@ -1155,6 +1157,7 @@ private fun TvSettingsTileDialog(
         TvSettingsTileAction.SubtitleLanguage ->
             TvSettingsTextDialog(
                 title = stringResource(R.string.tv_settings_subtitle_language),
+                onRetrySave = retrySave,
                 label = stringResource(R.string.tv_settings_subtitle_language),
                 initialValue = state.playbackPreferences.preferredSubtitleLanguage.orEmpty(),
                 onApply = { value, dismiss ->
@@ -1164,8 +1167,9 @@ private fun TvSettingsTileDialog(
                 onDismiss = onDismiss,
             )
         TvSettingsTileAction.MaxBitrate ->
-            TvSettingsChoiceDialog(
+            TvSettingsChoiceDialogWithRetry(
                 title = stringResource(R.string.tv_settings_max_bitrate),
+                onRetrySave = retrySave,
                 description = stringResource(R.string.tv_settings_max_bitrate_description),
                 selected = state.playbackPreferences.effectiveDefaultQualityPolicy(),
                 options =
@@ -1182,8 +1186,9 @@ private fun TvSettingsTileDialog(
                 onDismiss = onDismiss,
             )
         TvSettingsTileAction.VlcTranscodeLimit ->
-            TvSettingsChoiceDialog(
+            TvSettingsChoiceDialogWithRetry(
                 title = stringResource(R.string.tv_settings_vlc_transcode_limit),
+                onRetrySave = retrySave,
                 description = stringResource(R.string.tv_settings_vlc_transcode_limit_description),
                 selected = state.playbackPreferences.vlcTranscodeMaxBitrateBps,
                 options =
@@ -1200,8 +1205,9 @@ private fun TvSettingsTileDialog(
                 onDismiss = onDismiss,
             )
         TvSettingsTileAction.PlayerBackend ->
-            TvSettingsChoiceDialog(
+            TvSettingsChoiceDialogWithRetry(
                 title = stringResource(R.string.tv_settings_player_backend),
+                onRetrySave = retrySave,
                 description = stringResource(R.string.tv_settings_player_backend_description),
                 selected = state.selectedPlayerBackend,
                 options =
@@ -1259,6 +1265,7 @@ private fun TvSettingsTileDialog(
         TvSettingsTileAction.AutoPlayNext ->
             TvBooleanDialog(
                 title = stringResource(R.string.tv_settings_autoplay_next),
+                onRetrySave = retrySave,
                 description = stringResource(R.string.tv_settings_autoplay_next_description),
                 value = state.playbackPreferences.autoPlayNext,
                 onSelected = { enabled ->
@@ -1268,8 +1275,9 @@ private fun TvSettingsTileDialog(
                 onDismiss = onDismiss,
             )
         TvSettingsTileAction.AutoPlayNextDelay ->
-            TvSettingsChoiceDialog(
+            TvSettingsChoiceDialogWithRetry(
                 title = stringResource(R.string.tv_settings_autoplay_delay),
+                onRetrySave = retrySave,
                 description = stringResource(R.string.tv_settings_autoplay_delay_description),
                 selected = state.playbackPreferences.autoPlayNextDelaySeconds,
                 options =
@@ -1285,6 +1293,7 @@ private fun TvSettingsTileDialog(
         TvSettingsTileAction.StillWatching ->
             TvBooleanDialog(
                 title = stringResource(R.string.tv_settings_still_watching),
+                onRetrySave = retrySave,
                 description = stringResource(R.string.tv_settings_still_watching_description),
                 value = state.playbackPreferences.stillWatchingPrompt,
                 onSelected = { enabled ->
@@ -1296,6 +1305,7 @@ private fun TvSettingsTileDialog(
         TvSettingsTileAction.PlaybackWarnings ->
             TvBooleanDialog(
                 title = stringResource(R.string.tv_settings_playback_warnings),
+                onRetrySave = retrySave,
                 description = stringResource(R.string.tv_settings_playback_warnings_description),
                 value = state.playbackPreferences.playbackWarningsEnabled,
                 onSelected = { enabled ->
@@ -1305,7 +1315,8 @@ private fun TvSettingsTileDialog(
                 onDismiss = onDismiss,
             )
         TvSettingsTileAction.AudioOutput -> TvAudioOutputDialog(state, onPlayerAudioModeSelected, onDismiss)
-        TvSettingsTileAction.SegmentPolicy -> TvSegmentPolicyDialog(tile.segmentType(), state, onSegmentSkipPolicySelected, onDismiss)
+        TvSettingsTileAction.SegmentPolicy ->
+            TvSegmentPolicyDialog(tile.segmentType(), state, onSegmentSkipPolicySelected, onDismiss, retrySave)
         TvSettingsTileAction.HdrHandling -> TvHdrDialog(state, onPlayerHdrModeSelected, onDismiss)
         TvSettingsTileAction.MatchRefreshRate ->
             TvBooleanDialog(
@@ -1676,15 +1687,71 @@ private fun TvSettingsTileId.segmentType(): MediaSegmentType =
     }
 
 @Composable
+private fun <T> TvSettingsChoiceDialogWithRetry(
+    title: String,
+    description: String,
+    selected: T,
+    options: List<TvSettingsDialogOption<T>>,
+    onSelected: (T) -> Unit,
+    onDismiss: () -> Unit,
+    onRetrySave: (() -> Unit)?,
+) {
+    if (onRetrySave == null) {
+        TvSettingsChoiceDialog(title, selected, options, onSelected, onDismiss, description)
+        return
+    }
+
+    // Reuse Current in the fixed-height picker. A custom value or unavailable backend may lack an enabled row.
+    val current = options.indexOfFirst { it.value == selected }
+    val retryIndex = if (options.getOrNull(current)?.enabled == true) current else options.size
+    val choices =
+        options.mapIndexed { index, option ->
+            TvSettingsDialogOption(
+                value = index,
+                label =
+                    if (index == retryIndex) {
+                        stringResource(R.string.tv_settings_playback_retry_value, option.label)
+                    } else {
+                        option.label
+                    },
+                enabled = option.enabled,
+                unavailableReason = option.unavailableReason,
+            )
+        }
+    TvSettingsChoiceDialog(
+        title = title,
+        description = description,
+        selected = current,
+        options =
+            if (retryIndex == options.size) {
+                listOf(TvSettingsDialogOption(retryIndex, stringResource(R.string.tv_settings_playback_retry_save))) + choices
+            } else {
+                choices
+            },
+        onSelected = { index ->
+            if (index == retryIndex) {
+                onRetrySave()
+                onDismiss()
+            } else {
+                onSelected(options[index].value)
+            }
+        },
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
 private fun TvBooleanDialog(
     title: String,
     description: String,
     value: Boolean,
     onSelected: (Boolean) -> Unit,
     onDismiss: () -> Unit,
-) = TvSettingsChoiceDialog(
+    onRetrySave: (() -> Unit)? = null,
+) = TvSettingsChoiceDialogWithRetry(
     title = title,
     description = description,
+    onRetrySave = onRetrySave,
     selected = value,
     options =
         listOf(
@@ -1701,9 +1768,11 @@ private fun TvSegmentPolicyDialog(
     state: SettingsUiState,
     onSelected: (MediaSegmentType, SegmentSkipPolicy) -> Unit,
     onDismiss: () -> Unit,
-) = TvSettingsChoiceDialog(
+    onRetrySave: (() -> Unit)?,
+) = TvSettingsChoiceDialogWithRetry(
     title = segmentTypeLabel(type),
     description = stringResource(R.string.tv_settings_segment_policy_description),
+    onRetrySave = onRetrySave,
     selected = state.playbackPreferences.policyFor(type),
     options = SegmentSkipPolicy.entries.map { TvSettingsDialogOption(it, segmentSkipPolicyLabel(it)) },
     onSelected = { policy ->
@@ -1775,6 +1844,7 @@ private fun TvSettingsTextDialog(
     onApply: (String, () -> Unit) -> Unit,
     onDismiss: () -> Unit,
     concealed: Boolean = false,
+    onRetrySave: (() -> Unit)? = null,
 ) {
     var value by rememberSaveable(title) { mutableStateOf(initialValue) }
     var editing by remember { mutableStateOf(false) }
@@ -1807,11 +1877,22 @@ private fun TvSettingsTextDialog(
             onEditingChange = { editing = it },
             exitEditingRequests = exitEditingRequests,
         )
+        val retrySave = onRetrySave?.takeIf { value == initialValue }
         TvSettingsDialogAction(
-            text = stringResource(R.string.tv_settings_dialog_apply),
+            text =
+                stringResource(
+                    if (retrySave != null) R.string.tv_settings_playback_retry_save else R.string.tv_settings_dialog_apply,
+                ),
             focusRequester = applyRequester,
             labelAlignment = TextAlign.Center,
-            onClick = { onApply(value, onDismiss) },
+            onClick = {
+                if (retrySave != null) {
+                    retrySave()
+                    onDismiss()
+                } else {
+                    onApply(value, onDismiss)
+                }
+            },
         )
     }
 }

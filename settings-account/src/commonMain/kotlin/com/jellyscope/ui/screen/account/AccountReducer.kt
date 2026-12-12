@@ -29,24 +29,15 @@ internal sealed interface AccountChange {
         val hasPreviewReader: Boolean,
     ) : AccountChange
 
-    data object PreviewFinished : AccountChange
-
     data class PreviewLoaded(
         val preview: DownloadRemovalPreview,
         val accountId: String,
     ) : AccountChange
 
-    data object RemovalConfirmed : AccountChange
-
-    data object RemovalDismissed : AccountChange
+    data object PreviewClosed : AccountChange
 
     data class RemovalFinished(
         val error: AccountUiError?,
-    ) : AccountChange
-
-    data class PreviewRefreshed(
-        val accountId: String,
-        val preview: DownloadRemovalPreview,
     ) : AccountChange
 }
 
@@ -88,18 +79,14 @@ internal fun reduceAccount(
                     error = null,
                 )
             }
-        AccountChange.PreviewFinished -> current.copy(isLoadingRemovalPreview = false)
         is AccountChange.PreviewLoaded ->
-            with(change) {
-                current.copy(
-                    removalPreview = preview,
-                    removalPreviewAccountId = accountId,
-                )
-            }
-        AccountChange.RemovalConfirmed -> current.copy(removalPreview = null, removalPreviewAccountId = null)
-        AccountChange.RemovalDismissed ->
             current.copy(
-                signingOutAccountId = null,
+                isLoadingRemovalPreview = false,
+                removalPreview = change.preview,
+                removalPreviewAccountId = change.accountId,
+            )
+        AccountChange.PreviewClosed ->
+            current.copy(
                 isLoadingRemovalPreview = false,
                 removalPreview = null,
                 removalPreviewAccountId = null,
@@ -112,16 +99,6 @@ internal fun reduceAccount(
                     removalPreview = null,
                     removalPreviewAccountId = null,
                     error = error,
-                )
-            }
-        is AccountChange.PreviewRefreshed ->
-            with(change) {
-                current.copy(
-                    signingOutAccountId = accountId,
-                    isLoadingRemovalPreview = false,
-                    removalPreview = preview,
-                    removalPreviewAccountId = accountId,
-                    error = null,
                 )
             }
     }

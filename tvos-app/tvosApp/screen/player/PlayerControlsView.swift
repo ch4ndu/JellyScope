@@ -29,6 +29,9 @@ struct PlayerControlsView: View {
                 }
                 if model.avPlayer != nil {
                     sizingMenu
+                } else if let state = model.onlineState, state.backend == .vlckit,
+                          let identity = model.playbackActionIdentity, state.qualityChoices.count > 1 {
+                    qualityMenu(state: state, identity: identity)
                 }
             }
 
@@ -151,6 +154,25 @@ struct PlayerControlsView: View {
         .disabled(model.backendSwitchPending)
     }
 
+    private func qualityMenu(state: TvPlaybackUiState, identity: PlaybackActionIdentity) -> some View {
+        Menu("Quality") {
+            ForEach(state.qualityChoices, id: \.playerChoiceIdentity) { choice in
+                Button {
+                    model.selectQuality(choice, identity: identity)
+                } label: {
+                    Text(choice.localizedPlayerLabel)
+                    if let detail = choice.localizedPlayerDetail(
+                        inheritedPolicy: state.inheritedQualityPolicy,
+                        inheritedResolutionHeight: state.inheritedQualityResolutionHeight
+                    ) {
+                        Text(detail)
+                    }
+                    if choice.selected { Image(systemName: "checkmark") }
+                }
+            }
+        }
+    }
+
     private var sizingMenu: some View {
         Menu(String(localized: "Video Size")) {
             ForEach(PlayerVideoSizing.allCases) { sizing in
@@ -169,6 +191,12 @@ struct PlayerControlsView: View {
 
     private func speedLabel(_ speed: Float) -> String {
         speed == Float(Int(speed)) ? String(Int(speed)) : String(format: "%.2g", speed)
+    }
+}
+
+private extension TvQualityChoice {
+    var playerChoiceIdentity: String {
+        inheritsPlaybackDefault ? "default" : qualityChoiceIdentity
     }
 }
 

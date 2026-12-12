@@ -428,6 +428,7 @@ internal fun reduceSettings(
             }
         SettingsChange.PlaybackLoadStarted ->
             current.copy(
+                isPlaybackPreferencesLoaded = false,
                 isLoadingPlaybackPreferences = true,
                 playbackPreferencesError = false,
             )
@@ -440,6 +441,7 @@ internal fun reduceSettings(
                             persistedBackend = preferences.defaultPlayerBackend,
                             choices = current.playerBackendChoices,
                         ),
+                    isPlaybackPreferencesLoaded = true,
                     isLoadingPlaybackPreferences = false,
                     playbackPreferencesError = false,
                 )

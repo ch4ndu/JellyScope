@@ -19,7 +19,7 @@ import com.jellyscope.tv.watchnext.WatchNextContract
 internal val mediaEntryLogger = diagnosticLogger(DiagnosticTag.TvPlaybackLink)
 
 // Keep the wire and identifier rules synchronized with docs/engineering/tv-ux-behaviors.md.
-private fun Intent.playbackLink(strictLauncherEntry: Boolean): TvPlaybackLink? {
+private fun Intent.playbackLink(): TvPlaybackLink? {
     val uri = data ?: return null
     if (action != Intent.ACTION_VIEW || uri.scheme != "jellyscope") return null
     val kind =
@@ -28,23 +28,25 @@ private fun Intent.playbackLink(strictLauncherEntry: Boolean): TvPlaybackLink? {
             "details" -> TvPlaybackLinkKind.Details
             else -> return null
         }
+    // Android drops empty path segments and decodes query names before deduplicating them.
+    val path = uri.encodedPath.orEmpty()
+    val parameters = uri.encodedQuery?.split('&', limit = 3).orEmpty()
     val validShape =
         uri.isHierarchical &&
-            uri.port == -1 &&
-            uri.userInfo == null &&
+            uri.encodedAuthority == uri.host &&
             uri.fragment == null &&
-            uri.pathSegments.size == 1 &&
-            (!strictLauncherEntry || uri.encodedPath?.let { it.startsWith('/') && it.length > 1 && it.indexOf('/', 1) == -1 } == true) &&
-            uri.queryParameterNames == setOf("serverId", "userId") &&
-            uri.getQueryParameters("serverId").size == 1 &&
-            uri.getQueryParameters("userId").size == 1
+            path.startsWith('/') &&
+            path.length > 1 &&
+            path.indexOf('/', 1) == -1 &&
+            parameters.size == 2 &&
+            parameters.map { it.substringBefore('=') }.toSet() == setOf("serverId", "userId")
     if (!validShape) {
         mediaEntryLogger.i { "stage=playback-link event=rejected reason=invalid-link" }
         return null
     }
     val serverId = uri.getQueryParameter("serverId").orEmpty()
     val userId = uri.getQueryParameter("userId").orEmpty()
-    val itemId = uri.pathSegments.single()
+    val itemId = uri.lastPathSegment.orEmpty()
     if (listOf(serverId, userId, itemId).any { id -> !id.isPlaybackLinkId() }) {
         mediaEntryLogger.i { "stage=playback-link event=rejected reason=invalid-link" }
         return null
@@ -70,7 +72,7 @@ private fun Intent.watchNextPayload(): String? =
         }
 
 private fun Intent.mediaLink(strictLauncherEntry: Boolean): TvPlaybackLink? {
-    if (data != null) return playbackLink(strictLauncherEntry)
+    if (data != null) return playbackLink()
     if (strictLauncherEntry && action != Intent.ACTION_VIEW) return null
     val payload = WatchNextContract.parseAccountPayload(watchNextPayload()) ?: return null
     mediaEntryLogger.i { "stage=media-entry event=received source=watch-next" }

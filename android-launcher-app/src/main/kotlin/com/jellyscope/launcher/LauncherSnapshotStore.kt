@@ -54,6 +54,7 @@ internal class LauncherSnapshotStore(
     suspend fun activate(
         target: LauncherBoundary,
         source: String,
+        maxParentalRating: Int?,
         lease: AccountWorkLease,
     ) = guarded(lease) {
         generation += 1
@@ -62,18 +63,27 @@ internal class LauncherSnapshotStore(
         val restored =
             try {
                 val pending = _cleanupPending.value || exists(pendingFile(fileStem(target.account)))
-                if (pending) _cleanupPending.value = true
-                if (pending) null else read(target.account)
+                if (pending) {
+                    _cleanupPending.value = true
+                    launcherLogger.i { "stage=launcher-snapshot event=withheld reason=cleanup-pending" }
+                    null
+                } else {
+                    read(target.account)
+                }
             } catch (failure: Exception) {
                 recordCleanupFailure(failure)
                 null
             }
+        if (restored != null && restored.source != source) {
+            launcherLogger.i { "stage=launcher-snapshot event=withheld reason=source-changed" }
+        }
         snapshot = restored?.takeIf { it.source == source } ?: LauncherSnapshot(version = 2, source = source)
         val status = if (_cleanupPending.value) LauncherRowStatus.Failed else LauncherRowStatus.Cached
         _state.value =
             LauncherMediaState(
                 target.key,
                 rows(status),
+                maxParentalRating = maxParentalRating,
                 configurationStatus =
                     if (snapshot?.layout == null) LauncherConfigurationStatus.Defaults else LauncherConfigurationStatus.Cached,
             )
@@ -105,6 +115,27 @@ internal class LauncherSnapshotStore(
     ): Boolean =
         guarded(lease) {
             current(target, work)
+        } == true
+
+    /** Replace the candidate that finishPending will write even if session persistence or the views request is cancelled. */
+    suspend fun invalidateForRatingChange(
+        target: LauncherBoundary,
+        lease: AccountWorkLease,
+        request: Long,
+        source: String,
+        maxParentalRating: Int?,
+    ): Boolean =
+        guarded(lease) {
+            if (boundary != target || generation != request || refreshGeneration != request) return@guarded false
+            val current = snapshot ?: return@guarded false
+            snapshot = current.copy(source = source, policyFingerprint = null, rows = emptyList())
+            _state.value =
+                _state.value.copy(
+                    maxParentalRating = maxParentalRating,
+                    rows = emptyList(),
+                    lastRefreshMs = null,
+                )
+            true
         } == true
 
     suspend fun adoptLayout(
@@ -343,6 +374,8 @@ internal class LauncherSnapshotStore(
         boundary == target &&
             generation == work.generation &&
             refreshGeneration == work.generation &&
+            // A denial probe can revoke the adopted policy while sibling row requests are still in flight.
+            snapshot?.policyFingerprint != null &&
             effectiveRows().any { it.id == work.id && it.queryKey == work.queryKey }
 
     private fun effectiveRows(): List<LauncherLayoutRow> = (snapshot?.layout ?: defaultLauncherLayout()).rows.filter { it.visible }

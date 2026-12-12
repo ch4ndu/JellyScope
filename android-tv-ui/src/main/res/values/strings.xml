@@ -139,6 +139,9 @@
     <string name="tv_settings_playback">Playback</string>
     <string name="tv_settings_device_playback">Advanced playback</string>
     <string name="tv_settings_playback_error">Playback preferences could not load.</string>
+    <string name="tv_settings_playback_unsaved_value">%1$s · Save failed</string>
+    <string name="tv_settings_playback_retry_value">%1$s · Retry save</string>
+    <string name="tv_settings_playback_retry_save">Save failed · Retry</string>
     <string name="tv_settings_player_detected">Detected: video %1$s · audio %2$s · max channels %3$s</string>
     <string name="tv_settings_player_unknown">Unknown</string>
     <string name="tv_settings_audio_output">Audio output</string>

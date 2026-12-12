@@ -676,14 +676,16 @@ internal interface DownloadDao {
 
     @Query(
         "UPDATE download_records SET stateKey = 'queued-v1', activeSlot = NULL, presentationBytes = 0, " +
+            "physicalBytes = :retainedCheckpointBytes, checkpointBytes = :retainedCheckpointBytes, " +
             "platformWorkKindKey = NULL, platformWorkIdentity = NULL, failureKey = NULL, " +
             "updatedAtEpochMs = MAX(updatedAtEpochMs, :updatedAtEpochMs) " +
             "WHERE downloadId = :downloadId AND attemptGeneration = :expectedAttemptGeneration " +
-            "AND stateKey = 'failed-v1'",
+            "AND stateKey = 'failed-v1' AND (:retainedCheckpointBytes = 0 OR :retainedCheckpointBytes = checkpointBytes)",
     )
     suspend fun retryAfterPresentationDeleteRaw(
         downloadId: String,
         expectedAttemptGeneration: Long,
+        retainedCheckpointBytes: Long,
         updatedAtEpochMs: Long,
     ): Int
 
@@ -692,12 +694,14 @@ internal interface DownloadDao {
     suspend fun retryAfterPresentationDelete(
         downloadId: String,
         expectedAttemptGeneration: Long,
+        retainedCheckpointBytes: Long,
         updatedAtEpochMs: Long,
     ): Boolean {
         if (hasPendingRemovalForRecord(downloadId)) return false
         return retryAfterPresentationDeleteRaw(
             downloadId = downloadId,
             expectedAttemptGeneration = expectedAttemptGeneration,
+            retainedCheckpointBytes = retainedCheckpointBytes,
             updatedAtEpochMs = updatedAtEpochMs,
         ) == 1
     }

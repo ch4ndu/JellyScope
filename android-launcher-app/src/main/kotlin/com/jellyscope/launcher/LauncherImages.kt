@@ -61,7 +61,10 @@ internal class LauncherImages(
     ) = withContext(Dispatchers.IO) {
         registry.withGuardedLease(lease) {
             mutex.withLock {
-                if (_active.value?.boundary == boundary) return@withLock
+                val current = _active.value
+                if (current != null && current.boundary == boundary && current.maxParentalRating == session.maxParentalRating) {
+                    return@withLock
+                }
                 retireLocked()
                 _active.value =
                     LauncherImageScope(
@@ -146,6 +149,8 @@ internal class LauncherImageScope(
     @Volatile
     private var retired = false
     val isActive: Boolean get() = !retired
+    val maxParentalRating: Int? get() = session.maxParentalRating
+    private val mediaKey = launcherMediaKey(boundary.account, session.maxParentalRating)
     private val cache =
         DiskCache
             .Builder()
@@ -242,7 +247,7 @@ internal class LauncherImageScope(
         if (!CredentialOriginGuard(session.serverUrl).mayAttachCredentials(url)) return null
         if (session.accessToken.isBlank()) return null
         val authorization = imageAuth.authHeader(deviceId = session.deviceId, token = session.accessToken)
-        val diskKey = launcherHash("${launcherAccountKey(boundary.account)}:$url")
+        val diskKey = launcherHash("$mediaKey:$url")
         return ImageRequest
             .Builder(context)
             .data(url)

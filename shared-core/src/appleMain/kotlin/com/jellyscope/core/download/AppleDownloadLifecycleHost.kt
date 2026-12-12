@@ -84,44 +84,33 @@ internal class AppleDownloadLifecycleHost(
                 `object` = null,
                 queue = NSOperationQueue.mainQueue,
             ) {
-                if (continuedExecution == null) {
-                    wakeGate.markLifecycleActive()
-                    scope.launch(Dispatchers.Default) {
-                        if (!hasActiveContinuedGrant(wakeGate.activeGeneration())) {
-                            recovery.recover(this@AppleDownloadLifecycleHost)
-                        }
-                    }
-                } else {
-                    wakeGate.beginActiveLifecycleRecovery()?.let { lifecycleRecovery ->
-                        val recoveryJob =
-                            scope.launch(Dispatchers.Default) {
-                                val recovery: Result<Boolean> =
-                                    try {
-                                        Result.success(recoverAfterActiveTransition())
-                                    } catch (cancellation: CancellationException) {
-                                        Result.failure(cancellation)
-                                    } catch (throwable: Throwable) {
-                                        Result.failure(throwable)
-                                    }
-                                // Releases new foreground writers only after the
-                                // durable recovery or exact expiration checkpoint
-                                // has settled. A failure is returned to admissions;
-                                // it is never converted into a successful barrier.
-                                wakeGate.completeActiveLifecycleRecovery(
-                                    lifecycleRecovery,
-                                    recovery.map { Unit },
-                                )
-                                if (recovery.getOrNull() == true) {
-                                    schedulePendingJoinedFollowUps()
+                // Publish the barrier before dispatching recovery so a late enqueue cannot
+                // install a foreground writer while its durable row is being reconciled.
+                wakeGate.beginActiveLifecycleRecovery()?.let { lifecycleRecovery ->
+                    val recoveryJob =
+                        scope.launch(Dispatchers.Default) {
+                            val recovery: Result<Boolean> =
+                                try {
+                                    Result.success(recoverAfterActiveTransition())
+                                } catch (cancellation: CancellationException) {
+                                    Result.failure(cancellation)
+                                } catch (throwable: Throwable) {
+                                    Result.failure(throwable)
                                 }
+                            wakeGate.completeActiveLifecycleRecovery(
+                                lifecycleRecovery,
+                                recovery.map { Unit },
+                            )
+                            if (recovery.getOrNull() == true) {
+                                schedulePendingJoinedFollowUps()
                             }
-                        recoveryJob.invokeOnCompletion { failure ->
-                            if (failure != null) {
-                                wakeGate.completeActiveLifecycleRecovery(
-                                    lifecycleRecovery,
-                                    Result.failure(failure),
-                                )
-                            }
+                        }
+                    recoveryJob.invokeOnCompletion { failure ->
+                        if (failure != null) {
+                            wakeGate.completeActiveLifecycleRecovery(
+                                lifecycleRecovery,
+                                Result.failure(failure),
+                            )
                         }
                     }
                 }
@@ -179,7 +168,6 @@ internal class AppleDownloadLifecycleHost(
         explicitEnrollment: DownloadExplicitWorkEnrollment? = null,
         preparedEnrollment: DownloadContinuedWorkEnrollment? = null,
         allowJoinedFollowUp: Boolean = true,
-        requireActiveLifecycle: Boolean = continuedExecution != null,
         onInactiveLifecycle: () -> Unit = {},
     ): Result<Unit> {
         val prepared =
@@ -189,7 +177,7 @@ internal class AppleDownloadLifecycleHost(
         var attachedEnrollment: DownloadContinuedWorkEnrollment? = null
         val launch =
             wakeGate.launchForGeneration(
-                requireActiveLifecycle = requireActiveLifecycle,
+                requireActiveLifecycle = true,
                 onInactiveLifecycle = onInactiveLifecycle,
                 onGenerationInstalled = { wakeGeneration, _ ->
                     continuedExecution?.beginWake(wakeGeneration)
@@ -290,7 +278,6 @@ internal class AppleDownloadLifecycleHost(
             userInitiated = true,
             preparedEnrollment = enrollment,
             allowJoinedFollowUp = false,
-            requireActiveLifecycle = continuedExecution != null,
             onInactiveLifecycle = { retainJoinedFollowUp(enrollment) },
         )
     }

@@ -83,7 +83,6 @@ final class PlaybackModel: ObservableObject {
     var title: String? { onlineState?.title ?? offlineState?.title }
     var seriesName: String? { onlineState?.seriesName ?? offlineState?.seriesName }
     var episodeLabel: String? { onlineState?.episodeLabel ?? offlineState?.episodeLabel }
-    var positionMs: Int64 { onlineState?.positionMs ?? offlineState?.positionMs ?? 0 }
     var durationMs: Int64? { (onlineState?.durationMs ?? offlineState?.durationMs)?.int64Value }
     var bufferedPositionMs: Int64 { onlineState?.bufferedPositionMs ?? offlineState?.bufferedPositionMs ?? 0 }
     var chapters: [TvChapter] { onlineState?.chapters ?? offlineState?.chapters ?? [] }
@@ -160,7 +159,24 @@ final class PlaybackModel: ObservableObject {
     func play() { onlinePresenter?.accept(intent: TvPlaybackSessionIntentPlay.shared); offlinePresenter?.accept(intent: TvOfflinePlaybackIntentPlay.shared) }
     func pause() { onlinePresenter?.accept(intent: TvPlaybackSessionIntentPause.shared); offlinePresenter?.accept(intent: TvOfflinePlaybackIntentPause.shared) }
     func togglePlayPause() { onlinePresenter?.accept(intent: TvPlaybackSessionIntentTogglePlayPause.shared); offlinePresenter?.accept(intent: TvOfflinePlaybackIntentTogglePlayPause.shared) }
-    func seek(to positionMs: Int64) { onlinePresenter?.accept(intent: TvPlaybackSessionIntentSeekTo(positionMs: positionMs)); offlinePresenter?.accept(intent: TvOfflinePlaybackIntentSeekTo(positionMs: positionMs)) }
+
+    func watchVlcPosition(for identity: PlaybackActionIdentity, onChange: @escaping (Int64) -> Void) -> WatchHandle? {
+        onlinePresenter?.watchVlcPosition(playerIdentity: identity.playerIdentity, planEpoch: identity.planEpoch) {
+            onChange($0.int64Value)
+        }
+    }
+
+    func transportPosition(for identity: PlaybackActionIdentity?) -> Int64? {
+        guard !closed, identity == playbackActionIdentity else { return nil }
+        if isOffline { return offlineState?.positionMs }
+        return currentOnlineState?.positionMs
+    }
+
+    func seek(to positionMs: Int64, identity: PlaybackActionIdentity? = nil) {
+        guard accepts(identity) else { return }
+        onlinePresenter?.accept(intent: TvPlaybackSessionIntentSeekTo(positionMs: positionMs))
+        offlinePresenter?.accept(intent: TvOfflinePlaybackIntentSeekTo(positionMs: positionMs))
+    }
     func selectAudio(_ streamIndex: Int32, identity: PlaybackActionIdentity? = nil) {
         guard accepts(identity) else { return }
         onlinePresenter?.accept(intent: TvPlaybackSessionIntentSelectAudio(streamIndex: streamIndex))
@@ -215,8 +231,9 @@ final class PlaybackModel: ObservableObject {
     func dismissNextUp() { onlinePresenter?.accept(intent: TvPlaybackSessionIntentDismissNextUp.shared) }
     func continueStillWatching() { onlinePresenter?.accept(intent: TvPlaybackSessionIntentContinueStillWatching.shared) }
     func dismissStillWatching() { onlinePresenter?.accept(intent: TvPlaybackSessionIntentDismissStillWatching.shared) }
-    func skipActiveSegment(identity: PlaybackActionIdentity? = nil) {
+    func skipActiveSegment(identity: PlaybackActionIdentity? = nil, segment: TvActiveSegment? = nil) {
         guard accepts(identity) else { return }
+        if let segment, currentOnlineState?.activeSegment != segment { return }
         onlinePresenter?.accept(intent: TvPlaybackSessionIntentSkipActiveSegment.shared)
     }
     func handlePlaybackAction(_ action: PlaybackAction) { onlinePresenter?.accept(intent: TvPlaybackSessionIntentHandlePlaybackAction(action: action)) }
@@ -249,8 +266,18 @@ final class PlaybackModel: ObservableObject {
         ))
     }
 
+    // Clock ticks bypass onlineState. A new player or plan can also arrive before SwiftUI redraws.
+    private var currentOnlineState: TvPlaybackUiState? {
+        guard !closed, let visible = onlineState,
+              let current = onlinePresenter?.state.value as? TvPlaybackUiState,
+              current.playerIdentity == visible.playerIdentity,
+              current.planEpoch == visible.planEpoch,
+              current.itemId == visible.itemId else { return nil }
+        return current
+    }
+
     private func accepts(_ identity: PlaybackActionIdentity?) -> Bool {
-        identity == nil || identity == playbackActionIdentity
+        !closed && (identity == nil || (identity == playbackActionIdentity && currentOnlineState != nil))
     }
 
     private func refreshNativeHost() {
@@ -292,7 +319,7 @@ enum PlayerVideoSizing: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-struct PlaybackActionIdentity: Equatable {
+struct PlaybackActionIdentity: Hashable {
     let playerIdentity: Int64
     let planEpoch: Int64
     let itemId: String

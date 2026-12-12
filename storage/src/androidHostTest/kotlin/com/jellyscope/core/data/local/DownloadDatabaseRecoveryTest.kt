@@ -14,6 +14,7 @@ import com.jellyscope.core.domain.model.DownloadArtifactKey
 import com.jellyscope.core.domain.model.DownloadArtifactKind
 import com.jellyscope.core.domain.model.DownloadBusinessKey
 import com.jellyscope.core.domain.model.DownloadEnqueueResult
+import com.jellyscope.core.domain.model.DownloadFailure
 import com.jellyscope.core.domain.model.DownloadId
 import com.jellyscope.core.domain.model.DownloadPlatformWorkIdentity
 import com.jellyscope.core.domain.model.DownloadPlatformWorkKind
@@ -388,6 +389,48 @@ class DownloadDatabaseRecoveryTest {
             assertEquals(checkpointBytes, migratedRecord.checkpointBytes)
             assertEquals(0L, migratedRecord.presentationBytes)
             assertEquals(700_000_000L, migratedRecord.reservationBytes)
+        }
+
+    @Test
+    fun retryAfterDiscardingUnsupportedHlsAcceptsProgressFromZero() =
+        runTest {
+            val account = AccountIdentity("server", "user")
+            val availableBytes = 4L * DOWNLOAD_BYTES_PER_GB
+            val dao = openDatabase().downloadDao()
+            RoomDownloadSettingsStore(dao).setQuotaBytes(2L * DOWNLOAD_BYTES_PER_GB)
+            val records = RoomDownloadRecordStore(dao)
+            val fixed =
+                request("fixed", account, reservationBytes = 256L, createdAtEpochMs = 1L).copy(
+                    quality = DownloadQuality.Fixed(4_000_000L),
+                    artifactKind = DownloadArtifactKind.LocalHlsPackage,
+                    selectedAudioStreamIndex = 0,
+                    expectedSourceBytes = null,
+                    sourceValidator = null,
+                )
+            assertIs<DownloadEnqueueResult.Created>(records.enqueue(fixed, availableBytes))
+            val first = assertNotNull(records.claimOldest(account, null, availableBytes, 2L))
+            val id = first.downloadId
+            val generation = first.attemptGeneration
+            assertTrue(records.updateProgress(id, generation, 128L, 128L, 3L))
+            assertTrue(records.commitPresentationBytes(account, id, generation, 0L, 16L, availableBytes, 4L))
+            assertTrue(
+                records.transition(
+                    downloadId = id,
+                    expectedAttemptGeneration = generation,
+                    nextState = DownloadState.Failed,
+                    failure = DownloadFailure.UnsupportedArtifact,
+                    updatedAtEpochMs = 5L,
+                ),
+            )
+
+            assertTrue(records.retryAfterPresentationDelete(id, generation, retainedCheckpointBytes = 0L, updatedAtEpochMs = 6L))
+            val retry = assertNotNull(records.claimOldest(account, null, availableBytes, 7L))
+            assertEquals(generation + 1L, retry.attemptGeneration)
+            assertEquals(0L, retry.physicalBytes)
+            assertEquals(0L, retry.checkpointBytes)
+            assertEquals(0L, retry.presentationBytes)
+            assertTrue(records.updateProgress(id, retry.attemptGeneration, 8L, 8L, 8L))
+            assertEquals(8L, assertNotNull(records.get(id)).checkpointBytes)
         }
 
     @Test

@@ -110,6 +110,25 @@ class LocalSubtitleMutationCoordinator(
     internal suspend fun currentSelection(key: SubtitleSelectionKey): SubtitleSelectionIntent? =
         submitAndAwait(submitImmediate { _, _ -> selectionStore.get(key) })
 
+    internal suspend fun deleteInvalidTrackIfUnchanged(
+        key: SubtitleSelectionKey,
+        observed: SubtitleSelectionIntent.Track,
+    ): Boolean =
+        submitAndAwait(
+            // Take a FIFO slot without replacing a pending local install's selection reservation.
+            submitImmediate { transaction, order ->
+                if (selectionStore.get(key) != observed || (latestIntentOrder(key) ?: 0L) > order) {
+                    return@submitImmediate false
+                }
+                transaction.ensureMutationActive()
+                transaction.compensateWith {
+                    restoreSelectionIfMatching(key, SubtitleSelectionIntent.Unspecified, observed)
+                }
+                selectionStore.delete(key)
+                true
+            },
+        )
+
     internal suspend fun selectionsForItems(
         serverId: String,
         userId: String,

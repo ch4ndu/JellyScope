@@ -63,7 +63,9 @@ failure after outgoing reporting Stop retain their fatal/recovery semantics.
 Planning is cancellable before Stop admission; the installation owner completes
 its reporting obligations afterward. Replacement seeks additionally use the
 [pause and loading contract](playback-runtime.md#player-control-and-state).
-A later backend switch inherits applied choices, never a rejected proposal.
+An accepted user seek supersedes pending quality and track choices before
+Stop. A delayed response must not restore the old position or save the
+superseded choice. A later backend switch inherits applied choices.
 
 `Original` decoder/health recovery is a single prompt contract. Every trigger below returns
 `OriginalPlaybackFailed` with exactly `AcceptAuto`, `OpenPlaybackSettings`,
@@ -157,7 +159,9 @@ fallback, per-asset memory or persisted learned capacity.
   [server verification](#verifying-server-behavior).
 - Borrow missing detail metadata only for the same media-source version. When
   PlaybackInfo omits the requested source and selects the first response
-  source, qualify it with its own metadata.
+  source, qualify it with its own metadata. Rebind tracks, container and local
+  subtitles to the installed source before the next selection or replan.
+  Never save a choice made for the requested version against its replacement.
 - Keep Audio Auto/Stereo/Passthrough and HDR Auto/Prefer SDR in player-device
   settings. Show unsupported values and their reasons, retain storage and
   use a safe effective policy. Android re-probes current route/display.

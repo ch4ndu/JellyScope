@@ -100,10 +100,17 @@ internal fun tvDetailViewModelKey(
     itemId: String,
 ): String = "tv-detail-${session.serverId}-${session.userId}-${entryId.value}-$itemId"
 
-internal fun shouldRetainTvSeriesSeasonViewModel(
+internal fun retainedSeriesIds(
     route: String,
+    seriesItemId: String,
     history: TvRouteHistory,
-): Boolean = route.isTvSeriesSeasonRoute() || history.entries.any { snapshot -> snapshot.route.isTvSeriesSeasonRoute() }
+): Set<String> =
+    buildSet {
+        if (route.isTvSeriesSeasonRoute()) add(seriesItemId)
+        history.entries.forEach { snapshot ->
+            if (snapshot.route.isTvSeriesSeasonRoute()) add(snapshot.seriesItemId)
+        }
+    }
 
 internal fun String.isTvSeriesSeasonRoute(): Boolean = this == TvRoute.Series.name || this == TvRoute.Season.name
 
@@ -283,9 +290,5 @@ internal data class TvRoutePop(
 )
 
 internal class TvTopLevelViewModelStoreOwner : ViewModelStoreOwner {
-    override val viewModelStore: ViewModelStore = ViewModelStore()
-}
-
-internal class TvSeriesSeasonViewModelStoreOwner : ViewModelStoreOwner {
     override val viewModelStore: ViewModelStore = ViewModelStore()
 }

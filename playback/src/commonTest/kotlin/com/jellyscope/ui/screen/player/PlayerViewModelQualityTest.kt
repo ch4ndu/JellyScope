@@ -13,6 +13,7 @@ import com.jellyscope.core.domain.playback.PlaybackQualityPolicyOrigin
 import com.jellyscope.core.domain.playback.PlaybackStatus
 import com.jellyscope.core.domain.playback.PlayerBackend
 import com.jellyscope.core.domain.playback.VideoCodecResolution
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -193,6 +194,49 @@ class PlayerViewModelQualityTest {
                 )
                 assertEquals(8_000_000L, fixture.controller.preparedPlan?.maxStreamingBitrate)
             } finally {
+            }
+        }
+
+    @Test
+    fun directPlaySeekSupersedesPendingQualityChangeAndKeepsPause() =
+        runPlayerViewModelTest {
+            val fixture = playerFixture()
+            try {
+                runCurrent()
+                fixture.controller.playbackStateFlow.value =
+                    playbackState(PlaybackStatus.Playing, positionMs = 60_000L).copy(durationMs = 1_800_000L)
+                runCurrent()
+                assertTrue(fixture.reporter.reports.any { it is Report.Start })
+                val applied = assertIs<PlayerUiState.Content>(fixture.viewModel.state.value)
+                val playCount = fixture.controller.playCount
+                val gate = CompletableDeferred<Unit>()
+                fixture.repository.ordinaryPlanGate = gate
+                fixture.viewModel.accept(PlayerIntent.SelectQuality(PlaybackQualityPolicy.fixed(8_000_000L)))
+                runCurrent()
+                assertEquals(
+                    600_000_000L,
+                    fixture.repository.requests
+                        .last()
+                        .startTimeTicks,
+                )
+
+                fixture.viewModel.accept(PlayerIntent.SeekTo(1_200_000L))
+                fixture.viewModel.accept(PlayerIntent.Pause)
+                gate.complete(Unit)
+                runCurrent()
+
+                assertEquals(listOf(1_200_000L), fixture.controller.seekPositions)
+                assertEquals(1, fixture.controller.prepareCount)
+                assertEquals(playCount, fixture.controller.playCount)
+                assertFalse(fixture.reporter.reports.any { it is Report.Stopped })
+                val content = assertIs<PlayerUiState.Content>(fixture.viewModel.state.value)
+                assertEquals(PlaybackStatus.Paused, content.playbackState.status)
+                assertEquals(applied.selectedQualityPolicy, content.selectedQualityPolicy)
+                assertEquals(applied.qualityOverrideExplicit, content.qualityOverrideExplicit)
+                assertNull(content.playbackChangeNotice)
+            } finally {
+                fixture.viewModel.dispose()
+                runCurrent()
             }
         }
 

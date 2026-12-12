@@ -366,6 +366,7 @@ fun SettingsContent(
                 item(key = SettingsSectionId.SkipSegments) {
                     SkipSegmentsSettingsSection(
                         preferences = state.playbackPreferences,
+                        enabled = state.isPlaybackPreferencesLoaded,
                         onSetSegmentSkipPolicy = onSetSegmentSkipPolicy,
                         openRow = openRow,
                         onOpenRow = { openRow = it },

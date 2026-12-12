@@ -2,41 +2,51 @@
 
 package com.jellyscope.tv
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import com.jellyscope.tv.ui.focus.TvRouteEntryId
 
-/**
- * Retains Detail ViewModels while their route entries remain on the TV stack.
- * Render leases keep outgoing AnimatedContent alive until Compose disposes it,
- * independently of transition duration.
- */
-internal class TvDetailEntryStore(
-    private val ownerFactory: () -> ViewModelStoreOwner = { TvDetailViewModelStoreOwner() },
+internal typealias TvDetailEntryStore = TvRouteViewModelStore<TvRouteEntryId>
+
+/** Detail owns a model per entry. Series and Season share one per series across the stack and outgoing renders. */
+internal class TvRouteViewModelStore<K : Any>(
+    private val ownerFactory: () -> ViewModelStoreOwner = { TvEntryViewModelStoreOwner() },
 ) {
-    private val owners = mutableMapOf<TvRouteEntryId, ViewModelStoreOwner>()
-    private val renderedEntryCounts = mutableMapOf<TvRouteEntryId, Int>()
-    private var retainedEntryIds = emptySet<TvRouteEntryId>()
+    private val owners = mutableMapOf<K, ViewModelStoreOwner>()
+    private val renderedEntryCounts = mutableMapOf<K, Int>()
+    private var retainedEntryIds = emptySet<K>()
 
-    fun ownerFor(entryId: TvRouteEntryId): ViewModelStoreOwner = owners.getOrPut(entryId, ownerFactory)
+    fun ownerFor(entryId: K): ViewModelStoreOwner = owners.getOrPut(entryId, ownerFactory)
 
-    fun updateRetainedEntries(entryIds: Set<TvRouteEntryId>) {
-        retainedEntryIds = entryIds
-        pruneUnownedEntries()
+    @Composable
+    fun renderedOwner(entryId: K): ViewModelStoreOwner {
+        DisposableEffect(this, entryId) {
+            onEntryRendered(entryId)
+            onDispose { onEntryDisposed(entryId) }
+        }
+        return ownerFor(entryId)
     }
 
-    fun onEntryRendered(entryId: TvRouteEntryId) {
+    fun updateRetainedEntries(entryIds: Set<K>) {
+        retainedEntryIds = entryIds
+        owners.keys.filter { it !in entryIds && it !in renderedEntryCounts }.forEach { owners.remove(it)?.viewModelStore?.clear() }
+    }
+
+    fun onEntryRendered(entryId: K) {
         renderedEntryCounts[entryId] = renderedEntryCounts.getOrElse(entryId) { 0 } + 1
     }
 
-    fun onEntryDisposed(entryId: TvRouteEntryId) {
+    fun onEntryDisposed(entryId: K) {
         val remaining = renderedEntryCounts.getOrElse(entryId) { 0 } - 1
         if (remaining > 0) {
             renderedEntryCounts[entryId] = remaining
         } else {
             renderedEntryCounts.remove(entryId)
+            // Other incoming owners may still be waiting for their render effects to run.
+            if (entryId !in retainedEntryIds) owners.remove(entryId)?.viewModelStore?.clear()
         }
-        pruneUnownedEntries()
     }
 
     fun clear() {
@@ -46,17 +56,9 @@ internal class TvDetailEntryStore(
         retainedEntryIds = emptySet()
     }
 
-    internal fun contains(entryId: TvRouteEntryId): Boolean = entryId in owners
-
-    private fun pruneUnownedEntries() {
-        val removable =
-            owners.keys.filter { entryId ->
-                entryId !in retainedEntryIds && renderedEntryCounts.getOrElse(entryId) { 0 } == 0
-            }
-        removable.forEach { entryId -> owners.remove(entryId)?.viewModelStore?.clear() }
-    }
+    internal fun contains(entryId: K): Boolean = entryId in owners
 }
 
-private class TvDetailViewModelStoreOwner : ViewModelStoreOwner {
+private class TvEntryViewModelStoreOwner : ViewModelStoreOwner {
     override val viewModelStore: ViewModelStore = ViewModelStore()
 }

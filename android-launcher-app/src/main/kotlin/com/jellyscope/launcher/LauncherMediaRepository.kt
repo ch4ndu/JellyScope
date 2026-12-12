@@ -3,7 +3,6 @@
 package com.jellyscope.launcher
 
 import android.os.SystemClock
-import android.util.Log
 import com.jellyscope.core.data.local.AccountWorkLease
 import com.jellyscope.core.data.local.BoundaryMutation
 import com.jellyscope.core.data.local.ServerScopedStoreRegistry
@@ -13,6 +12,7 @@ import com.jellyscope.core.data.remote.ItemFilter
 import com.jellyscope.core.data.remote.ItemsQuery
 import com.jellyscope.core.data.remote.JellyfinApi
 import com.jellyscope.core.data.remote.JellyfinApiException
+import com.jellyscope.core.data.remote.UserPolicyDto
 import com.jellyscope.core.data.repository.ParentalRatingUpdateResult
 import com.jellyscope.core.data.repository.SessionBoundaryParticipant
 import com.jellyscope.core.data.repository.SessionRepository
@@ -82,21 +82,25 @@ internal class LauncherMediaRepository(
             sessions.sessionState.collectLatest { sessionState ->
                 val loggedIn = sessionState as? SessionState.LoggedIn
                 val boundary = loggedIn?.let { LauncherBoundary(it.session.accountIdentity(), it.boundaryEpoch) }
-                if (loggedIn != null && boundary != null && active == boundary) {
-                    if (!isRejected(loggedIn)) refresh(manual = true)
-                    return@collectLatest
+                val sameBoundary = boundary != null && active == boundary
+                if (loggedIn != null && sameBoundary) {
+                    if (isRejected(loggedIn)) return@collectLatest
+                    if (state.value.maxParentalRating == loggedIn.session.maxParentalRating) {
+                        refresh(manual = true)
+                        return@collectLatest
+                    }
+                    // Another policy reader can change the rating without changing the account epoch.
+                    launcherLogger.i { "stage=launcher-policy event=invalidated reason=session-changed" }
                 }
                 active = null
                 ready.value = null
                 val previous = flight
                 previous?.followUpRequested = false
                 previous?.completion?.complete(
-                    if (
-                        sessionState is SessionState.LoggedOut
-                    ) {
-                        LauncherRefreshOutcome.NoSession
-                    } else {
-                        LauncherRefreshOutcome.BoundaryChanged
+                    when {
+                        sessionState is SessionState.LoggedOut -> LauncherRefreshOutcome.NoSession
+                        sameBoundary -> LauncherRefreshOutcome.Retry
+                        else -> LauncherRefreshOutcome.BoundaryChanged
                     },
                 )
                 previous?.job?.cancelAndJoin()
@@ -120,14 +124,18 @@ internal class LauncherMediaRepository(
                             ready.value = boundary to outcome
                             return@collectLatest
                         }
-                        val source = launcherHash("${launcherAccountKey(boundary.account)}:${session.serverUrl}")
-                        if (snapshots.activate(boundary, source, lease) == null) {
+                        if (snapshots.activate(boundary, session.snapshotSource(), session.maxParentalRating, lease) == null) {
                             ready.value = boundary to LauncherRefreshOutcome.BoundaryChanged
                             return@collectLatest
                         }
-                        prepareImages(session, boundary, lease, reset = false)
+                        if (state.value.rows.any { it.cards.isNotEmpty() }) {
+                            prepareImages(session, boundary, lease, reset = sameBoundary)
+                        } else if (sameBoundary) {
+                            invalidateArtwork(boundary, lease)
+                        }
                         active = boundary
                         ready.value = boundary to LauncherRefreshOutcome.Success
+                        if (sameBoundary) refresh(manual = true)
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -204,7 +212,7 @@ internal class LauncherMediaRepository(
                 withContext(NonCancellable + Dispatchers.Main.immediate) {
                     run.workerWaiters -= 1
                     if (run.workerWaiters == 0 && !run.foregroundAttached && !run.completion.isCompleted && flight === run) {
-                        Log.i("Launcher", "stage=media-refresh event=cancelled reason=worker-detached")
+                        launcherLogger.i { "stage=media-refresh event=cancelled reason=worker-detached" }
                         run.job.cancel()
                     }
                 }
@@ -224,7 +232,7 @@ internal class LauncherMediaRepository(
                 try {
                     val outcome = performRefresh(session, boundary)
                     currentCoroutineContext().ensureActive()
-                    Log.i("Launcher", "stage=media-refresh event=completed outcome=${outcome.name}")
+                    launcherLogger.i { "stage=media-refresh event=completed result=${outcome.name}" }
                     run.completion.complete(outcome)
                 } catch (cancelled: CancellationException) {
                     run.completion.cancel(cancelled)
@@ -256,6 +264,7 @@ internal class LauncherMediaRepository(
             try {
                 outcome = withContext(Dispatchers.IO) { refreshRows(session, boundary, lease, request) }
             } catch (cancelled: CancellationException) {
+                launcherLogger.i { "stage=media-refresh event=cancelled generation=$request" }
                 throw cancelled
             } catch (failure: Exception) {
                 launcherFailure("media-refresh", failure)
@@ -314,29 +323,14 @@ internal class LauncherMediaRepository(
                 throw cancelled
             } catch (failure: Exception) {
                 if (failure.isDenied()) {
-                    val rejection = confirmRejection(session, boundary, lease)
+                    val rejection = confirmRejection(session, boundary, lease, request)
                     if (rejection != null) return rejection
                 }
                 snapshots.failRefresh(boundary, lease, request, configuration)
                 launcherFailure("policy-refresh", failure)
                 return LauncherRefreshOutcome.Retry
             }
-        val userPolicy = user.policy
-        if (userPolicy != null &&
-            (
-                userPolicy.enableContentDownloading != session.enableContentDownloading ||
-                    userPolicy.maxParentalRating != session.maxParentalRating
-            )
-        ) {
-            val update =
-                sessions.updateUserPolicy(
-                    session,
-                    boundary.epoch,
-                    userPolicy.maxParentalRating,
-                    userPolicy.enableContentDownloading,
-                )
-            if (update == ParentalRatingUpdateResult.Rejected) return LauncherRefreshOutcome.Retry
-        }
+        val effectiveSession = applyUserPolicy(session, user.policy, boundary, lease, request) ?: return LauncherRefreshOutcome.Retry
         val views =
             try {
                 api.getUserViews(context).items
@@ -348,13 +342,13 @@ internal class LauncherMediaRepository(
                     launcherFailure("library-refresh", failure)
                     return LauncherRefreshOutcome.Retry
                 }
-                val rejection = confirmRejection(session, boundary, lease)
+                val rejection = confirmRejection(effectiveSession, boundary, lease, request)
                 if (rejection != null) return rejection
                 emptyList()
             }
         val navigationLibraries = views.mapNotNull { it.toDomainLibrary() }.filter { it.collectionType.isUserLibrary }
         val libraryIds = views.mapNotNull { it.id?.let(::canonicalLauncherLibraryId) }.distinct().sorted()
-        val policy = launcherHash("${user.policy?.maxParentalRating}:${libraryIds.joinToString { "${it.length}:$it" }}")
+        val policy = launcherHash("${effectiveSession.maxParentalRating}:${libraryIds.joinToString { "${it.length}:$it" }}")
         val layout =
             try {
                 snapshots.adoptLayout(boundary, lease, request, policy, libraryIds.toSet(), configuration, navigationLibraries)
@@ -365,14 +359,15 @@ internal class LauncherMediaRepository(
                 invalidateArtwork(boundary, lease)
                 throw failure
             }
-        prepareImages(session, boundary, lease, reset = layout.invalidateArtwork)
+        prepareImages(effectiveSession, boundary, lease, reset = layout.invalidateArtwork)
         val permits = Semaphore(2)
         return supervisorScope {
             layout.work
                 .map { row ->
                     async {
                         permits.withPermit {
-                            if (!snapshots.isCurrent(boundary, lease, row)) return@withPermit LauncherRefreshOutcome.BoundaryChanged
+                            // Policy revocation also stops queued rows. performRefresh checks the account boundary separately.
+                            if (!snapshots.isCurrent(boundary, lease, row)) return@withPermit LauncherRefreshOutcome.Retry
                             try {
                                 val released = row.layout.query.isReleased
                                 val items =
@@ -458,7 +453,7 @@ internal class LauncherMediaRepository(
                                     } catch (cleanupFailure: Exception) {
                                         launcherFailure("denied-row-cleanup", cleanupFailure)
                                     }
-                                    val rejection = confirmRejection(session, boundary, lease)
+                                    val rejection = confirmRejection(effectiveSession, boundary, lease, request)
                                     if (rejection != null) return@withPermit rejection
                                 } else {
                                     snapshots.commit(boundary, lease, row, null, LauncherRowStatus.Failed)
@@ -488,20 +483,76 @@ internal class LauncherMediaRepository(
         }
     }
 
+    private suspend fun applyUserPolicy(
+        session: Session,
+        policy: UserPolicyDto?,
+        boundary: LauncherBoundary,
+        lease: AccountWorkLease,
+        request: Long,
+    ): Session? {
+        val updated =
+            if (policy == null) {
+                session
+            } else {
+                session.copy(maxParentalRating = policy.maxParentalRating, enableContentDownloading = policy.enableContentDownloading)
+            }
+        val rating = updated.maxParentalRating
+        if (rating != session.maxParentalRating || rating != state.value.maxParentalRating) {
+            // The pending marker already protects disk. Retire both live caches before the next cancellable operation.
+            val invalidated =
+                withContext(NonCancellable) {
+                    if (!snapshots.invalidateForRatingChange(boundary, lease, request, updated.snapshotSource(), rating)) {
+                        return@withContext false
+                    }
+                    invalidateArtwork(boundary, lease)
+                    true
+                }
+            if (!invalidated) {
+                launcherLogger.i { "stage=launcher-policy event=discarded reason=stale-refresh generation=$request" }
+                return null
+            }
+            launcherLogger.i { "stage=launcher-policy event=invalidated reason=rating-changed generation=$request" }
+        }
+        if (updated == session) return session
+        val result =
+            try {
+                sessions.updateUserPolicy(session, boundary.epoch, rating, updated.enableContentDownloading)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                launcherFailure("launcher-policy-save", failure)
+                return null
+            }
+        if (result == ParentalRatingUpdateResult.Rejected) {
+            launcherLogger.i { "stage=launcher-policy event=rejected reason=stale-session generation=$request" }
+            return null
+        }
+        return updated
+    }
+
     private suspend fun confirmRejection(
         session: Session,
         boundary: LauncherBoundary,
         lease: AccountWorkLease,
+        request: Long,
     ): LauncherRefreshOutcome? {
         val current = sessions.sessionState.value as? SessionState.LoggedIn ?: return boundaryOutcome()
         if (LauncherBoundary(current.session.accountIdentity(), current.boundaryEpoch) != boundary) return boundaryOutcome()
         if (!isRejected(current)) {
-            try {
-                if (api.getCurrentUser(session.requestContext()).id == session.userId) return null
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                if (!failure.isDenied()) return null
+            val user =
+                try {
+                    api.getCurrentUser(session.requestContext())
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (!failure.isDenied()) return null
+                    null
+                }
+            if (user != null && user.id == session.userId) {
+                val policy = user.policy ?: return null
+                if (policy.maxParentalRating == session.maxParentalRating) return null
+                applyUserPolicy(session, policy, boundary, lease, request)
+                return LauncherRefreshOutcome.Retry
             }
         }
         return finishRejection(session, boundary, lease)
@@ -532,7 +583,7 @@ internal class LauncherMediaRepository(
                     current.session.onlineAccessRejected ||
                         try {
                             sessions.rejectActiveSession(session, lease, this).also {
-                                if (it) Log.i("Launcher", "stage=media-refresh event=rejected reason=invalid-session")
+                                if (it) launcherLogger.i { "stage=media-refresh event=rejected reason=invalid-session" }
                             }
                         } catch (failure: Exception) {
                             launcherFailure("denied-session-persist", failure)
@@ -633,6 +684,8 @@ internal class LauncherMediaRepository(
     }
 
     private fun Session.requestContext() = AuthenticatedRequestContext(serverUrl, userId, accessToken)
+
+    private fun Session.snapshotSource(): String = launcherHash("${launcherMediaKey(accountIdentity(), maxParentalRating)}:$serverUrl")
 
     private class RefreshFlight(
         var foregroundAttached: Boolean,

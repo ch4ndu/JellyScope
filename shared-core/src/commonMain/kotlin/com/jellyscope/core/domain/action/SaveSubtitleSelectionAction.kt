@@ -34,6 +34,12 @@ class SaveSubtitleSelectionAction(
 
     suspend fun current(key: SubtitleSelectionKey): SubtitleSelectionIntent? = coordinator.currentSelection(key)
 
+    /** Returns true only when the invalid track observed at launch was removed without superseding a user choice. */
+    suspend fun deleteInvalidTrackIfUnchanged(
+        key: SubtitleSelectionKey,
+        observed: SubtitleSelectionIntent.Track,
+    ): Boolean = coordinator.deleteInvalidTrackIfUnchanged(key, observed)
+
     fun latestWrite(): Deferred<Unit>? = latestWrite.value
 
     fun drainLatest(timeoutMs: Long = DEFAULT_SUBTITLE_WRITE_DRAIN_TIMEOUT_MS): Job =

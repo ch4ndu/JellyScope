@@ -2,8 +2,13 @@
 
 package com.jellyscope.core.data.repository
 
+import com.jellyscope.core.data.local.DOWNLOAD_ORIGINAL_PART_KEY
+import com.jellyscope.core.data.local.DOWNLOAD_ORIGINAL_SIDECAR_PART_KEY
 import com.jellyscope.core.data.local.DOWNLOAD_PRESENTATION_IMAGE_MAX_BYTES
 import com.jellyscope.core.data.local.DownloadArtifactArea
+import com.jellyscope.core.data.local.DownloadArtifactCheckpoint
+import com.jellyscope.core.data.local.DownloadArtifactInspection
+import com.jellyscope.core.data.local.DownloadArtifactPartCheckpoint
 import com.jellyscope.core.data.local.DownloadArtifactStore
 import com.jellyscope.core.data.local.DownloadAttemptInvalidationResult
 import com.jellyscope.core.data.local.DownloadRecordStore
@@ -26,6 +31,7 @@ import com.jellyscope.core.domain.model.DownloadRequest
 import com.jellyscope.core.domain.model.DownloadReservationExtensionResult
 import com.jellyscope.core.domain.model.DownloadSettings
 import com.jellyscope.core.domain.model.DownloadState
+import com.jellyscope.core.domain.model.DownloadSubtitleSelection
 import com.jellyscope.core.domain.model.DownloadUsage
 import com.jellyscope.core.domain.model.DownloadUsageEntry
 import com.jellyscope.core.domain.model.OfflineArtworkRole
@@ -33,14 +39,22 @@ import com.jellyscope.core.domain.model.calculateDownloadUsage
 import com.jellyscope.core.domain.model.saturatingAddNonNegative
 import com.jellyscope.core.domain.playback.playbackExceptionType
 import com.jellyscope.core.download.DownloadAttemptIdentity
+import com.jellyscope.core.download.DownloadHlsCheckpoint
+import com.jellyscope.core.download.DownloadHlsPartNames
+import com.jellyscope.core.download.MAX_HLS_CHECKPOINT_BYTES
 import com.jellyscope.core.download.isCanonicalLocalHlsArtifact
 import com.jellyscope.core.playback.OfflineArtifactDeletionGuardResult
 import com.jellyscope.core.playback.OfflineArtifactLeaseIdentity
 import com.jellyscope.core.playback.OfflineArtifactLeaseRegistry
 import com.jellyscope.core.util.DiagnosticTag
 import com.jellyscope.core.util.diagnosticLogger
+import com.jellyscope.core.util.formatSafeFailureDiagnostic
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 
 internal class DefaultDownloadRepository(
@@ -224,54 +238,14 @@ internal class DefaultDownloadRepository(
             }
             if (record.state != DownloadState.Failed) return@withLock DownloadCommandResult.InvalidState
 
-            // A deterministic corrupt completed package must not strand the same directory on
-            // every retry. Retry is the explicit user confirmation to remove only that unusable
-            // completed area; all staging remains resumable except an unsupported HLS package.
-            val completed =
-                if (record.failure == DownloadFailure.MissingArtifact) {
-                    artifactStore.inspect(record.request.artifactKey, DownloadArtifactArea.Completed)
-                } else {
-                    null
-                }
             if (record.failure == DownloadFailure.MissingArtifact) {
-                return@withLock when (
-                    val guarded =
-                        artifactLeaseRegistry.withDeletionGuard(
-                            OfflineArtifactLeaseIdentity(record.downloadId, record.attemptGeneration),
-                        ) {
-                            if (completed != null) {
-                                artifactStore.delete(record.request.artifactKey, DownloadArtifactArea.Completed)
-                            }
-                            artifactStore.deletePresentation(record.request.artifactKey)
-                            recordStore.retryAfterPresentationDelete(
-                                downloadId = downloadId,
-                                expectedAttemptGeneration = record.attemptGeneration,
-                                updatedAtEpochMs = now(),
-                            )
-                        }
-                ) {
-                    OfflineArtifactDeletionGuardResult.ArtifactInUse -> DownloadCommandResult.InvalidState
-                    is OfflineArtifactDeletionGuardResult.Granted ->
-                        if (guarded.value) DownloadCommandResult.Applied else DownloadCommandResult.InvalidState
-                }
+                return@withLock retryAfterArtifactCleanup(record, DownloadArtifactArea.Completed)
             }
             if (
                 record.request.artifactKind == DownloadArtifactKind.LocalHlsPackage &&
                 record.failure == DownloadFailure.UnsupportedArtifact
             ) {
-                artifactStore.delete(record.request.artifactKey, DownloadArtifactArea.Staging)
-                artifactStore.deletePresentation(record.request.artifactKey)
-                return@withLock if (
-                    recordStore.retryAfterPresentationDelete(
-                        downloadId = downloadId,
-                        expectedAttemptGeneration = record.attemptGeneration,
-                        updatedAtEpochMs = now(),
-                    )
-                ) {
-                    DownloadCommandResult.Applied
-                } else {
-                    DownloadCommandResult.InvalidState
-                }
+                return@withLock retryAfterArtifactCleanup(record, DownloadArtifactArea.Staging)
             }
             if (
                 recordStore.transition(
@@ -286,6 +260,127 @@ internal class DefaultDownloadRepository(
                 DownloadCommandResult.InvalidState
             }
         }
+
+    private suspend fun retryAfterArtifactCleanup(
+        record: DownloadRecord,
+        discardArea: DownloadArtifactArea,
+    ): DownloadCommandResult {
+        val key = record.request.artifactKey
+        val generation = record.attemptGeneration
+        val guarded =
+            try {
+                artifactLeaseRegistry.withDeletionGuard(OfflineArtifactLeaseIdentity(record.downloadId, generation)) {
+                    val retainedCheckpointBytes =
+                        if (discardArea == DownloadArtifactArea.Completed) {
+                            retainedStagingCheckpoint(record)
+                        } else {
+                            0L
+                        }
+                    if (discardArea == DownloadArtifactArea.Staging || artifactStore.inspect(key, discardArea) != null) {
+                        artifactStore.delete(key, discardArea)
+                    }
+                    artifactStore.deletePresentation(key)
+                    val applied =
+                        recordStore.retryAfterPresentationDelete(
+                            downloadId = record.downloadId,
+                            expectedAttemptGeneration = generation,
+                            retainedCheckpointBytes = retainedCheckpointBytes,
+                            updatedAtEpochMs = now(),
+                        )
+                    logger.i {
+                        val reason = if (retainedCheckpointBytes == 0L) "CheckpointReset" else "CheckpointRetained"
+                        "stage=download-state event=retry-requeue generation=$generation failure=${record.failure?.name} " +
+                            "reason=$reason result=${if (applied) "Applied" else "Rejected"}"
+                    }
+                    applied
+                }
+            } catch (cancellation: CancellationException) {
+                logger.i { "stage=download-state event=retry-cleanup-cancelled generation=$generation" }
+                throw cancellation
+            } catch (throwable: Throwable) {
+                logger.w {
+                    formatSafeFailureDiagnostic("download-state", "retry-cleanup-failed", throwable) + " generation=$generation"
+                }
+                throw throwable
+            }
+        return when (guarded) {
+            OfflineArtifactDeletionGuardResult.ArtifactInUse -> {
+                logger.i { "stage=download-state event=retry-rejected generation=$generation reason=ArtifactInUse" }
+                DownloadCommandResult.InvalidState
+            }
+            is OfflineArtifactDeletionGuardResult.Granted ->
+                if (guarded.value) DownloadCommandResult.Applied else DownloadCommandResult.InvalidState
+        }
+    }
+
+    private suspend fun retainedStagingCheckpoint(record: DownloadRecord): Long {
+        val key = record.request.artifactKey
+        val staging = artifactStore.inspect(key, DownloadArtifactArea.Staging) ?: return 0L
+        val checkpoint =
+            when {
+                record.checkpointBytes == 0L || staging.totalBytes < record.checkpointBytes -> null
+                record.request.artifactKind == DownloadArtifactKind.LocalHlsPackage -> hlsRetryCheckpoint(record)
+                else -> originalRetryCheckpoint(record, staging)
+            }
+        // Match transfer preparation: a longer part cannot compensate for a missing segment.
+        // Normalization keeps completed parts and truncates only uncheckpointed tails.
+        if (
+            checkpoint != null &&
+            artifactStore.normalizeStagingCheckpoint(key, checkpoint) &&
+            artifactStore.inspect(key, DownloadArtifactArea.Staging)?.totalBytes == record.checkpointBytes
+        ) {
+            return record.checkpointBytes
+        }
+        artifactStore.delete(key, DownloadArtifactArea.Staging)
+        logger.i {
+            "stage=download-state event=retry-staging generation=${record.attemptGeneration} " +
+                "result=Discarded reason=IncompatibleCheckpoint"
+        }
+        return 0L
+    }
+
+    private suspend fun hlsRetryCheckpoint(record: DownloadRecord): DownloadArtifactCheckpoint? {
+        val manifest =
+            artifactStore.readPart(
+                record.request.artifactKey,
+                DownloadArtifactArea.Staging,
+                DownloadHlsPartNames.CHECKPOINT,
+                MAX_HLS_CHECKPOINT_BYTES,
+            ) ?: return null
+        val checkpoint = DownloadHlsCheckpoint.decode(manifest.decodeToString()) ?: return null
+        if (checkpoint.segments.isEmpty() || checkpoint.allParts().any { it.complete && it.lengthBytes == 0L }) return null
+        return DownloadArtifactCheckpoint(
+            checkpoint.artifactCheckpoint() +
+                DownloadArtifactPartCheckpoint(DownloadHlsPartNames.CHECKPOINT, manifest.size.toLong()),
+        )
+    }
+
+    private fun originalRetryCheckpoint(
+        record: DownloadRecord,
+        staging: DownloadArtifactInspection,
+    ): DownloadArtifactCheckpoint? {
+        val sourceBytes = record.request.expectedSourceBytes
+        val hasSidecar =
+            record.request.subtitleSelection is DownloadSubtitleSelection.ExternalTextSidecar ||
+                record.request.subtitleSelection is DownloadSubtitleSelection.ExternalServerTextSidecar
+        // A finalized Original includes the full source. A partial checkpoint includes
+        // the entire selected sidecar before the first media byte.
+        val sidecarBytes =
+            when {
+                !hasSidecar -> 0L
+                sourceBytes != null && record.checkpointBytes > sourceBytes -> record.checkpointBytes - sourceBytes
+                else -> staging.parts.singleOrNull { it.partKey == DOWNLOAD_ORIGINAL_SIDECAR_PART_KEY }?.lengthBytes ?: return null
+            }
+        if (hasSidecar && sidecarBytes !in 1L..record.checkpointBytes) return null
+        val mainBytes = record.checkpointBytes - sidecarBytes
+        if (sourceBytes != null && mainBytes > sourceBytes) return null
+        return DownloadArtifactCheckpoint(
+            buildList {
+                add(DownloadArtifactPartCheckpoint(DOWNLOAD_ORIGINAL_PART_KEY, mainBytes))
+                if (hasSidecar) add(DownloadArtifactPartCheckpoint(DOWNLOAD_ORIGINAL_SIDECAR_PART_KEY, sidecarBytes))
+            },
+        )
+    }
 
     override suspend fun cancel(
         accountIdentity: AccountIdentity,
@@ -641,15 +736,20 @@ internal class DefaultDownloadRepository(
             if (active.businessKey.accountIdentity != accountIdentity) {
                 return@withLock DownloadAttemptInvalidationResult.StaleAttempt
             }
-            recordStore.checkpointAndInvalidateAttempt(
-                accountIdentity = accountIdentity,
-                downloadId = attempt.downloadId,
-                expectedAttemptGeneration = attempt.attemptGeneration,
-                physicalBytes = active.physicalBytes,
-                checkpointBytes = active.checkpointBytes,
-                nextState = nextState,
-                updatedAtEpochMs = now(),
-            )
+            // Keep the lock wait and lookup cancellable, then protect Room's return from
+            // prompt cancellation so the runner observes a committed generation change.
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) {
+                recordStore.checkpointAndInvalidateAttempt(
+                    accountIdentity = accountIdentity,
+                    downloadId = attempt.downloadId,
+                    expectedAttemptGeneration = attempt.attemptGeneration,
+                    physicalBytes = active.physicalBytes,
+                    checkpointBytes = active.checkpointBytes,
+                    nextState = nextState,
+                    updatedAtEpochMs = now(),
+                )
+            }
         }
     }
 

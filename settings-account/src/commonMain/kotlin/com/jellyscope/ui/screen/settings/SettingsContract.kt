@@ -41,6 +41,8 @@ data class SettingsUiState(
     val desktopMpvPresentationError: Boolean = false,
     val rememberLastLibraryView: Boolean = true,
     val playbackPreferences: PlaybackPreferences = PlaybackPreferences(),
+    /** A failed save retains the editable snapshot. Initial values and pending reads are unconfirmed. */
+    val isPlaybackPreferencesLoaded: Boolean = false,
     val isLoadingPlaybackPreferences: Boolean = false,
     val playbackPreferencesError: Boolean = false,
     val playerDeviceSettings: PlayerDeviceSettings = PlayerDeviceSettings(),

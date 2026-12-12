@@ -201,6 +201,7 @@ class PlaybackInfoPlanner(
                 },
             )
         return if (
+            planned.mediaSourceId == mediaSourceId &&
             subtitleSelection is SubtitleSelectionIntent.LocalAsset &&
             localSubtitleAsset?.assetId == subtitleSelection.assetId
         ) {
@@ -360,18 +361,18 @@ class PlaybackInfoPlanner(
         streams: List<PlaybackMediaStream>,
         deviceCapabilities: DeviceDecodingCapabilities?,
     ): List<PlannedEmbeddedTrack> =
-        streams
-            .filter { stream ->
-                stream.type.equals("Subtitle", ignoreCase = true) &&
-                    !stream.isExternalSubtitle() &&
+        subtitleStreamIdentities(streams)
+            .filter { identity ->
+                val stream = identity.stream
+                !stream.isExternalSubtitle() &&
                     deviceCapabilities
                         ?.subtitleProfiles
                         ?.firstOrNull { profile -> subtitleFormatsEquivalent(profile.format, stream.normalizedSubtitleFormat()) }
                         ?.deliveryMethods
                         ?.contains(SubtitleDeliveryMethod.Embed) == true
-            }.mapIndexedNotNull { ordinal, stream ->
-                stream.index?.let { index ->
-                    stream.toPlannedEmbeddedTrack(
+            }.mapIndexedNotNull { ordinal, identity ->
+                identity.selectableIndex?.let { index ->
+                    identity.stream.toPlannedEmbeddedTrack(
                         streamIndex = index,
                         filteredContainerOrdinal = ordinal,
                         trackKind = EmbeddedTrackKind.Subtitle,
@@ -393,10 +394,10 @@ fun decidePlan(
         playbackInfo.mediaSources.firstOrNull { source -> source.id == directPlan.mediaSourceId }
             ?: playbackInfo.mediaSources.firstOrNull()
             ?: throw PlaybackPlanningException.NoSupportedStream
-    val detailVideoStream =
-        detailMediaStreams
-            .firstVideoStreamOrNull()
-            .takeIf { mediaSource.id == null || mediaSource.id == directPlan.mediaSourceId }
+    val selectedMediaSourceId = mediaSource.id ?: directPlan.mediaSourceId
+    val sameSource = selectedMediaSourceId == directPlan.mediaSourceId
+    val matchingDetailStreams = if (sameSource) detailMediaStreams else emptyList()
+    val detailVideoStream = matchingDetailStreams.firstVideoStreamOrNull()
     val videoStream =
         mediaSource.mediaStreams
             .firstOrNull { stream -> stream.type.equals("Video", ignoreCase = true) }
@@ -469,14 +470,40 @@ fun decidePlan(
         )
     }
     val sourceBitrate = mediaSource.bitrate ?: videoStream?.bitRate
-    val selectedAudioIndex = mediaSource.defaultAudioStreamIndex?.takeIf { it >= 0 } ?: directPlan.selectedAudioStreamIndex
-    val requestedSubtitleIndex = subtitleSelection.selectedIndexOrNull()
+    val selectedAudioIndex =
+        mediaSource.defaultAudioStreamIndex?.takeIf { it >= 0 }
+            ?: directPlan.selectedAudioStreamIndex.takeIf { sameSource }
+    val sourceSubtitleSelection = if (sameSource) subtitleSelection else SubtitleSelectionIntent.Off
+    val requestedSubtitleIndex = sourceSubtitleSelection.selectedIndexOrNull()
+    // Keep collisions distinguishable from omissions: only an omission can borrow a detail descriptor.
+    val responseSubtitles =
+        subtitleStreamIdentities(mediaSource.mediaStreams).associateBy { identity ->
+            identity.stream.index ?: identity.originalPosition
+        }
+    val responseTracks = responseEmbeddedSubtitleTracks(mediaSource.mediaStreams)
+    val selectedIdentity = requestedSubtitleIndex?.let(responseSubtitles::get)
+    val ambiguousSelection = selectedIdentity != null && selectedIdentity.selectableIndex == null
+    if (!sameSource || ambiguousSelection) {
+        playbackInfoPlannerLogger.i {
+            formatPlaybackDiagnostic(
+                PlaybackDiagnostic(
+                    stage = PlaybackDiagnosticStage.Planner,
+                    event = if (sameSource) PlaybackDiagnosticEvent.Rejected else PlaybackDiagnosticEvent.Fallback,
+                    platform = PlaybackDiagnosticPlatform.Shared,
+                    backend = requestPolicy.backend,
+                    sessionSequence = requestPolicy.diagnosticSessionSequence,
+                    trackKind = PlaybackDiagnosticTrackKind.Subtitle.takeIf { ambiguousSelection },
+                    mappingReason = NativeTrackMappingReason.AmbiguousIdentity.takeIf { ambiguousSelection },
+                ),
+            )
+        }
+    }
     val plannedSubtitle =
         resolveResponseSubtitle(
-            streams = mediaSource.mediaStreams,
+            stream = selectedIdentity?.stream?.takeUnless { ambiguousSelection },
             selectedStreamIndex = requestedSubtitleIndex,
-            subtitleSelection = subtitleSelection,
-            detailMediaStreams = detailMediaStreams,
+            embeddedTracks = responseTracks,
+            detailMediaStreams = if (ambiguousSelection) emptyList() else matchingDetailStreams,
             serverUrl = serverUrl,
         )
     val subtitleAsset = (plannedSubtitle as? PlannedSubtitle.Track)?.externalResource
@@ -489,23 +516,26 @@ fun decidePlan(
             is PlannedSubtitle.Unavailable -> SubtitleDeliveryMethod.Drop
         }
     val directStreamSubtitleIndex =
-        if (subtitleSelection == SubtitleSelectionIntent.Off) OFF_SUBTITLE_STREAM_INDEX else requestedSubtitleIndex
-    val selectedMediaSourceId = mediaSource.id ?: directPlan.mediaSourceId
+        if (sourceSubtitleSelection == SubtitleSelectionIntent.Off || ambiguousSelection) {
+            OFF_SUBTITLE_STREAM_INDEX
+        } else {
+            requestedSubtitleIndex
+        }
     val deviceId = directPlan.streamUrl.substringAfter("deviceId=", "").substringBefore('&')
     val directStreamContainer = normalizedStreamContainer(mediaSource.transcodingContainer)
-    val responseEmbeddedSubtitleTracks =
-        responseEmbeddedSubtitleTracks(
-            mediaSource.mediaStreams.filter { stream ->
-                stream.deliveryMethod.equals("Embed", ignoreCase = true)
-            },
-        )
-    val responseEmbeddedSubtitleIndexes =
-        responseEmbeddedSubtitleTracks
-            .mapTo(mutableSetOf()) { track -> track.jellyfinStreamIndex }
+    // HLS participates in native ordering, but only Embed permits a later direct local switch.
     val retainedEmbeddedSubtitleTracks =
-        responseEmbeddedSubtitleTracks +
-            directPlan.embeddedSubtitleTracks.filterNot { track ->
-                track.jellyfinStreamIndex in responseEmbeddedSubtitleIndexes
+        responseTracks.filter { track ->
+            responseSubtitles[track.jellyfinStreamIndex]?.stream?.deliveryMethod.equals("Embed", ignoreCase = true)
+        } +
+            directPlan.embeddedSubtitleTracks.filter { track ->
+                val response = responseSubtitles[track.jellyfinStreamIndex]
+                when {
+                    !sameSource -> false
+                    response == null -> true
+                    response.selectableIndex == null || response.stream.isExternalSubtitle() -> false
+                    else -> response.stream.deliveryMethod.equals("Drop", ignoreCase = true)
+                }
             }
 
     val commonPlan =
@@ -641,7 +671,7 @@ fun decidePlan(
                 val subtitleHonestUrl =
                     subtitleHonestTranscodingUrl(
                         transcodingUrl = cappedUrl ?: transcodeUrl,
-                        selectedSubtitleStreamIndex = requestedSubtitleIndex,
+                        selectedSubtitleStreamIndex = requestedSubtitleIndex.takeUnless { ambiguousSelection },
                     )
                 val mismatchedAttachmentStripped = subtitleHonestUrl != (cappedUrl ?: transcodeUrl)
                 if (mismatchedAttachmentStripped) {
@@ -732,32 +762,27 @@ fun decidePlan(
 }
 
 private fun resolveResponseSubtitle(
-    streams: List<PlaybackMediaStream>,
+    stream: PlaybackMediaStream?,
     selectedStreamIndex: Int?,
-    subtitleSelection: SubtitleSelectionIntent,
+    embeddedTracks: List<PlannedEmbeddedTrack>,
     detailMediaStreams: List<PlaybackMediaStream>,
     serverUrl: String,
 ): PlannedSubtitle {
-    if (subtitleSelection == SubtitleSelectionIntent.Off || selectedStreamIndex == null) return PlannedSubtitle.Off
-    val stream =
-        streams.firstOrNull { candidate ->
-            candidate.type.equals("Subtitle", ignoreCase = true) && candidate.index == selectedStreamIndex
-        }
-            ?: run {
-                val detailStream =
-                    detailMediaStreams.firstOrNull { candidate ->
-                        candidate.type.equals("Subtitle", ignoreCase = true) &&
-                            candidate.index == selectedStreamIndex
-                    }
-                val format = detailStream?.normalizedSubtitleFormat()
-                return PlannedSubtitle.Unavailable(
-                    streamIndex = selectedStreamIndex,
-                    kind = subtitleKind(format),
-                    normalizedFormat = format,
-                    reason = "Selected response stream missing",
-                    allowEncodeFallback = format != null,
-                )
-            }
+    if (selectedStreamIndex == null) return PlannedSubtitle.Off
+    if (stream == null) {
+        val format =
+            subtitleStreamIdentities(detailMediaStreams)
+                .firstOrNull { identity -> identity.selectableIndex == selectedStreamIndex }
+                ?.stream
+                ?.normalizedSubtitleFormat()
+        return PlannedSubtitle.Unavailable(
+            streamIndex = selectedStreamIndex,
+            kind = subtitleKind(format),
+            normalizedFormat = format,
+            reason = "Selected response stream missing",
+            allowEncodeFallback = format != null,
+        )
+    }
     val format = stream.normalizedSubtitleFormat()
     val kind = subtitleKind(format)
     val delivery = stream.deliveryMethod.toSubtitleDeliveryMethod()
@@ -782,9 +807,7 @@ private fun resolveResponseSubtitle(
     }
     return PlannedSubtitle.Track(
         streamIndex = selectedStreamIndex,
-        embeddedTrack =
-            responseEmbeddedSubtitleTracks(streams)
-                .firstOrNull { descriptor -> descriptor.jellyfinStreamIndex == selectedStreamIndex },
+        embeddedTrack = embeddedTracks.firstOrNull { descriptor -> descriptor.jellyfinStreamIndex == selectedStreamIndex },
         deliveryMethod = delivery,
         kind = kind,
         externalResource = external,

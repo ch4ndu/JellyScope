@@ -251,6 +251,34 @@ class DownloadRepositoryQueueCleanupTest {
         }
 
     @Test
+    fun removingAnotherAccountDuringPreflightStillLetsFailureReleaseTheFifoSlot() =
+        runTest {
+            val head = record(state = DownloadState.Queued, generation = 0L)
+            val next =
+                record(
+                    downloadId = "download_next",
+                    artifactKey = DownloadArtifactKey("artifact_next"),
+                    state = DownloadState.Queued,
+                    generation = 0L,
+                ).copy(fifoSequence = 2L)
+            val queue = FakeQueueRepository(mutableListOf(head, next))
+            val coordinator = DownloadQueueCoordinator(queue)
+            val cleanup = cleanup(queue, FakeRemovalStore(queue), queueCoordinator = coordinator)
+            val claimed = assertNotNull(coordinator.claimNext(account))
+            val attempt = DownloadAttemptIdentity(claimed.downloadId, claimed.attemptGeneration)
+
+            val other = SessionRemovalScope.Account(AccountIdentity("server", "other"))
+            val preview = cleanup.previewRemoval(other)
+            val authorization = cleanup.issueRemovalAuthorization(other, preview)
+            assertTrue(cleanup.prepareRemoval(other, authorization, Gate(true)).isSuccess)
+
+            assertEquals(claimed, queue.records.first())
+            assertTrue(coordinator.failClaimedAttempt(attempt, DownloadFailure.ServerUnavailable))
+            assertEquals(DownloadState.Failed, queue.records.first().state)
+            assertEquals(next.downloadId, coordinator.claimNext(account)?.downloadId)
+        }
+
+    @Test
     fun lifecycleRequeueReturnsActiveAttemptToFifoForTheNextWake() =
         runTest {
             val records =

@@ -15,6 +15,10 @@ import com.jellyscope.core.domain.model.MediaRibbon
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.usecase.GetGridSortUseCase
 import com.jellyscope.core.domain.usecase.GetRibbonItemsUseCase
+import com.jellyscope.core.util.DiagnosticTag
+import com.jellyscope.core.util.diagnosticLogger
+import com.jellyscope.core.util.formatSafeFailureDiagnostic
+import com.jellyscope.core.util.runCatchingCancellable
 import com.jellyscope.ui.component.toMediaCardUi
 import com.jellyscope.ui.screen.home.HomeRow
 import kotlinx.coroutines.CoroutineDispatcher
@@ -117,7 +121,12 @@ class GridViewModel(
                 // Re-checked INSIDE the mutex so the newest intent always writes
                 // last; checking outside would let a descheduled older write win.
                 if (sortIntent.load() == intent) {
-                    setGridSortAction(sortKey, sort.name)
+                    runCatchingCancellable { setGridSortAction(sortKey, sort.name) }
+                        .onFailure { failure ->
+                            gridSortLogger.w {
+                                formatSafeFailureDiagnostic(stage = "grid-sort-save", event = "failed", throwable = failure)
+                            }
+                        }
                 }
             }
         }
@@ -173,6 +182,8 @@ class GridViewModel(
             }
     }
 }
+
+private val gridSortLogger = diagnosticLogger(DiagnosticTag.MediaRepository)
 
 internal fun HomeRow.toMediaRibbon(): MediaRibbon? =
     when (this) {

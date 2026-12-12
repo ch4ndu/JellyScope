@@ -143,6 +143,8 @@ data class TvSeerrState(
     val detail: TvSeerrDetailState? = null,
     val confirmation: TvSeerrConfirmation? = null,
     val reconciliationRequired: Boolean = false,
+    /** True only while checking the outcome. An unresolved request can outlive this read. */
+    val reconciling: Boolean = false,
 )
 
 /** A signal only. The verified item stays private until consumption revalidates ownership. */
@@ -274,8 +276,9 @@ internal sealed interface TvSeerrChange {
         val value: TvSeerrDetailState?,
     ) : TvSeerrChange
 
-    data class Confirmation(
-        val value: TvSeerrConfirmation?,
+    data class Mutation(
+        val confirmation: TvSeerrConfirmation?,
+        val reconciling: Boolean,
     ) : TvSeerrChange
 
     data class Section(
@@ -302,7 +305,7 @@ internal fun reduceTvSeerr(
         is TvSeerrChange.Connection -> state.copy(connection = change.value)
         is TvSeerrChange.Browse -> state.copy(browse = change.value)
         is TvSeerrChange.Detail -> state.copy(detail = change.value)
-        is TvSeerrChange.Confirmation -> state.copy(confirmation = change.value)
+        is TvSeerrChange.Mutation -> state.copy(confirmation = change.confirmation, reconciling = change.reconciling)
         is TvSeerrChange.Section -> state.copy(section = change.value, detail = null, confirmation = null)
         is TvSeerrChange.Policy -> state.copy(ownerValid = change.ownerValid, restricted = change.restricted)
         is TvSeerrChange.Reconciliation -> state.copy(reconciliationRequired = change.required)

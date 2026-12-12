@@ -437,6 +437,25 @@ class TvPlaybackSessionPresenter(
         }
     }
 
+    /** Only the mounted VLC transport observes clock ticks. [watchState] stays semantic for both players. */
+    fun watchVlcPosition(
+        playerIdentity: Long,
+        planEpoch: Long,
+        onChange: (Long) -> Unit,
+    ): WatchHandle {
+        var previous: Long? = null
+        return state.watchIn(scope) { current ->
+            if (current.backend == PlayerBackend.VlcKit &&
+                current.playerIdentity == playerIdentity &&
+                current.planEpoch == planEpoch &&
+                current.positionMs != previous
+            ) {
+                previous = current.positionMs
+                onChange(current.positionMs)
+            }
+        }
+    }
+
     private fun start() {
         if (started || closed) {
             return
@@ -527,7 +546,7 @@ class TvPlaybackSessionPresenter(
     }
 
     private fun seekTo(positionMs: Long) {
-        if (startInFlight) return
+        if (closed || startInFlight || advanceInFlight || plan?.itemId != currentItemId) return
         val controller = installedPlayerController ?: return
         playbackReportingCoordinator.settleRetryTransition()
         val target = positionMs.coerceAtLeast(0L)
@@ -539,19 +558,24 @@ class TvPlaybackSessionPresenter(
             return
         }
         val wasHeld = seekReplacement.targetMs != null
-        if (wasHeld) {
+        // Recovery shares the replan slot. Backend switches have their own cancellation and resume path.
+        val proposal = pendingProposal
+        val supersedesProposal = proposal != null && proposal.operation != TvPlaybackChangeOperation.Backend
+        if (supersedesProposal) {
+            cancelPendingProposal()
+            logTvTransition(PlaybackTransitionReason.ProposalPreempted, PlayerOperation.SeekTo)
+        } else if (wasHeld) {
             replanJob?.cancel()
             replanJob = null
-            cancelPendingProposal()
         }
         val currentPlan = plan
-        if (
+        val outsideTranscodeWindow =
             controller.transcodeSeekRestartsStream &&
-            currentPlan?.streamMode == StreamMode.Transcode &&
-            !isWithinTranscodedWindow(target, currentPlan)
-        ) {
-            // Out-of-window transcode seeks wedge AVPlayer; restart the
-            // transcode at the target instead (same contract as PlayerViewModel).
+                currentPlan?.streamMode == StreamMode.Transcode &&
+                !isWithinTranscodedWindow(target, currentPlan)
+        // Cancelling a proposal (including a backend switch) leaves its displaced recovery unresolved.
+        // Hold the old stream until a replacement at the newest target can take over.
+        if (displacedRecovery.isDisplacing || outsideTranscodeWindow) {
             if (!wasHeld) {
                 val stopPositionMs = controller.playbackState.value.positionMs
                 seekReplacement = seekReplacement.copy(stopPositionMs = stopPositionMs)
@@ -577,6 +601,7 @@ class TvPlaybackSessionPresenter(
             isPaused = controller.playbackState.value.status == PlaybackStatus.Paused,
             eventName = PlaybackProgressEvent.TimeUpdate,
         )
+        if (supersedesProposal || wasHeld) reconsiderLocalSubtitleRepair()
     }
 
     private fun setPlaybackSpeed(speed: Float) {
@@ -3650,7 +3675,9 @@ class TvPlaybackSessionPresenter(
     // ordered after coordinator state handling so its seek TimeUpdate
     // serializes behind the session Start in the reporting queue.
     private fun maybeAutoSkipSegment(playbackState: PlaybackState) {
-        if (playbackState.status != PlaybackStatus.Playing) return
+        if (advanceInFlight || playbackState.status != PlaybackStatus.Playing) return
+        // A pending install can rewind the skip. Leave the key available for the next settled Playing sample.
+        if (pendingProposal != null || backendSwitchPending || replanJob?.isActive == true) return
         val currentPlan = plan ?: return
         val segment =
             currentPlan.mediaSegments.firstOrNull { candidate ->
@@ -3760,7 +3787,10 @@ class TvPlaybackSessionPresenter(
     }
 
     /** A user change that settled silently at its owning transition. */
-    private fun logTvTransition(reason: PlaybackTransitionReason) {
+    private fun logTvTransition(
+        reason: PlaybackTransitionReason,
+        operation: PlayerOperation? = null,
+    ) {
         val controller = installedPlayerController ?: return
         tvPlaybackDiagnosticLogger.i {
             formatPlaybackDiagnostic(
@@ -3773,6 +3803,7 @@ class TvPlaybackSessionPresenter(
                     sessionSequence = diagnosticSession,
                     streamMode = plan?.streamMode,
                     reason = reason,
+                    operation = operation,
                 ),
             )
         }

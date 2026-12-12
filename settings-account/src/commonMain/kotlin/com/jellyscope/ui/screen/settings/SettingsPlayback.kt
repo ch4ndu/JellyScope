@@ -25,6 +25,7 @@ import com.jellyscope.core.domain.playback.formatBitrateMbps
 import com.jellyscope.core.domain.playback.qualityRungForBitrate
 import com.jellyscope.core.domain.playback.vlcTranscodeBudgetOptions
 import com.jellyscope.ui.generated.resources.Res
+import com.jellyscope.ui.generated.resources.download_state_failed
 import com.jellyscope.ui.generated.resources.player_quality_original
 import com.jellyscope.ui.generated.resources.settings_allow_insecure_desktop_tls
 import com.jellyscope.ui.generated.resources.settings_allow_insecure_desktop_tls_warning
@@ -90,6 +91,7 @@ import com.jellyscope.ui.generated.resources.settings_segment_previews
 import com.jellyscope.ui.generated.resources.settings_segment_recaps
 import com.jellyscope.ui.generated.resources.settings_still_watching
 import com.jellyscope.ui.generated.resources.settings_subtitle_language
+import com.jellyscope.ui.generated.resources.settings_text_dialog_save
 import com.jellyscope.ui.generated.resources.settings_video_formats
 import com.jellyscope.ui.generated.resources.settings_vlc_transcode_limit
 import com.jellyscope.ui.generated.resources.settings_vlc_transcode_limit_subtitle
@@ -118,6 +120,7 @@ internal fun PlaybackSettingsSection(
     onSetDesktopMpvPresentation: (DesktopMpvPresentation) -> Unit = {},
 ) {
     val preferences = state.playbackPreferences
+    val preferencesEnabled = state.isPlaybackPreferencesLoaded
     // Domain state decides visibility; there is no platform check here.
     val mpvPresentation = state.desktopMpvPresentation?.takeIf(DesktopMpvPresentationState::isSelectorVisible)
     val selectedQualityPolicy = preferences.effectiveDefaultQualityPolicy()
@@ -166,7 +169,7 @@ internal fun PlaybackSettingsSection(
                         LoadingPlaybackPreferences()
                     }
                     if (state.playbackPreferencesError) {
-                        PlaybackPreferencesError(onReload = onReload)
+                        PlaybackPreferencesError(saveFailed = preferencesEnabled, onRetry = onReload)
                     }
                 }
             }
@@ -181,6 +184,7 @@ internal fun PlaybackSettingsSection(
                     icon = SettingsRowId.AudioLanguage.icon(),
                     iconRole = SettingsRowId.AudioLanguage.iconRole(),
                     title = stringResource(Res.string.settings_audio_language),
+                    enabled = preferencesEnabled,
                     value =
                         preferences.preferredAudioLanguage.takeUnless { it.isNullOrBlank() }
                             ?: stringResource(Res.string.settings_playback_bitrate_auto),
@@ -193,6 +197,7 @@ internal fun PlaybackSettingsSection(
                     icon = SettingsRowId.SubtitleLanguage.icon(),
                     iconRole = SettingsRowId.SubtitleLanguage.iconRole(),
                     title = stringResource(Res.string.settings_subtitle_language),
+                    enabled = preferencesEnabled,
                     value =
                         preferences.preferredSubtitleLanguage.takeUnless { it.isNullOrBlank() }
                             ?: stringResource(Res.string.settings_playback_bitrate_auto),
@@ -205,6 +210,7 @@ internal fun PlaybackSettingsSection(
                     icon = SettingsRowId.MaxBitrate.icon(),
                     iconRole = SettingsRowId.MaxBitrate.iconRole(),
                     title = stringResource(Res.string.settings_max_bitrate),
+                    enabled = preferencesEnabled,
                     value = qualityLabel(qualitySettingOption(selectedQualityPolicy)),
                     trailing = SettingsRowTrailing.Chevron,
                     onClick = { onOpenRow(SettingsRowId.MaxBitrate) },
@@ -216,6 +222,7 @@ internal fun PlaybackSettingsSection(
                         icon = SettingsRowId.VlcTranscodeLimit.icon(),
                         iconRole = SettingsRowId.VlcTranscodeLimit.iconRole(),
                         title = stringResource(Res.string.settings_vlc_transcode_limit),
+                        enabled = preferencesEnabled,
                         value = vlcBudgetLabel(preferences.vlcTranscodeMaxBitrateBps),
                         trailing = SettingsRowTrailing.Chevron,
                         onClick = { onOpenRow(SettingsRowId.VlcTranscodeLimit) },
@@ -227,6 +234,7 @@ internal fun PlaybackSettingsSection(
                     icon = SettingsRowId.AutoPlayNext.icon(),
                     iconRole = SettingsRowId.AutoPlayNext.iconRole(),
                     title = stringResource(Res.string.settings_autoplay_next),
+                    enabled = preferencesEnabled,
                     value = settingsBooleanValue(preferences.autoPlayNext),
                     trailing =
                         SettingsRowTrailing.Switch(
@@ -240,6 +248,7 @@ internal fun PlaybackSettingsSection(
                     icon = SettingsRowId.StillWatching.icon(),
                     iconRole = SettingsRowId.StillWatching.iconRole(),
                     title = stringResource(Res.string.settings_still_watching),
+                    enabled = preferencesEnabled,
                     value = settingsBooleanValue(preferences.stillWatchingPrompt),
                     trailing =
                         SettingsRowTrailing.Switch(
@@ -253,6 +262,7 @@ internal fun PlaybackSettingsSection(
                     icon = SettingsRowId.PlaybackWarnings.icon(),
                     iconRole = SettingsRowId.PlaybackWarnings.iconRole(),
                     title = stringResource(Res.string.settings_playback_warnings),
+                    enabled = preferencesEnabled,
                     value = settingsBooleanValue(preferences.playbackWarningsEnabled),
                     description = stringResource(Res.string.settings_playback_warnings_description),
                     trailing =
@@ -282,6 +292,7 @@ internal fun PlaybackSettingsSection(
                         icon = SettingsRowId.AllowInsecureDesktopTls.icon(),
                         iconRole = SettingsRowId.AllowInsecureDesktopTls.iconRole(),
                         title = stringResource(Res.string.settings_allow_insecure_desktop_tls),
+                        enabled = preferencesEnabled,
                         value = settingsBooleanValue(preferences.allowInsecureDesktopTls),
                         description = stringResource(Res.string.settings_allow_insecure_desktop_tls_warning),
                         trailing =
@@ -297,6 +308,7 @@ internal fun PlaybackSettingsSection(
                     icon = SettingsRowId.AutoPlayNextDelay.icon(),
                     iconRole = SettingsRowId.AutoPlayNextDelay.iconRole(),
                     title = stringResource(Res.string.settings_autoplay_delay),
+                    enabled = preferencesEnabled,
                     value = autoplayDelayLabel(preferences.autoPlayNextDelaySeconds),
                     trailing = SettingsRowTrailing.Chevron,
                     onClick = { onOpenRow(SettingsRowId.AutoPlayNextDelay) },
@@ -307,6 +319,7 @@ internal fun PlaybackSettingsSection(
                     icon = SettingsRowId.PlayerBackend.icon(),
                     iconRole = SettingsRowId.PlayerBackend.iconRole(),
                     title = stringResource(Res.string.settings_player_backend_title),
+                    enabled = preferencesEnabled,
                     value = playerBackendLabel(selectedBackend),
                     trailing = SettingsRowTrailing.Chevron,
                     onClick = { onOpenRow(SettingsRowId.PlayerBackend) },
@@ -339,7 +352,8 @@ internal fun PlaybackSettingsSection(
         header = header,
     )
 
-    if (openRow == SettingsRowId.AudioLanguage) {
+    val preferenceRow = openRow.takeIf { preferencesEnabled }
+    if (preferenceRow == SettingsRowId.AudioLanguage) {
         SettingsTextDialog(
             title = stringResource(Res.string.settings_audio_language),
             value = preferences.preferredAudioLanguage.orEmpty(),
@@ -352,7 +366,7 @@ internal fun PlaybackSettingsSection(
             onDismiss = onDismiss,
         )
     }
-    if (openRow == SettingsRowId.SubtitleLanguage) {
+    if (preferenceRow == SettingsRowId.SubtitleLanguage) {
         SettingsTextDialog(
             title = stringResource(Res.string.settings_subtitle_language),
             value = preferences.preferredSubtitleLanguage.orEmpty(),
@@ -365,7 +379,7 @@ internal fun PlaybackSettingsSection(
             onDismiss = onDismiss,
         )
     }
-    if (openRow == SettingsRowId.MaxBitrate) {
+    if (preferenceRow == SettingsRowId.MaxBitrate) {
         SettingsOptionPicker(
             title = stringResource(Res.string.settings_max_bitrate),
             subtitle = stringResource(Res.string.settings_picker_bitrate_subtitle),
@@ -375,7 +389,7 @@ internal fun PlaybackSettingsSection(
             onDismiss = onDismiss,
         )
     }
-    if (openRow == SettingsRowId.VlcTranscodeLimit && vlcBudgetVisible) {
+    if (preferenceRow == SettingsRowId.VlcTranscodeLimit && vlcBudgetVisible) {
         SettingsOptionPicker(
             title = stringResource(Res.string.settings_vlc_transcode_limit),
             subtitle = stringResource(Res.string.settings_vlc_transcode_limit_subtitle),
@@ -385,7 +399,7 @@ internal fun PlaybackSettingsSection(
             onDismiss = onDismiss,
         )
     }
-    if (openRow == SettingsRowId.AutoPlayNextDelay) {
+    if (preferenceRow == SettingsRowId.AutoPlayNextDelay) {
         SettingsOptionPicker(
             title = stringResource(Res.string.settings_autoplay_delay),
             subtitle = stringResource(Res.string.settings_picker_autoplay_delay_subtitle),
@@ -395,7 +409,7 @@ internal fun PlaybackSettingsSection(
             onDismiss = onDismiss,
         )
     }
-    if (openRow == SettingsRowId.PlayerBackend) {
+    if (preferenceRow == SettingsRowId.PlayerBackend) {
         SettingsOptionPicker(
             title = stringResource(Res.string.settings_player_backend_title),
             subtitle = stringResource(Res.string.settings_picker_player_backend_subtitle),
@@ -432,6 +446,7 @@ internal fun PlaybackSettingsSection(
 @Composable
 internal fun SkipSegmentsSettingsSection(
     preferences: PlaybackPreferences,
+    enabled: Boolean,
     onSetSegmentSkipPolicy: (MediaSegmentType, SegmentSkipPolicy) -> Unit,
     openRow: SettingsRowId?,
     onOpenRow: (SettingsRowId) -> Unit,
@@ -447,6 +462,7 @@ internal fun SkipSegmentsSettingsSection(
                         icon = rowId.icon(),
                         iconRole = rowId.iconRole(),
                         title = segmentRowTitle(type),
+                        enabled = enabled,
                         value = segmentSkipPolicyLabel(preferences.policyFor(type)),
                         trailing = SettingsRowTrailing.Chevron,
                         onClick = { onOpenRow(rowId) },
@@ -455,6 +471,7 @@ internal fun SkipSegmentsSettingsSection(
             },
     )
 
+    if (!enabled) return
     segmentSkipTypes.forEach { type ->
         val rowId = segmentRowId(type)
         if (openRow == rowId) {
@@ -652,19 +669,22 @@ private fun LoadingPlaybackPreferences() {
 }
 
 @Composable
-private fun PlaybackPreferencesError(onReload: () -> Unit) {
+private fun PlaybackPreferencesError(
+    saveFailed: Boolean,
+    onRetry: () -> Unit,
+) {
     androidx.compose.foundation.layout.Row(
         horizontalArrangement = Arrangement.spacedBy(Dimensions.inlineSpacing),
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
     ) {
         Text(
-            text = stringResource(Res.string.settings_playback_error),
+            text = stringResource(if (saveFailed) Res.string.download_state_failed else Res.string.settings_playback_error),
             modifier = Modifier.weight(1f),
             color = androidx.compose.material3.MaterialTheme.colorScheme.error,
             style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
         )
-        androidx.compose.material3.TextButton(onClick = onReload) {
-            Text(stringResource(Res.string.settings_playback_retry))
+        androidx.compose.material3.TextButton(onClick = onRetry) {
+            Text(stringResource(if (saveFailed) Res.string.settings_text_dialog_save else Res.string.settings_playback_retry))
         }
     }
 }

@@ -14,6 +14,8 @@ import com.jellyscope.core.domain.usecase.GetNextUpUseCase
 import com.jellyscope.core.domain.usecase.GetSeasonEpisodesUseCase
 import com.jellyscope.core.domain.usecase.GetSeriesSeasonsUseCase
 import com.jellyscope.core.domain.usecase.ObservePlaybackStopSettlementUseCase
+import com.jellyscope.core.util.DiagnosticTag
+import com.jellyscope.core.util.diagnosticLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +55,7 @@ internal class TvSeriesContent(
     private var episodesGeneration = 0L
     private var explicitSeasonId: String? = initialSeasonId
     private var seasonSelectionRevision = 0L
+    private var retainedNextUpSeasonId: String? = null
     private val playedMutexes = mutableMapOf<String, Mutex>()
     private val favoriteMutexes = mutableMapOf<String, Mutex>()
     private val playedIntentRevisions = mutableMapOf<String, Long>()
@@ -198,32 +201,47 @@ internal class TvSeriesContent(
                         nextUpProjection = nextUp to nextUpCard
                     }
                 }
-                val (nextUp, nextUpCard) = checkNotNull(nextUpProjection)
-                val selectionChanged = selectionRevision != seasonSelectionRevision
-                val availableSeasons =
-                    if (result.seasons.isSuccess && !selectionChanged) seasons else state.value.seasons
+                if (generation != seasonsGeneration) return@launch
+                val (nextUp, projectedNextUp) = checkNotNull(nextUpProjection)
+                val current = state.value
+                val newerSelection = selectionRevision != seasonSelectionRevision
+                val replaceSeasons = result.seasons.isSuccess && !newerSelection
+                val availableSeasons = if (replaceSeasons) seasons else current.seasons
+                // The retained Next Up card can launch independently and carries no season ID.
+                val nextUpCard = if (result.nextUp.isSuccess) projectedNextUp else current.nextUpEpisode
                 val nextUpSeasonId =
-                    nextUp?.seasonId?.takeIf { id -> availableSeasons.any { season -> season.id == id } }
-                val requestedSeasonId = explicitSeasonId ?: state.value.selectedSeasonId ?: nextUpSeasonId
+                    nextUp?.seasonId
+                        ?: retainedNextUpSeasonId?.takeIf { nextUpCard != null && nextUpCard.id == current.nextUpEpisode?.id }
+                        ?: current.selectedSeasonId?.takeIf { nextUpCard != null && nextUpCard.id in episodeItems }
+                val availableNextUpSeasonId = nextUpSeasonId?.takeIf { id -> availableSeasons.any { it.id == id } }
+                val nextUpRemoved = replaceSeasons && (seasons.isEmpty() || nextUpSeasonId != null && availableNextUpSeasonId == null)
+                retainedNextUpSeasonId = nextUpSeasonId.takeUnless { nextUpRemoved }
+                val requestedSeasonId = explicitSeasonId ?: current.selectedSeasonId ?: availableNextUpSeasonId
                 val selectedSeasonId =
                     requestedSeasonId?.takeIf { id -> availableSeasons.any { season -> season.id == id } }
                         ?: availableSeasons.firstOrNull()?.id
+                val episodeGeneration = if (newerSelection) null else replaceEpisodeRead(selectedSeasonId)
+                if (replaceSeasons && current.selectedSeasonId != null && current.selectedSeasonId != selectedSeasonId) {
+                    val outcome = if (selectedSeasonId == null) "Cleared" else "Replaced"
+                    diagnosticLogger(DiagnosticTag.SeriesViewModel).i {
+                        "stage=tvos-series event=selection-changed generation=$generation result=$outcome"
+                    }
+                }
                 reduce {
                     TvSeriesChange.SeasonsLoaded(
-                        generation == seasonsGeneration,
-                        result.seasons.isSuccess,
-                        result.nextUp.isSuccess,
-                        selectionChanged,
-                        seasons,
-                        result.seasons.exceptionOrNull()?.toTvErrorKind(),
-                        result.nextUp.exceptionOrNull()?.toTvErrorKind(),
-                        nextUpCard,
-                        nextUpSeasonId,
+                        isCurrent = generation == seasonsGeneration,
+                        seasons = availableSeasons,
+                        selectedSeasonId = selectedSeasonId,
+                        newerSelection = newerSelection,
+                        seasonsError = result.seasons.exceptionOrNull()?.toTvErrorKind(),
+                        nextUpError = result.nextUp.exceptionOrNull()?.toTvErrorKind(),
+                        nextUpCard = nextUpCard.takeUnless { nextUpRemoved },
+                        nextUpSeasonId = availableNextUpSeasonId,
                     )
                 }
-                if (generation == seasonsGeneration && !selectionChanged && selectedSeasonId != null) {
+                if (generation == seasonsGeneration && episodeGeneration != null && selectedSeasonId != null) {
                     completionDelegated = true
-                    loadEpisodes(selectedSeasonId, onComplete)
+                    fetchEpisodes(selectedSeasonId, episodeGeneration, onComplete)
                 }
             }
         seasonsJob = job
@@ -348,17 +366,29 @@ internal class TvSeriesContent(
         return resumeDecision(episode.playbackPositionTicks, episode.runtime, episode.played) is ResumeDecision.Resume
     }
 
-    private fun loadEpisodes(
-        seasonId: String,
-        onComplete: (() -> Unit)? = null,
-    ) {
+    private fun replaceEpisodeRead(seasonId: String?): Long {
         val generation = ++episodesGeneration
         episodesJob?.cancel()
+        episodesJob = null
+        if (seasonId == null || seasonId != state.value.selectedSeasonId) episodeItems = emptyMap()
+        return generation
+    }
+
+    private fun loadEpisodes(seasonId: String) {
+        val generation = replaceEpisodeRead(seasonId)
+        reduce(TvSeriesChange.EpisodesStarted(seasonId))
+        fetchEpisodes(seasonId, generation)
+    }
+
+    private fun fetchEpisodes(
+        seasonId: String,
+        generation: Long,
+        onComplete: (() -> Unit)? = null,
+    ) {
         val playedRevisionsAtLoad = playedIntentRevisions.toMap()
         val favoriteRevisionsAtLoad = favoriteIntentRevisions.toMap()
         val pendingPlayedAtLoad = pendingPlayedRevisions.keys.toSet()
         val pendingFavoriteAtLoad = pendingFavoriteRevisions.keys.toSet()
-        reduce(TvSeriesChange.EpisodesStarted(seasonId))
         val job =
             scope.launch {
                 val loadedResult =

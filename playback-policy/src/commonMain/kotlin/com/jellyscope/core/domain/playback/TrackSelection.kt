@@ -206,18 +206,16 @@ fun embeddedAudioTracks(
     }
 }
 
+/** Resolve identities before filtering. Even an ambiguous Embed/HLS entry occupies a native slot. */
 fun responseEmbeddedSubtitleTracks(streams: List<PlaybackMediaStream>): List<PlannedEmbeddedTrack> {
     val responseApprovedStreams =
-        streams.filter { stream ->
-            stream.type.equals("Subtitle", ignoreCase = true) &&
-                (
-                    stream.deliveryMethod.equals("Embed", ignoreCase = true) ||
-                        stream.deliveryMethod.equals("Hls", ignoreCase = true)
-                )
+        subtitleStreamIdentities(streams).filter { identity ->
+            val method = identity.stream.deliveryMethod
+            method.equals("Embed", ignoreCase = true) || method.equals("Hls", ignoreCase = true)
         }
-    return responseApprovedStreams.mapIndexedNotNull { ordinal, stream ->
-        stream.index?.let { streamIndex ->
-            stream.toPlannedEmbeddedTrack(
+    return responseApprovedStreams.mapIndexedNotNull { ordinal, identity ->
+        identity.selectableIndex?.let { streamIndex ->
+            identity.stream.toPlannedEmbeddedTrack(
                 streamIndex = streamIndex,
                 filteredContainerOrdinal = ordinal,
                 responseAuthoritativeCohortSize = responseApprovedStreams.size,

@@ -2,11 +2,13 @@
 
 package com.jellyscope.launcher
 
-import android.util.Log
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.core.domain.model.Library
+import com.jellyscope.core.util.DiagnosticTag
+import com.jellyscope.core.util.diagnosticLogger
+import com.jellyscope.core.util.formatSafeFailureDiagnostic
 import kotlinx.serialization.Serializable
 import java.security.MessageDigest
 
@@ -103,6 +105,7 @@ internal enum class LauncherConfigurationStatus { Current, Cached, Defaults, Una
 internal data class LauncherMediaState(
     val boundaryKey: String? = null,
     val rows: List<LauncherRow> = emptyList(),
+    val maxParentalRating: Int? = null,
     val refreshing: Boolean = false,
     val lastRefreshMs: Long? = null,
     val configurationStatus: LauncherConfigurationStatus = LauncherConfigurationStatus.Defaults,
@@ -218,7 +221,7 @@ internal data class LauncherUiState(
     val apps: LauncherAppsState = LauncherAppsState(),
     val busy: Boolean = false,
     val cleanupPending: Boolean = false,
-    val seerrRestricted: Boolean = false,
+    val maxParentalRating: Int? = null,
     val dialog: LauncherDialog? = null,
     val focusGeneration: Int = 0,
     val homeResetGeneration: Int = 0,
@@ -303,9 +306,20 @@ internal fun launcherHash(value: String): String =
 internal fun launcherAccountKey(account: AccountIdentity): String =
     launcherHash("${account.serverId.length}:${account.serverId}${account.userId}")
 
+// The views fingerprint cannot be checked offline. Preserve existing unrestricted snapshot and artwork keys.
+internal fun launcherMediaKey(
+    account: AccountIdentity,
+    maxParentalRating: Int?,
+): String {
+    val key = launcherAccountKey(account)
+    return if (maxParentalRating == null) key else "$maxParentalRating:$key"
+}
+
+internal val launcherLogger = diagnosticLogger(DiagnosticTag.MediaRepository)
+
 internal fun launcherFailure(
     stage: String,
     throwable: Throwable,
 ) {
-    Log.w("Launcher", "stage=$stage event=failed exceptionType=${throwable.javaClass.simpleName}")
+    launcherLogger.w { formatSafeFailureDiagnostic(stage, "failed", throwable) }
 }

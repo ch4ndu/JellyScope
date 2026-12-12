@@ -7,10 +7,9 @@ internal sealed interface TvSeriesChange {
 
     data class SeasonsLoaded(
         val isCurrent: Boolean,
-        val seasonsSucceeded: Boolean,
-        val nextUpSucceeded: Boolean,
-        val selectionChanged: Boolean,
         val seasons: List<TvSeason>,
+        val selectedSeasonId: String?,
+        val newerSelection: Boolean,
         val seasonsError: TvErrorKind?,
         val nextUpError: TvErrorKind?,
         val nextUpCard: TvMediaCard?,
@@ -62,21 +61,15 @@ internal fun reduceTvSeries(
                 if (!isCurrent) {
                     current
                 } else {
-                    current.copy(
-                        seasons =
-                            if (seasonsSucceeded && !selectionChanged) seasons else current.seasons,
+                    val updated = if (newerSelection) current else current.startEpisodes(selectedSeasonId)
+                    updated.copy(
+                        seasons = seasons,
                         seasonsLoading = false,
                         seasonsError = seasonsError,
                         nextUpLoading = false,
                         nextUpError = nextUpError,
-                        nextUpEpisodeId =
-                            if (nextUpSucceeded) {
-                                nextUpCard?.id.takeIf { nextUpSeasonId != null }
-                            } else {
-                                current.nextUpEpisodeId
-                            },
-                        nextUpEpisode =
-                            if (nextUpSucceeded) nextUpCard else current.nextUpEpisode,
+                        nextUpEpisodeId = nextUpCard?.id.takeIf { nextUpSeasonId != null },
+                        nextUpEpisode = nextUpCard,
                     )
                 }
             }
@@ -84,14 +77,7 @@ internal fun reduceTvSeries(
             with(change) {
                 current.copy(actionError = error)
             }
-        is TvSeriesChange.EpisodesStarted ->
-            with(change) {
-                current.copy(
-                    selectedSeasonId = seasonId,
-                    episodesLoading = true,
-                    episodesError = null,
-                )
-            }
+        is TvSeriesChange.EpisodesStarted -> current.startEpisodes(change.seasonId)
         is TvSeriesChange.EpisodesLoaded ->
             with(change) {
                 if (isCurrent && current.selectedSeasonId == seasonId) {
@@ -124,3 +110,11 @@ internal fun reduceTvSeries(
                 )
             }
     }
+
+private fun TvItemDetailState.startEpisodes(seasonId: String?): TvItemDetailState =
+    copy(
+        selectedSeasonId = seasonId,
+        episodes = if (seasonId == selectedSeasonId && seasonId != null) episodes else emptyList(),
+        episodesLoading = seasonId != null,
+        episodesError = null,
+    )

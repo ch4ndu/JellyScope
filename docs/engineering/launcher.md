@@ -31,7 +31,9 @@ own screens directly. Preserve the server's tab field for wire compatibility.
 
 ### Order and launch local apps
 
-Show every launchable package once using its resolved component. Apps is inline
+Show every launchable package once using its resolved component. On Open,
+resolve the preferred Leanback or ordinary launch intent again. Verify the same
+enabled, exported component and preserve the category and new-task flag. Apps is inline
 with no pins prerequisite, plus tile, picker, 24-app cap or routine hint.
 Long-press for Open or Move. Each Left/Right step saves synchronously.
 Select/Back ends Move. Missing focus targets fall back to a surviving app, then
@@ -245,10 +247,12 @@ unchanged. A scoped denial clears the rejected row. Confirm an account-wide reje
 against the current-user endpoint before retiring that account’s cached media. Temporary probe
 failure never proves invalid credentials. A policy fingerprint uses only maximum
 parental rating and sorted accessible user-view IDs; confirmed changes invalidate
-cached media and artwork. Offline caches cannot discover remote policy changes.
+cached media and artwork. Invalidate a confirmed rating change before loading
+library views. A failed or cancelled refresh must keep those old shelves hidden
+across restarts. Offline caches cannot discover remote policy changes.
 
 Artwork uses an explicit account-owned Coil loader, not the player UI singleton.
-Disk keys use stable account identity and effective tagged URL; runtime epochs
+Disk keys include account identity, the parental limit and tagged URL. Runtime epochs
 isolate loaders and may appear in memory keys, but do not invalidate disk hits on
 cold restart. Logout retires requests/loaders and clears account artwork. Image
 path/query components are encoded and the credential-origin guard validates the

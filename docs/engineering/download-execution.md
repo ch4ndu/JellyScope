@@ -13,12 +13,14 @@ for the checks before a download enters the queue or starts a transfer.
 
 - Use one device-wide FIFO sequence and active slot. Claim only the current
   account's oldest eligible row. A quota-blocked head blocks that account's later
-  rows. A failed row releases the slot for later eligible work.
+  rows. Keep the account and attempt together during preflight so removing
+  another account cannot release that claim. A failed row releases the slot.
 - Pause checkpoints for explicit Resume. Cancel removes the record and partial
-  artifact. Retry advances the failed record's attempt generation. Only
-  `UnsupportedArtifact` on a Local HLS package deletes staging before requeue.
-  Other staging remains resumable. `MissingArtifact` retains guarded cleanup
-  of the completed area.
+  artifact. Retry requeues the failed generation. The next claim advances it.
+  Discard unsupported local HLS staging. For a missing completed artifact,
+  validate the remaining parts against the checkpoint and discard incompatible
+  staging under the deletion guard. Requeue and update byte counts together,
+  resetting media and checkpoint bytes when staging is discarded.
 - Resume All requeues the current account's `Paused` rows and requests one wake
   if any change. `BlockedByQuota` and `Failed` stay in place. Shared and Android TV
   Downloads-screen resume requests one queue wake without targeting a row.
@@ -100,8 +102,9 @@ for the checks before a download enters the queue or starts a transfer.
   Stop remote encoding separately with the original device/play-session identity.
   This bounded, app-owned work is best effort and may end on suspension or exit.
   Admission previews still await their cleanup.
-- tvOS transfers only while active. The shared Apple lifecycle host checkpoints
-  on inactivity or termination. tvOS provides neither background execution nor
+- tvOS transfers only while active. The Apple host checkpoints on inactivity
+  or termination, blocks late starts and finishes recovery before admitting
+  new work on reactivation. tvOS provides neither background execution nor
   durable retention.
 
 ### Recover artifacts from checkpoints

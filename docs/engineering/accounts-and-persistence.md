@@ -121,6 +121,9 @@ for transfer checkpoints and artifact recovery.
   schema-10 server-only row under an empty-user sentinel. The first authenticated
   reader for that server claims it transactionally. Later users get platform
   defaults, including Android's seeded VLC transcode bitrate.
+- Enable account playback edits only after a successful read. A failed read
+  requires a reload. A failed save keeps the edited snapshot for retry.
+  Device settings remain independent.
 - Expose commonMain persistence interfaces with plain data classes. Room KMP
   with bundled SQLite stores playback preferences, backend overrides, recent
   searches and Watch Next state on Android, iOS and JVM desktop. iOS and desktop
@@ -258,12 +261,12 @@ for transfer checkpoints and artifact recovery.
   clear at both boundaries implements both and has a focused check for each.
   `PlaybackDiagnosticsContext`, `DiscoveryCache`, and `DetailRelatedCache` do so.
 
-Removal presentation owns the account/scope and phase-specific preview. Cleanup
-is a separate captured obligation. Shared dismissal keeps its preview published
-until release finishes, so confirmation and repeated dismissal remain admitted
-while release suspends. tvOS detaches its preview before asynchronous release and
-retains its own cancellation, close and failure cleanup. Neither presentation
-phase replaces the committed session snapshot.
+For single-account removal, closing Accounts cancels a pending preview. Capture
+the preview before returning to the UI dispatcher so cancellation can release
+it even if the dialog never appears. Close confirmation and keep removal busy
+until the preview is consumed or released. Full logout owns a separate preview.
+tvOS detaches its preview before asynchronous release and handles cancellation,
+close and failure independently. The committed session remains authoritative.
 
 ## Independent Android launcher state
 

@@ -122,6 +122,13 @@ internal sealed interface LauncherChange {
     ) : LauncherChange
 }
 
+// Session and media collectors can observe a same-account policy change in either order.
+private fun LauncherMediaState.forSession(
+    boundary: String?,
+    rating: Int?,
+    rejected: Boolean,
+): LauncherMediaState = if (!rejected && boundaryKey == boundary && maxParentalRating == rating) this else LauncherMediaState()
+
 internal fun reduceLauncher(
     current: LauncherUiState,
     change: LauncherChange,
@@ -135,8 +142,9 @@ internal fun reduceLauncher(
         is LauncherChange.SessionObserved ->
             with(change) {
                 val restoring = sessionState == SessionState.Restoring
-                val restricted = loggedIn?.session?.maxParentalRating != null
-                val ownerChanged = current.boundaryKey != key || current.restoring != restoring || current.seerrRestricted != restricted
+                val rating = loggedIn?.session?.maxParentalRating
+                val rejected = loggedIn?.session?.onlineAccessRejected == true
+                val ownerChanged = current.boundaryKey != key || current.restoring != restoring || current.maxParentalRating != rating
                 val base =
                     if (ownerChanged && current.demoVisit != null) {
                         current.resetHome(current.demoVisit.returnTab, appsOnly = false).copy(
@@ -156,10 +164,10 @@ internal fun reduceLauncher(
                     }
                 base.copy(
                     restoring = restoring,
-                    seerrRestricted = restricted,
+                    maxParentalRating = rating,
                     presentationGeneration = current.presentationGeneration + if (ownerChanged) 1 else 0,
                     signedIn = loggedIn != null,
-                    onlineAccessRejected = loggedIn?.session?.onlineAccessRejected == true,
+                    onlineAccessRejected = rejected,
                     dialog = base.dialog.takeUnless { it == LauncherDialog.Logout && current.boundaryKey != key },
                     accountLabel = loggedIn?.session?.let { "${it.userName} · ${it.serverName}" }.orEmpty(),
                     serverUrl =
@@ -182,19 +190,11 @@ internal fun reduceLauncher(
                             keepFocus || it is LauncherAppFocusTarget.HomeContent && it.appsOnly
                         },
                     settingsFocusTarget = base.settingsFocusTarget.takeIf { keepFocus },
-                    media =
-                        latestMedia.takeIf { it.boundaryKey == key && loggedIn?.session?.onlineAccessRejected != true }
-                            ?: LauncherMediaState(),
+                    media = latestMedia.forSession(key, rating, rejected),
                 )
             }
         is LauncherChange.MediaObserved ->
-            with(change) {
-                current.copy(
-                    media =
-                        value.takeIf { it.boundaryKey == current.boundaryKey && !current.onlineAccessRejected }
-                            ?: LauncherMediaState(),
-                )
-            }
+            current.copy(media = change.value.forSession(current.boundaryKey, current.maxParentalRating, current.onlineAccessRejected))
         is LauncherChange.AppsObserved ->
             with(change) {
                 val edit = current.appEdit

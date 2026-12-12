@@ -18,6 +18,12 @@ struct SeerrView: View {
     }
 
     var body: some View {
+        let atRoot = path.isEmpty && model.state.detail == nil && model.state.confirmation == nil && !filtersOpen
+        let canCancelReconciliation = demo == nil && atRoot && model.state.reconciling &&
+            model.state.ownerValid && !model.state.restricted && model.state.section != .connection &&
+            model.state.connection.connected && !model.state.connection.busy
+        let menuAction: (() -> Void)? = canCancelReconciliation ? { model.send(TvSeerrIntentBack.shared) } : nil
+
         VStack(alignment: .leading, spacing: 28) {
             if model.state.detail == nil {
                 browseHeader
@@ -62,7 +68,8 @@ struct SeerrView: View {
         .background(appearance.background.ignoresSafeArea())
         .foregroundStyle(appearance.primaryText)
         .tint(appearance.accent)
-        .demoTabExit(demo, atRoot: path.isEmpty && model.state.detail == nil && model.state.confirmation == nil && !filtersOpen)
+        .onExitCommand(perform: menuAction)
+        .demoTabExit(demo, atRoot: atRoot)
         .sheet(isPresented: Binding(
             get: { model.state.confirmation != nil },
             set: { if !$0 { model.send(TvSeerrIntentBack.shared) } }

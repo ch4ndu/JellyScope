@@ -38,6 +38,8 @@ import com.jellyscope.core.domain.usecase.GetSeerrSimilarUseCase
 import com.jellyscope.core.domain.usecase.ObserveSessionStateUseCase
 import com.jellyscope.core.domain.usecase.ResolveSeerrLibraryItemUseCase
 import com.jellyscope.core.domain.usecase.ValidateSeerrPublicationUseCase
+import com.jellyscope.core.util.DiagnosticTag
+import com.jellyscope.core.util.diagnosticLogger
 import com.jellyscope.tvos.bridge.WatchHandle
 import com.jellyscope.tvos.bridge.watchIn
 import kotlinx.coroutines.CoroutineStart
@@ -208,8 +210,7 @@ class TvSeerrPresenter(
                 ) {
                     return
                 }
-                listGeneration++
-                listJob?.cancel()
+                cancelReads()
                 reduce(TvSeerrChange.Browse(state.value.browse.copy(query = intent.query, loading = false)))
             }
             TvSeerrIntent.ClearSearch -> selectCatalog(SeerrCatalog.Search, "")
@@ -240,8 +241,12 @@ class TvSeerrPresenter(
             TvSeerrIntent.Disconnect -> disconnectConnection()
             TvSeerrIntent.Hidden -> {
                 visible = false
-                cancelRelated()
-                cancelLibrary()
+                if (detailKey == null && mutation is TvSeerrMutation.Reconciling) {
+                    cancelReads()
+                } else {
+                    cancelRelated()
+                    cancelLibrary()
+                }
                 if (authToken != null) cancelAuth()
             }
         }
@@ -284,7 +289,7 @@ class TvSeerrPresenter(
 
     private fun setMutation(value: TvSeerrMutation) {
         mutation = value
-        reduce(TvSeerrChange.Confirmation(value.confirmation))
+        reduce(TvSeerrChange.Mutation(value.confirmation, reconciling = value is TvSeerrMutation.Reconciling))
         state.value.detail?.let { reduce(TvSeerrChange.Detail(it.copy(relatedEnabled = relatedAllowed()))) }
     }
 
@@ -331,6 +336,15 @@ class TvSeerrPresenter(
         detailGeneration += 1
         listJob?.cancel()
         detailJob?.cancel()
+        val reconciliation = mutation as? TvSeerrMutation.Reconciling
+        if (reconciliation != null) {
+            // The detail read also owns the feed spinner. Cancelling it leaves the request unresolved.
+            setMutation(TvSeerrMutation.None)
+            reduce(TvSeerrChange.Browse(state.value.browse.copy(loading = false)))
+            seerrLogger.i {
+                "stage=tvos-seerr-reconcile event=cancelled generation=${reconciliation.detailGeneration}"
+            }
+        }
         cancelLibrary()
     }
 
@@ -348,7 +362,7 @@ class TvSeerrPresenter(
         selectedSeasons = emptySet()
         page = 0
         nextSkip = 0
-        mutation = TvSeerrMutation.None
+        setMutation(TvSeerrMutation.None)
         reduce(TvSeerrChange.ClearContent)
     }
 
@@ -615,7 +629,7 @@ class TvSeerrPresenter(
         detail = null
         detailAdmitted = false
         detailKey = null
-        mutation = TvSeerrMutation.None
+        setMutation(TvSeerrMutation.None)
         reduce(TvSeerrChange.Section(section))
         if (section != TvSeerrSection.Connection) {
             val saved = browseSnapshots[section]
@@ -651,7 +665,7 @@ class TvSeerrPresenter(
         detailAdmitted = false
         cards = emptyList()
         requests = emptyList()
-        mutation = TvSeerrMutation.None
+        setMutation(TvSeerrMutation.None)
         page = 0
         nextSkip = 0
         reduce(
@@ -774,10 +788,8 @@ class TvSeerrPresenter(
         val captured = token ?: return
         val key = detailKey ?: return
         if (!canShowCatalog() || mutation is TvSeerrMutation.Submitting) return
-        cancelRelated()
-        detailJob?.cancel()
-        cancelLibrary()
-        val generation = ++detailGeneration
+        cancelReads()
+        val generation = detailGeneration
         detailAdmitted = false
         setMutation(TvSeerrMutation.None)
         state.value.detail?.let {
@@ -967,18 +979,20 @@ class TvSeerrPresenter(
         }
         cancelReads()
         val generation = detailGeneration
-        mutation = TvSeerrMutation.Reconciling(generation, mutation as? TvSeerrMutation.Confirming)
+        setMutation(TvSeerrMutation.Reconciling(generation, mutation as? TvSeerrMutation.Confirming))
         detailAdmitted = false
         reduce(TvSeerrChange.Browse(state.value.browse.copy(loading = true, errorKey = null)))
         state.value.detail?.let { reduce(TvSeerrChange.Detail(it.copy(loading = true, canRequest = false, errorKey = null))) }
         detailJob =
             scope.launch {
                 publishResult(reconcileRequest(captured), true, { generation == detailGeneration }, { error ->
-                    mutation = (mutation as? TvSeerrMutation.Reconciling)?.confirming ?: TvSeerrMutation.None
+                    seerrLogger.w { "stage=tvos-seerr-reconcile event=failed generation=$generation" }
+                    setMutation((mutation as? TvSeerrMutation.Reconciling)?.confirming ?: TvSeerrMutation.None)
                     reduce(TvSeerrChange.Browse(state.value.browse.copy(loading = false)))
                     if (detailKey != null) detailFailure(error) else listFailure(error)
                 }) { refreshed ->
-                    mutation = (mutation as? TvSeerrMutation.Reconciling)?.confirming ?: TvSeerrMutation.None
+                    seerrLogger.i { "stage=tvos-seerr-reconcile event=resolved generation=$generation" }
+                    setMutation((mutation as? TvSeerrMutation.Reconciling)?.confirming ?: TvSeerrMutation.None)
                     reduce(TvSeerrChange.Browse(state.value.browse.copy(loading = false)))
                     reduce(TvSeerrChange.Reconciliation(false))
                     detailKey = refreshed.media.key
@@ -1052,6 +1066,8 @@ class TvSeerrPresenter(
                 reduce(TvSeerrChange.Detail(parent.display.copy(canRequest = false, selectionEnabled = false, relatedEnabled = false)))
                 loadDetail(notice = null)
             }
+        } else if (mutation is TvSeerrMutation.Reconciling) {
+            cancelReads()
         } else if (state.value.section == TvSeerrSection.Connection) {
             selectSection(TvSeerrSection.Discover)
         }
@@ -1179,6 +1195,8 @@ class TvSeerrPresenter(
         super.close()
     }
 }
+
+private val seerrLogger = diagnosticLogger(DiagnosticTag.MediaRepository)
 
 private data class PendingSeerrLibrary(
     val id: Long,

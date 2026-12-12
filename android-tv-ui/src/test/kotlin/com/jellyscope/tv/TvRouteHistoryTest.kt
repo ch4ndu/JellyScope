@@ -100,9 +100,9 @@ class TvRouteHistoryTest {
                 ),
             )
 
-        assertTrue(shouldRetainTvSeriesSeasonViewModel(TvRoute.Season.name, TvRouteHistory()))
-        assertTrue(shouldRetainTvSeriesSeasonViewModel(TvRoute.Detail.name, seriesHistory))
-        assertFalse(shouldRetainTvSeriesSeasonViewModel(TvRoute.Home.name, TvRouteHistory()))
+        assertEquals(setOf("series-2"), retainedSeriesIds(TvRoute.Season.name, "series-2", TvRouteHistory()))
+        assertEquals(setOf("series-1"), retainedSeriesIds(TvRoute.Detail.name, "series-2", seriesHistory))
+        assertEquals(emptySet<String>(), retainedSeriesIds(TvRoute.Home.name, "series-2", TvRouteHistory()))
     }
 
     @Test

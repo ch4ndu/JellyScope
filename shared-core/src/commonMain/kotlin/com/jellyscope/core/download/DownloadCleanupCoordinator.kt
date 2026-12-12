@@ -31,6 +31,9 @@ import com.jellyscope.core.domain.model.ownsActiveDownloadSlot
 import com.jellyscope.core.playback.OfflineArtifactDeletionGuardResult
 import com.jellyscope.core.playback.OfflineArtifactLeaseIdentity
 import com.jellyscope.core.playback.OfflineArtifactLeaseRegistry
+import com.jellyscope.core.util.DiagnosticTag
+import com.jellyscope.core.util.diagnosticLogger
+import com.jellyscope.core.util.formatSafeFailureDiagnostic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.withLock
@@ -54,6 +57,8 @@ class DownloadCleanupCoordinator internal constructor(
     private val nowEpochMilliseconds: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val operationIdProvider: () -> DownloadRemovalOperationId = ::newDownloadRemovalOperationId,
 ) : SessionBoundaryParticipant {
+    private val logger = diagnosticLogger(DiagnosticTag.DownloadExecution)
+
     /** A preview remains quiesced and claim-blocked until it is confirmed or dismissed. */
     private val activePreviewGuards = mutableMapOf<ScopeFingerprint, DownloadRemovalPreview>()
 
@@ -84,7 +89,15 @@ class DownloadCleanupCoordinator internal constructor(
                 removalMutex.withLock { activePreviewGuards[fingerprint] = preview }
                 preview
             } catch (throwable: Throwable) {
-                queueCoordinator.endRemovalPreview(accounts)
+                // No preview handle escaped. Roll back our claim block even if the runner lock is busy.
+                withContext(NonCancellable) {
+                    queueCoordinator.endRemovalPreview(accounts)
+                }
+                if (throwable is CancellationException) {
+                    logger.i { "stage=download-preview event=rollback result=Released reason=Cancelled" }
+                } else {
+                    logger.w { formatSafeFailureDiagnostic("download-preview", "rollback", throwable) + " result=Released" }
+                }
                 throw throwable
             }
         }

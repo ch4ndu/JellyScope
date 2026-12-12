@@ -13,7 +13,7 @@
 | iPhone/iPad | VLCKit (beta) | MKV and other uncommon media | No TrueHD or HDR |
 | macOS | mpv (default) | Broad format range, including TrueHD | HDR is tone-mapped; continuous pointer movement can affect very-high-resolution playback |
 | macOS | LibVLC (beta) | Broad bundled fallback | Requests HDR-to-SDR conversion and has its own input ceiling |
-| Apple TV preview | AVPlayer online; VLCKit offline | Native online controls and explicit downloaded playback | Permanently unsupported alpha; no hardware-validation commitment |
+| Apple TV preview | AVPlayer or VLCKit online, VLCKit offline | Native or app playback controls and downloaded playback | Permanently unsupported alpha; no hardware-validation commitment |
 
 During online playback, the video-camera button switches player for the current
 session on Android, iPhone/iPad and macOS. It is hidden offline. The switch
@@ -98,6 +98,8 @@ next playback.
 | Android TV browse tile, Play / Play-Pause | Resume or play a movie or episode directly |
 | Android TV browse tile, Select | Open details. On a signed-in season screen, selecting an episode starts playback |
 
-The Apple TV preview uses native SwiftUI controls, AVKit online playback, and
-VLC offline playback. The Android TV key mappings in this table do not describe
-or certify Siri Remote behavior.
+On Apple TV, open **Controls → Player** to switch players while streaming.
+With VLC, use **Controls → Quality** to change streaming quality. When a
+segment is set to **Ask**, select the skip action during that segment.
+Downloads play through VLC. Siri Remote controls can differ from the Android
+TV mappings above.

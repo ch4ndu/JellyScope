@@ -20,8 +20,14 @@ import com.jellyscope.core.domain.model.DownloadState
 import com.jellyscope.core.domain.model.nextDownloadAttemptGeneration
 import com.jellyscope.core.util.DiagnosticTag
 import com.jellyscope.core.util.diagnosticLogger
+import com.jellyscope.core.util.formatSafeFailureDiagnostic
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 internal sealed interface RegisteredAttemptFinalizationResult {
     data object Started : RegisteredAttemptFinalizationResult
@@ -42,9 +48,22 @@ internal class DownloadQueueCoordinator(
     private val logger = diagnosticLogger(DiagnosticTag.DownloadExecution)
     private val runnerMutex = Mutex()
     private var registeredAttempt: DownloadActiveAttemptRegistration? = null
-    private var claimedAttempt: DownloadAttemptIdentity? = null
+    private var pendingClaim: PendingClaim? = null
     private val removalPreviewAccounts = mutableSetOf<AccountIdentity>()
     private var removalPreviewReleaseWake: (suspend () -> Result<Unit>)? = null
+
+    // Preflight runs outside the runner lock. Its owner must survive another account's cleanup.
+    private class PendingClaim(
+        record: DownloadRecord,
+    ) {
+        val accountIdentity = record.businessKey.accountIdentity
+        val attempt = DownloadAttemptIdentity(record.downloadId, record.attemptGeneration)
+
+        fun matches(record: DownloadRecord): Boolean =
+            accountIdentity == record.businessKey.accountIdentity &&
+                attempt.downloadId == record.downloadId &&
+                attempt.attemptGeneration == record.attemptGeneration
+    }
 
     /**
      * Prevents a newly queued row from being claimed while a destructive removal preview is
@@ -99,14 +118,14 @@ internal class DownloadQueueCoordinator(
                     }
                 }
             if (reassociated != null) {
-                claimedAttempt = DownloadAttemptIdentity(reassociated.downloadId, reassociated.attemptGeneration)
+                pendingClaim = PendingClaim(reassociated)
                 return@withLock reassociated
             }
             if (hasDurableActiveLocked(records)) return@withLock null
             val fifoHead = fifoHeadLocked(records, activeAccount)
             if (fifoHead?.state == DownloadState.BlockedByQuota) return@withLock null
             repository.claimOldest(activeAccount, platformWorkIdentity)?.also { claimed ->
-                claimedAttempt = DownloadAttemptIdentity(claimed.downloadId, claimed.attemptGeneration)
+                pendingClaim = PendingClaim(claimed)
             }
         }
 
@@ -134,7 +153,7 @@ internal class DownloadQueueCoordinator(
                     expectedAttemptGeneration = current.attemptGeneration,
                     platformWorkIdentity = platformWorkIdentity,
                 )?.also { claimed ->
-                    claimedAttempt = DownloadAttemptIdentity(claimed.downloadId, claimed.attemptGeneration)
+                    pendingClaim = PendingClaim(claimed)
                 }
         }
 
@@ -162,8 +181,12 @@ internal class DownloadQueueCoordinator(
 
     private fun canClaimNewWorkLocked(accountIdentity: AccountIdentity): Boolean =
         registeredAttempt == null &&
-            claimedAttempt == null &&
+            pendingClaim == null &&
             accountIdentity !in removalPreviewAccounts
+
+    private fun releaseClaimLocked(attempt: DownloadAttemptIdentity) {
+        if (pendingClaim?.attempt == attempt) pendingClaim = null
+    }
 
     private fun fifoHeadLocked(
         records: List<DownloadRecord>,
@@ -189,7 +212,7 @@ internal class DownloadQueueCoordinator(
             if (registeredAttempt != null) return@withLock false
             if (!repository.registerActiveAttempt(registration)) return@withLock false
             registeredAttempt = registration
-            if (claimedAttempt == registration.attempt) claimedAttempt = null
+            releaseClaimLocked(registration.attempt)
             true
         }
 
@@ -275,7 +298,7 @@ internal class DownloadQueueCoordinator(
             val facts = registration.checkpointAndClose()
             if (!repository.updateRegisteredAttemptFacts(attempt, facts.physicalBytes, facts.checkpointBytes)) {
                 registeredAttempt = null
-                if (claimedAttempt == attempt) claimedAttempt = null
+                releaseClaimLocked(attempt)
                 return@withLock false
             }
             val transitioned =
@@ -286,7 +309,7 @@ internal class DownloadQueueCoordinator(
                     failure = failure,
                 )
             registeredAttempt = null
-            if (claimedAttempt == attempt) claimedAttempt = null
+            releaseClaimLocked(attempt)
             transitioned
         }
 
@@ -303,7 +326,7 @@ internal class DownloadQueueCoordinator(
             if (registration.attempt != attempt) return@withLock false
             registration.checkpointAndClose()
             registeredAttempt = null
-            if (claimedAttempt == attempt) claimedAttempt = null
+            releaseClaimLocked(attempt)
             true
         }
 
@@ -321,7 +344,7 @@ internal class DownloadQueueCoordinator(
                     nextState = DownloadState.Queued,
                 )
             registeredAttempt = null
-            claimedAttempt = null
+            releaseClaimLocked(attempt)
             result
         }
 
@@ -345,7 +368,7 @@ internal class DownloadQueueCoordinator(
             val facts = registration.checkpointAndClose()
             if (!repository.updateRegisteredAttemptFacts(attempt, facts.physicalBytes, facts.checkpointBytes)) {
                 registeredAttempt = null
-                if (claimedAttempt == attempt) claimedAttempt = null
+                releaseClaimLocked(attempt)
                 return@withLock RegisteredAttemptFinalizationResult.StaleAttempt
             }
             if (!validate()) {
@@ -357,7 +380,7 @@ internal class DownloadQueueCoordinator(
                         failure = validationFailure,
                     )
                 registeredAttempt = null
-                if (claimedAttempt == attempt) claimedAttempt = null
+                releaseClaimLocked(attempt)
                 return@withLock if (failed) {
                     RegisteredAttemptFinalizationResult.InvalidArtifact
                 } else {
@@ -371,7 +394,7 @@ internal class DownloadQueueCoordinator(
                     nextState = DownloadState.Finalizing,
                 )
             registeredAttempt = null
-            if (claimedAttempt == attempt) claimedAttempt = null
+            releaseClaimLocked(attempt)
             if (transitioned) {
                 RegisteredAttemptFinalizationResult.Started
             } else {
@@ -387,7 +410,7 @@ internal class DownloadQueueCoordinator(
             val registration = registeredAttempt ?: return@withLock false
             if (registration.attempt != attempt) return@withLock false
             registeredAttempt = null
-            if (claimedAttempt == attempt) claimedAttempt = null
+            releaseClaimLocked(attempt)
             repository.clearRegisteredAttempt(attempt)
         }
 
@@ -399,21 +422,15 @@ internal class DownloadQueueCoordinator(
         runnerMutex.withLock {
             val registration = registeredAttempt
             if (registration == null) {
-                val claim = claimedAttempt
+                val claim = pendingClaim
                 if (claim != null) {
-                    val result =
-                        try {
-                            repository.checkpointAndInvalidateUnregisteredAttempt(
-                                accountIdentity = accountIdentity,
-                                attempt = claim,
-                                nextState = DownloadState.Queued,
-                            )
-                        } finally {
-                            // A generation/delete race makes the durable result stale, but the
-                            // exact in-memory claim is still obsolete and must not block FIFO work.
-                            if (claimedAttempt == claim) claimedAttempt = null
-                        }
-                    return@withLock result
+                    if (claim.accountIdentity == accountIdentity) {
+                        return@withLock invalidateClaimLocked(claim, DownloadState.Queued)
+                    }
+                    logger.i {
+                        "stage=download-claim event=boundary generation=${claim.attempt.attemptGeneration} " +
+                            "result=Retained reason=DifferentAccount"
+                    }
                 }
                 return@withLock repository.reconcileFinalizingForBoundary(accountIdentity = accountIdentity)
             }
@@ -433,8 +450,8 @@ internal class DownloadQueueCoordinator(
                 DownloadAttemptInvalidationResult.StaleAttempt,
                 -> registeredAttempt = null
             }
-            if (result !is DownloadAttemptInvalidationResult.StaleAttempt && claimedAttempt == registration.attempt) {
-                claimedAttempt = null
+            if (result !is DownloadAttemptInvalidationResult.StaleAttempt) {
+                releaseClaimLocked(registration.attempt)
             }
             result
         }
@@ -478,7 +495,7 @@ internal class DownloadQueueCoordinator(
                 ) {
                     is DownloadAttemptInvalidationResult.Invalidated -> {
                         registeredAttempt = null
-                        if (claimedAttempt == target) claimedAttempt = null
+                        releaseClaimLocked(target)
                         DownloadLifecycleRequeueOutcome.Requeued
                     }
                     DownloadAttemptInvalidationResult.RemovalInProgress ->
@@ -490,19 +507,10 @@ internal class DownloadQueueCoordinator(
                 }
             }
 
-            val claimed = claimedAttempt
-            if (claimed == target) {
-                val result =
-                    try {
-                        repository.checkpointAndInvalidateUnregisteredAttempt(
-                            accountIdentity = accountIdentity,
-                            attempt = target,
-                            nextState = DownloadState.Queued,
-                        )
-                    } finally {
-                        if (claimedAttempt == target) claimedAttempt = null
-                    }
-                return@withLock result.toLifecycleRequeueOutcome()
+            val claim = pendingClaim
+            if (claim?.attempt == target) {
+                if (claim.accountIdentity != accountIdentity) return@withLock DownloadLifecycleRequeueOutcome.StaleAttempt
+                return@withLock invalidateClaimLocked(claim, DownloadState.Queued).toLifecycleRequeueOutcome()
             }
 
             val record =
@@ -551,29 +559,52 @@ internal class DownloadQueueCoordinator(
         nextState: DownloadState,
     ): DownloadAttemptInvalidationResult =
         runnerMutex.withLock {
-            if (claimedAttempt != attempt || registeredAttempt != null) {
+            val claim = pendingClaim
+            if (claim?.attempt != attempt || registeredAttempt != null) {
                 return@withLock DownloadAttemptInvalidationResult.StaleAttempt
             }
-            val record =
-                repository.allDownloads().firstOrNull { candidate ->
-                    candidate.downloadId == attempt.downloadId && candidate.attemptGeneration == attempt.attemptGeneration
-                }
-            if (record == null) {
-                if (claimedAttempt == attempt) claimedAttempt = null
-                return@withLock DownloadAttemptInvalidationResult.StaleAttempt
-            }
+            invalidateClaimLocked(claim, nextState)
+        }
+
+    private suspend fun invalidateClaimLocked(
+        claim: PendingClaim,
+        nextState: DownloadState,
+    ): DownloadAttemptInvalidationResult {
+        val generation = claim.attempt.attemptGeneration
+        val result =
             try {
                 repository.checkpointAndInvalidateUnregisteredAttempt(
-                    accountIdentity = record.businessKey.accountIdentity,
-                    attempt = attempt,
+                    accountIdentity = claim.accountIdentity,
+                    attempt = claim.attempt,
                     nextState = nextState,
                 )
-            } finally {
-                // The exact claim is no longer runnable even when another actor won the
-                // generation/delete race. Never retain an obsolete in-memory FIFO lock.
-                if (claimedAttempt == attempt) claimedAttempt = null
+            } catch (cancellation: CancellationException) {
+                logger.i {
+                    "stage=download-claim event=invalidation-cancelled generation=$generation state=${nextState.name} result=Retained"
+                }
+                throw cancellation
+            } catch (throwable: Throwable) {
+                logger.w {
+                    formatSafeFailureDiagnostic("download-claim", "invalidation-failed", throwable) +
+                        " generation=$generation result=Retained"
+                }
+                throw throwable
             }
+        // A stale generation also retires this claim. An interrupted lookup does not.
+        if (pendingClaim === claim) pendingClaim = null
+        logger.i {
+            val outcome =
+                when (result) {
+                    is DownloadAttemptInvalidationResult.Invalidated -> "Invalidated"
+                    is DownloadAttemptInvalidationResult.Finalizing -> "Finalizing"
+                    DownloadAttemptInvalidationResult.RemovalInProgress -> "RemovalInProgress"
+                    DownloadAttemptInvalidationResult.StaleAttempt -> "StaleAttempt"
+                }
+            "stage=download-claim event=invalidate generation=$generation state=${nextState.name} result=$outcome"
         }
+        currentCoroutineContext().ensureActive()
+        return result
+    }
 
     override suspend fun pause(
         accountIdentity: AccountIdentity,
@@ -597,22 +628,9 @@ internal class DownloadQueueCoordinator(
                 registration.attempt.downloadId != downloadId ||
                 registration.attempt.attemptGeneration != record.attemptGeneration
             ) {
-                val claimed = claimedAttempt
-                if (
-                    registration == null &&
-                    claimed?.downloadId == downloadId &&
-                    claimed.attemptGeneration == record.attemptGeneration
-                ) {
-                    val invalidated =
-                        try {
-                            repository.checkpointAndInvalidateUnregisteredAttempt(
-                                accountIdentity = accountIdentity,
-                                attempt = claimed,
-                                nextState = DownloadState.Paused,
-                            )
-                        } finally {
-                            if (claimedAttempt == claimed) claimedAttempt = null
-                        }
+                val claim = pendingClaim
+                if (registration == null && claim?.matches(record) == true) {
+                    val invalidated = invalidateClaimLocked(claim, DownloadState.Paused)
                     if (invalidated is DownloadAttemptInvalidationResult.Invalidated) {
                         return@withLock DownloadCommandResult.Applied
                     }
@@ -654,22 +672,9 @@ internal class DownloadQueueCoordinator(
                 registration.attempt.downloadId != downloadId ||
                 registration.attempt.attemptGeneration != record.attemptGeneration
             ) {
-                val claimed = claimedAttempt
-                if (
-                    registration == null &&
-                    claimed?.downloadId == downloadId &&
-                    claimed.attemptGeneration == record.attemptGeneration
-                ) {
-                    val invalidated =
-                        try {
-                            repository.checkpointAndInvalidateUnregisteredAttempt(
-                                accountIdentity = accountIdentity,
-                                attempt = claimed,
-                                nextState = DownloadState.Paused,
-                            )
-                        } finally {
-                            if (claimedAttempt == claimed) claimedAttempt = null
-                        }
+                val claim = pendingClaim
+                if (registration == null && claim?.matches(record) == true) {
+                    val invalidated = invalidateClaimLocked(claim, DownloadState.Paused)
                     when (invalidated) {
                         is DownloadAttemptInvalidationResult.Invalidated -> {
                             return@withLock repository.cancel(accountIdentity, downloadId)
@@ -757,16 +762,16 @@ internal class DownloadQueueCoordinator(
         failure: DownloadFailure,
     ): Boolean =
         runnerMutex.withLock {
-            if (registeredAttempt != null || claimedAttempt != attempt) return@withLock false
-            try {
-                repository.transitionAttempt(
-                    downloadId = attempt.downloadId,
-                    expectedAttemptGeneration = attempt.attemptGeneration,
-                    nextState = DownloadState.Failed,
-                    failure = failure,
-                )
-            } finally {
-                if (claimedAttempt == attempt) claimedAttempt = null
+            if (registeredAttempt != null || pendingClaim?.attempt != attempt) return@withLock false
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) {
+                repository
+                    .transitionAttempt(
+                        downloadId = attempt.downloadId,
+                        expectedAttemptGeneration = attempt.attemptGeneration,
+                        nextState = DownloadState.Failed,
+                        failure = failure,
+                    ).also { releaseClaimLocked(attempt) }
             }
         }
 
@@ -844,7 +849,7 @@ internal class DownloadQueueCoordinator(
                     nextState = nextState,
                     failure = failure,
                 ).also { transitioned ->
-                    if (transitioned && claimedAttempt == attempt) claimedAttempt = null
+                    if (transitioned) releaseClaimLocked(attempt)
                 }
         }
 

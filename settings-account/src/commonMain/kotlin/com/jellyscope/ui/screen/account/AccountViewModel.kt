@@ -18,15 +18,26 @@ import com.jellyscope.core.domain.usecase.DownloadRemovalAuthorizationIssuer
 import com.jellyscope.core.domain.usecase.DownloadRemovalPreviewReader
 import com.jellyscope.core.domain.usecase.DownloadRemovalPreviewReleaser
 import com.jellyscope.core.domain.usecase.ObserveAccountsUseCase
+import com.jellyscope.core.util.DiagnosticOperation
+import com.jellyscope.core.util.DiagnosticTag
+import com.jellyscope.core.util.diagnosticLogger
+import com.jellyscope.core.util.formatSafeFailureDiagnostic
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class AccountViewModel(
@@ -41,25 +52,10 @@ class AccountViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(AccountUiState())
     val state: StateFlow<AccountUiState> = _state.asStateFlow()
-    private var removal: AccountRemoval? = null
+    private var removalJob: Job? = null
+    private var confirmation: CompletableDeferred<Unit>? = null
 
     private fun reduce(change: AccountChange) {
-        removal =
-            removal?.let { current ->
-                when (change) {
-                    is AccountChange.RemovalStarted -> current.copy(phase = AccountRemovalPhase.ReadingPreview)
-                    AccountChange.PreviewFinished ->
-                        current.copy(phase = AccountRemovalPhase.Authorizing(current.phase.confirmation))
-                    AccountChange.RemovalConfirmed -> current.copy(phase = AccountRemovalPhase.Authorizing())
-                    is AccountChange.PreviewLoaded ->
-                        current.copy(phase = AccountRemovalPhase.AwaitingConfirmation(change.accountId, change.preview))
-                    is AccountChange.PreviewRefreshed ->
-                        current.copy(phase = AccountRemovalPhase.AwaitingConfirmation(change.accountId, change.preview))
-                    is AccountChange.RemovalFinished -> current.copy(phase = AccountRemovalPhase.Finished)
-                    AccountChange.RemovalDismissed -> null
-                    else -> current
-                }
-            }
         _state.update { current -> reduceAccount(current, change) }
     }
 
@@ -68,8 +64,19 @@ class AccountViewModel(
             is AccountIntent.AddAccount -> addAccount(intent.serverUrl, intent.username, intent.password)
             is AccountIntent.SwitchTo -> switchTo(intent.accountId)
             is AccountIntent.SignOut -> signOut(intent.accountId)
-            AccountIntent.ConfirmPendingRemoval -> confirmPendingRemoval()
-            AccountIntent.DismissPendingRemoval -> dismissPendingRemoval()
+            AccountIntent.ConfirmPendingRemoval -> confirmation?.complete(Unit)
+            AccountIntent.DismissPendingRemoval -> {
+                val job = removalJob ?: return
+                if (!job.isActive) return
+                val phase =
+                    when {
+                        _state.value.isLoadingRemovalPreview -> "loading"
+                        confirmation != null -> "confirmation"
+                        else -> "settling"
+                    }
+                removalLogger.i { "stage=account-removal event=dismissed state=$phase" }
+                job.cancel()
+            }
         }
     }
 
@@ -117,170 +124,117 @@ class AccountViewModel(
     }
 
     private fun signOut(accountId: String) {
-        if (_state.value.signingOutAccountId != null) {
-            return
-        }
-
-        val account = _state.value.accounts.firstOrNull { item -> item.accountId == accountId } ?: return
+        if (removalJob != null) return
+        val account = _state.value.accounts.firstOrNull { it.accountId == accountId } ?: return
         val scope = SessionRemovalScope.Account(accountIdentity(account))
-        val previewUseCase = getDownloadRemovalPreviewUseCase
-        val issueAuthorization = issueDownloadRemovalAuthorizationUseCase
-        removal = AccountRemoval(accountId, scope, AccountRemovalPhase.ReadingPreview)
-        viewModelScope.launch {
-            reduce(AccountChange.RemovalStarted(accountId, previewUseCase != null))
-            if (previewUseCase == null || issueAuthorization == null) {
-                signOutWithAuthorization(accountId, SessionRemovalAuthorization.None)
-                return@launch
-            }
-            val preview = loadRemovalPreview(scope)
-            reduce(AccountChange.PreviewFinished)
-            if (preview == null) {
-                finishSignOut(accountId, AccountUiError.RemovalFailed)
-            } else if (preview.confirmations.any { confirmation -> confirmation.recordCount > 0L }) {
-                reduce(AccountChange.PreviewLoaded(preview, accountId))
-            } else {
-                val authorization =
-                    try {
-                        withContext(workDispatcher) { issueAuthorization(scope, preview) }
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
-                    } catch (stale: SessionRemovalError.ConfirmationStale) {
-                        showFreshRemovalPreview(accountId, scope)
-                        return@launch
-                    } catch (_: Throwable) {
-                        null
-                    }
-                if (authorization == null) {
-                    finishSignOut(accountId, AccountUiError.RemovalFailed)
-                } else {
-                    signOutWithAuthorization(accountId, authorization)
-                }
-            }
-        }
-    }
-
-    private fun confirmPendingRemoval() {
-        val transaction = removal ?: return
-        val pending = transaction.phase.confirmation ?: return
-        val accountId = pending.accountId
-        val issueAuthorization = issueDownloadRemovalAuthorizationUseCase ?: return
-        val preview = pending.preview
-        val scope = transaction.scope
-        if (_state.value.signingOutAccountId == null) return
-        viewModelScope.launch {
-            reduce(AccountChange.RemovalConfirmed)
-            val authorization =
-                try {
-                    withContext(workDispatcher) { issueAuthorization(scope, preview) }
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (stale: SessionRemovalError.ConfirmationStale) {
-                    showFreshRemovalPreview(accountId, scope)
-                    return@launch
-                } catch (_: Throwable) {
-                    null
-                }
-            if (authorization == null) {
-                finishSignOut(accountId, AccountUiError.RemovalFailed)
-            } else {
-                signOutWithAuthorization(accountId, authorization)
-            }
-        }
-    }
-
-    private fun dismissPendingRemoval() {
-        val transaction = removal
-        val preview = transaction?.phase?.confirmation?.preview
-        val scope = transaction?.scope
-        val release = releaseDownloadRemovalPreviewUseCase
-        if (preview == null || scope == null || release == null) {
-            removal = null
-            reduce(AccountChange.RemovalDismissed)
-            return
-        }
-
-        // Capture this dismissal's cleanup obligation before ViewModel cancellation can run.
-        // Keep the preview published until finally: confirmation and repeated dismissal remain admitted.
+        val reader = getDownloadRemovalPreviewUseCase
+        val issuer = issueDownloadRemovalAuthorizationUseCase
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            ensureActive()
+            removalJob = coroutineContext.job
+            var error: AccountUiError? = null
+            reduce(AccountChange.RemovalStarted(accountId, reader != null && issuer != null))
             try {
-                withContext(NonCancellable + workDispatcher) { release(scope, preview) }
-            } catch (_: CancellationException) {
-                // The cleanup coordinator has already made the two guard removals atomic;
-                // only the follow-up platform wake may have been cancelled.
-            } catch (_: Throwable) {
-                // The row is already in a resumable state; lifecycle recovery can retry
-                // scheduling without keeping the destructive dialog visible.
-            } finally {
-                removal = null
-                reduce(AccountChange.RemovalDismissed)
-            }
-        }
-    }
-
-    private suspend fun signOutWithAuthorization(
-        accountId: String,
-        authorization: SessionRemovalAuthorization,
-    ) {
-        removal = removal?.let { it.copy(phase = AccountRemovalPhase.Removing(it.phase.confirmation)) }
-        val result: Result<Unit> =
-            try {
-                withContext(workDispatcher) { signOutAccountAction(accountId, authorization) }
+                if (reader == null || issuer == null) {
+                    withContext(workDispatcher) { signOutAccountAction(accountId, SessionRemovalAuthorization.None) }.getOrThrow()
+                } else {
+                    error = accountRemovalMutex.withLock { removeWithPreview(accountId, scope, reader, issuer) }
+                }
             } catch (cancellation: CancellationException) {
+                removalLogger.i { "stage=account-removal event=cancelled" }
                 throw cancellation
-            } catch (throwable: Throwable) {
-                Result.failure(throwable)
+            } catch (failure: Throwable) {
+                removalLogger.w {
+                    formatSafeFailureDiagnostic(stage = "account-removal", event = "failed", throwable = failure)
+                }
+                error = failure.toUiError()
+            } finally {
+                removalJob = null
+                reduce(AccountChange.RemovalFinished(error))
             }
-        reduce(AccountChange.RemovalFinished(result.exceptionOrNull()?.toUiError()))
-        if (result.exceptionOrNull() is SessionRemovalError.ConfirmationStale) {
-            showFreshRemovalPreview(accountId, removal?.scope ?: return)
-        } else if (result.isSuccess) {
-            removal = null
         }
     }
 
-    private suspend fun loadRemovalPreview(scope: SessionRemovalScope.Account): DownloadRemovalPreview? {
-        val previewUseCase = getDownloadRemovalPreviewUseCase ?: return null
-        return try {
-            withContext(workDispatcher) { previewUseCase(scope) }
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    private suspend fun showFreshRemovalPreview(
+    private suspend fun removeWithPreview(
         accountId: String,
         scope: SessionRemovalScope.Account,
-    ) {
-        val preview = loadRemovalPreview(scope)
-        if (preview == null) {
-            finishSignOut(accountId, AccountUiError.RemovalFailed)
-            return
-        }
-        if (preview.confirmations.none { confirmation -> confirmation.recordCount > 0L }) {
-            val issuer = issueDownloadRemovalAuthorizationUseCase
-            val authorization =
-                try {
-                    issuer?.let { candidate -> withContext(workDispatcher) { candidate(scope, preview) } }
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (_: Throwable) {
-                    null
+        reader: DownloadRemovalPreviewReader,
+        issuer: DownloadRemovalAuthorizationIssuer,
+    ): AccountUiError? {
+        var retryingStalePreview = false
+        while (true) {
+            var acquired: DownloadRemovalPreview? = null
+            var operation = DiagnosticOperation.GetDownloadRemovalPreview
+            try {
+                // Record ownership before the return dispatch can discard the result on cancellation.
+                val preview = withContext(workDispatcher) { reader(scope).also { acquired = it } }
+                currentCoroutineContext().ensureActive()
+                if (preview.confirmations.any { it.recordCount > 0L }) {
+                    val decision = CompletableDeferred<Unit>()
+                    confirmation = decision
+                    reduce(AccountChange.PreviewLoaded(preview, accountId))
+                    decision.await()
+                    retryingStalePreview = false
                 }
-            if (authorization != null) {
-                signOutWithAuthorization(accountId, authorization)
-                return
+                confirmation = null
+                reduce(AccountChange.PreviewClosed)
+                operation = DiagnosticOperation.AuthorizeDownloadRemoval
+                val authorization = withContext(workDispatcher) { issuer(scope, preview) }
+                currentCoroutineContext().ensureActive()
+                operation = DiagnosticOperation.AuthSignOut
+                withContext(workDispatcher) {
+                    signOutAccountAction(accountId, authorization).getOrThrow()
+                    acquired = null
+                    removalLogger.i { "stage=account-removal event=sign-out result=consumed" }
+                }
+                return null
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (failure: Throwable) {
+                removalLogger.w {
+                    formatSafeFailureDiagnostic("account-removal", "failed", operation, failure)
+                }
+                // A stale empty preview gets one automatic reread. A new confirmation starts a new attempt.
+                if (failure !is SessionRemovalError.ConfirmationStale || acquired == null || retryingStalePreview) {
+                    return if (operation == DiagnosticOperation.AuthSignOut) failure.toUiError() else AccountUiError.RemovalFailed
+                }
+            } finally {
+                confirmation = null
+                acquired?.let { preview ->
+                    reduce(AccountChange.PreviewClosed)
+                    releasePreview(scope, preview)
+                }
             }
+            currentCoroutineContext().ensureActive()
+            retryingStalePreview = true
+            reduce(AccountChange.RemovalStarted(accountId, hasPreviewReader = true))
         }
-        reduce(AccountChange.PreviewRefreshed(accountId, preview))
     }
 
-    private fun finishSignOut(
-        accountId: String,
-        error: AccountUiError,
+    private suspend fun releasePreview(
+        scope: SessionRemovalScope.Account,
+        preview: DownloadRemovalPreview,
     ) {
-        reduce(AccountChange.RemovalFinished(error))
+        val release = releaseDownloadRemovalPreviewUseCase ?: return
+        withContext(NonCancellable) {
+            try {
+                val released = withContext(workDispatcher) { release(scope, preview) }
+                val result = if (released) "released" else "not-held"
+                removalLogger.i { "stage=account-removal-preview event=release result=$result" }
+            } catch (_: CancellationException) {
+                // The coordinator releases both guards before issuing the cancellable queue wake.
+                removalLogger.i { "stage=account-removal-preview event=release result=wake-cancelled" }
+            } catch (failure: Throwable) {
+                removalLogger.w {
+                    formatSafeFailureDiagnostic(
+                        stage = "account-removal-preview",
+                        event = "release-failed",
+                        operation = DiagnosticOperation.ReleaseDownloadRemovalPreview,
+                        throwable = failure,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -299,33 +253,6 @@ private fun Throwable.toUiError(): AccountUiError =
         else -> AccountUiError.ServerError
     }
 
-private data class AccountRemoval(
-    val accountId: String,
-    val scope: SessionRemovalScope.Account,
-    val phase: AccountRemovalPhase,
-)
-
-private sealed interface AccountRemovalPhase {
-    val confirmation: AwaitingConfirmation? get() = null
-
-    data object ReadingPreview : AccountRemovalPhase
-
-    data class AwaitingConfirmation(
-        val accountId: String,
-        val preview: DownloadRemovalPreview,
-    ) : AccountRemovalPhase {
-        override val confirmation: AwaitingConfirmation get() = this
-    }
-
-    // Overlapping callbacks may leave an earlier confirmation visible during authorization/removal.
-    data class Authorizing(
-        override val confirmation: AwaitingConfirmation? = null,
-    ) : AccountRemovalPhase
-
-    data class Removing(
-        override val confirmation: AwaitingConfirmation?,
-    ) : AccountRemovalPhase
-
-    // Failures keep the scope available to the existing stale-preview path.
-    data object Finished : AccountRemovalPhase
-}
+// A reopened Settings owner can receive the same guarded preview until the old owner's release finishes.
+private val accountRemovalMutex = Mutex()
+private val removalLogger = diagnosticLogger(DiagnosticTag.SettingsViewModel)

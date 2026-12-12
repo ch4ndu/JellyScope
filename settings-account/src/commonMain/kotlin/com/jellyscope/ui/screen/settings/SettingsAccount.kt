@@ -22,11 +22,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -190,6 +192,10 @@ internal fun AccountSettingsSection(
     )
 
     if (openRow == SettingsRowId.ActiveAccount) {
+        val dismissRemoval by rememberUpdatedState(onDismissAccountRemoval)
+        DisposableEffect(Unit) {
+            onDispose { dismissRemoval() }
+        }
         AccountsDialog(
             state = accountState,
             showError = accountDialogSubmitted,
@@ -202,6 +208,7 @@ internal fun AccountSettingsSection(
                 onSignOutAccount(it)
             },
             onDismiss = {
+                onDismissAccountRemoval()
                 accountDialogSubmitted = false
                 onDismiss()
             },
