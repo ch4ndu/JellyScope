@@ -26,6 +26,7 @@ import kotlin.time.Clock
 class SeerrSessionStore(
     private val secureStore: SecureStore,
     json: Json,
+    private val storageKey: String = SEERR_SESSION_KEY,
 ) : AccountScopedClearableStore {
     private val json =
         Json(json) {
@@ -46,18 +47,33 @@ class SeerrSessionStore(
     suspend fun writeVerified(
         account: AccountIdentity,
         session: StoredSeerrSession,
-    ) = mutex.withLock {
-        require(session.valid())
-        val previous = readEnvelope().entries
-        val entries =
-            previous.filterNot { it.serverId == account.serverId && it.userId == account.userId } +
-                StoredSeerrAccount(account.serverId, account.userId, session)
-        val encoded = json.encodeToString(StoredSeerrEnvelope(1, entries))
-        require(encoded.length <= MAX_ENVELOPE_CHARS)
-        secureStore.write(SEERR_SESSION_KEY, encoded)
+    ) {
+        saveVerified(account, session, requireExisting = false)
     }
 
-    override suspend fun clearServerScoped() = mutex.withLock { secureStore.remove(SEERR_SESSION_KEY) }
+    /** Cookie rotation cannot recreate a removed record or replace a different verified principal. */
+    internal suspend fun saveVerified(
+        account: AccountIdentity,
+        session: StoredSeerrSession,
+        requireExisting: Boolean,
+    ): Boolean =
+        mutex.withLock {
+            require(session.valid())
+            val previous = readEnvelope().entries
+            val prior = previous.firstOrNull { it.serverId == account.serverId && it.userId == account.userId }?.session
+            if (requireExisting && prior?.matches(session.endpoint, session.seerrUserId, session.loginMethod) != true) {
+                return@withLock false
+            }
+            val entries =
+                previous.filterNot { it.serverId == account.serverId && it.userId == account.userId } +
+                    StoredSeerrAccount(account.serverId, account.userId, session)
+            val encoded = json.encodeToString(StoredSeerrEnvelope(1, entries))
+            require(encoded.length <= MAX_ENVELOPE_CHARS)
+            secureStore.write(storageKey, encoded)
+            true
+        }
+
+    override suspend fun clearServerScoped() = mutex.withLock { secureStore.remove(storageKey) }
 
     override suspend fun clearServerScoped(serverId: String) = removeEntries { it.serverId == serverId }
 
@@ -70,14 +86,14 @@ class SeerrSessionStore(
         mutex.withLock {
             val entries = readEnvelope().entries.filterNot(predicate)
             if (entries.isEmpty()) {
-                secureStore.remove(SEERR_SESSION_KEY)
+                secureStore.remove(storageKey)
             } else {
-                secureStore.write(SEERR_SESSION_KEY, json.encodeToString(StoredSeerrEnvelope(1, entries)))
+                secureStore.write(storageKey, json.encodeToString(StoredSeerrEnvelope(1, entries)))
             }
         }
 
     private suspend fun readEnvelope(): StoredSeerrEnvelope {
-        val value = secureStore.read(SEERR_SESSION_KEY) ?: return StoredSeerrEnvelope(1, emptyList())
+        val value = secureStore.read(storageKey) ?: return StoredSeerrEnvelope(1, emptyList())
         val envelope =
             try {
                 require(value.length <= MAX_ENVELOPE_CHARS)
@@ -99,7 +115,7 @@ class SeerrSessionStore(
             }
         if (envelope != null) return envelope
         // Corrupt credentials are never partially restored. Deletion failure is observable.
-        secureStore.remove(SEERR_SESSION_KEY)
+        secureStore.remove(storageKey)
         return StoredSeerrEnvelope(1, emptyList())
     }
 }
@@ -112,6 +128,12 @@ data class StoredSeerrSession(
     val loginMethod: String,
     val cookies: List<SeerrCookie>,
 ) {
+    internal fun matches(
+        endpoint: String?,
+        userId: Int?,
+        method: String?,
+    ): Boolean = this.endpoint == endpoint && seerrUserId == userId && loginMethod == method
+
     internal fun valid(): Boolean =
         seerrUserId > 0 &&
             loginMethod in SeerrLoginMethod.entries.map { it.name } &&

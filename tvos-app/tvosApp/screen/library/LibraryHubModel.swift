@@ -9,8 +9,9 @@ final class LibraryHubModel: ObservableObject {
     private let presenter: TvLibraryHubPresenter
     private var handle: WatchHandle?
 
-    init(session: Session, library: TvLibraryTile) {
-        let presenter = TvosEntry.shared.libraryHubPresenter(session: session, library: library)
+    init(session: Session, library: TvLibraryTile, demo: DemoVisit? = nil) {
+        let presenter = demo?.presenters.libraryHubPresenter(library: library)
+            ?? TvosEntry.shared.libraryHubPresenter(session: session, library: library)
         self.presenter = presenter
         self.state = presenter.state.value as! TvLibraryHubState
         self.handle = presenter.watchState { [weak self] state in

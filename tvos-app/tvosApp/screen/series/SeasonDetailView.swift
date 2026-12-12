@@ -19,6 +19,7 @@ struct SeasonDetailView: View {
     @ObservedObject var model: ItemDetailModel
     let onPlay: (PlaybackRoute) -> Void
 
+    @Environment(\.demoVisit) private var demo
     @Environment(\.tvAppearance) private var appearance
     @FocusedValue(\.seasonEpisodesFocusOwner) private var focusedEpisodesOwner
     @FocusState private var focusedEpisodeId: String?
@@ -36,6 +37,7 @@ struct SeasonDetailView: View {
                 LazyVStack(alignment: .leading, spacing: 24) {
                     header
                     episodesContent
+                    if demo != nil { TmdbCredits() }
                 }
                 .padding(.horizontal, TvDimensions.screenInset)
                 .padding(.vertical, 44)

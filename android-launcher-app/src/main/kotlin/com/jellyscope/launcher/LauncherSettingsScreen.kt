@@ -9,7 +9,6 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -47,8 +46,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import org.koin.compose.koinInject
 import java.text.DateFormat
 import java.util.Date
 
@@ -61,6 +62,8 @@ internal fun LauncherSettingsScreen(
     model: LauncherViewModel,
     isDefaultHome: Boolean,
     modifier: Modifier = Modifier,
+    tabHeaderFocused: Boolean = false,
+    returnToHeader: (() -> Unit)? = null,
 ) {
     val guest = state.demoVisit != null
     var page by remember(guest) { mutableStateOf(LauncherAccountPage.Main) }
@@ -68,8 +71,13 @@ internal fun LauncherSettingsScreen(
     val bodyScroll = remember(page) { ScrollState(0) }
     val enabled = state.dialog == null
     val accountEnabled = enabled && !guest && !state.restoring && !state.busy
-    val refreshEnabled = accountEnabled && state.signedIn
-    val demoEnabled = enabled && (guest || state.canTryDemo)
+    val rejected by koinInject<LauncherMediaRepository>().rejectedSession.collectAsStateWithLifecycle()
+    val needsSignIn = state.signedIn && (state.onlineAccessRejected || rejected?.key == state.boundaryKey)
+    val showSignIn = accountEnabled && (!state.signedIn || needsSignIn)
+    val retryCleanup = !state.signedIn && state.cleanupPending
+    val refreshEnabled = accountEnabled && state.signedIn && !needsSignIn
+    val showSignOut = accountEnabled && state.signedIn
+    val demoEnabled = enabled && (guest || state.canTryDemo || (returnToHeader != null && !state.busy && !state.restoring))
     val controls =
         if (!enabled) {
             emptyList()
@@ -78,7 +86,8 @@ internal fun LauncherSettingsScreen(
                 LauncherAccountPage.Main ->
                     (if (refreshEnabled) listOf("refresh") else emptyList()) +
                         (if (guest) emptyList() else listOf("connection")) + "preferences" +
-                        (if (accountEnabled) listOf("account") else emptyList()) +
+                        (if (showSignIn) listOf("account") else emptyList()) +
+                        (if (showSignOut) listOf("sign-out") else emptyList()) +
                         (if (demoEnabled) listOf("demo") else emptyList()) + "close"
                 LauncherAccountPage.Connection ->
                     listOf("back-account", "connection-server", "connection-cache", "connection-playback", "close")
@@ -88,14 +97,15 @@ internal fun LauncherSettingsScreen(
     val initialTarget =
         when {
             guest -> "demo"
-            accountEnabled && state.cleanupPending -> "account"
+            needsSignIn && showSignIn -> "account"
+            accountEnabled && retryCleanup -> "account"
             refreshEnabled -> "refresh"
             accountEnabled && !state.signedIn -> "account"
             else -> "close"
         }
     val back = {
         if (page == LauncherAccountPage.Main) {
-            model.accept(LauncherIntent.BackToHome)
+            if (returnToHeader != null) returnToHeader() else model.accept(LauncherIntent.BackToHome)
         } else {
             pendingTarget = if (page == LauncherAccountPage.Connection) "connection" else "preferences"
             page = LauncherAccountPage.Main
@@ -103,8 +113,8 @@ internal fun LauncherSettingsScreen(
     }
     val request = state.settingsFocusTarget
     val windowFocused = LocalWindowInfo.current.isWindowFocused
-    LaunchedEffect(page, state.focusGeneration, controls, state.dialog, windowFocused) {
-        if (enabled && windowFocused) {
+    LaunchedEffect(page, state.focusGeneration, controls, state.dialog, windowFocused, tabHeaderFocused) {
+        if (enabled && windowFocused && !tabHeaderFocused) {
             val target =
                 pendingTarget?.takeIf { it in controls }
                     ?: if (request != null && page == LauncherAccountPage.Main) {
@@ -118,11 +128,11 @@ internal fun LauncherSettingsScreen(
             request?.let({ target -> model.accept(LauncherIntent.SettingsFocusHandled(target)) })
         }
     }
-    BackHandler(enabled = enabled, onBack = back)
+    BackHandler(enabled = enabled && !tabHeaderFocused, onBack = back)
     Column(
         modifier
             .padding(24.dp)
-            .focusGroup()
+            .launcherFocusScope(focus) { listOf(initialTarget) + controls }
             .onPreviewKeyEvent {
                 val index = controls.indexOf(focus.current)
                 if (it.isRepeatedLauncherActivation) {
@@ -132,7 +142,11 @@ internal fun LauncherSettingsScreen(
                 } else {
                     when (it.key) {
                         Key.DirectionUp -> {
-                            focus.request(controls.getOrNull(index - 1) ?: controls.first())
+                            if (index == 0 && returnToHeader != null) {
+                                returnToHeader()
+                            } else {
+                                focus.request(controls.getOrNull(index - 1) ?: controls.first())
+                            }
                             true
                         }
                         Key.DirectionDown -> {
@@ -185,10 +199,13 @@ internal fun LauncherSettingsScreen(
                             style = LauncherStyle.header,
                         )
                         if (state.signedIn && !state.restoring) {
-                            Text(stringResource(R.string.saved_session), color = LauncherStyle.muted)
+                            Text(
+                                stringResource(if (needsSignIn) R.string.account_sign_in_required else R.string.saved_session),
+                                color = LauncherStyle.muted,
+                            )
                         }
                         if (state.busy && !state.restoring) Text(stringResource(R.string.connection_busy), color = LauncherStyle.muted)
-                        if (state.cleanupPending) {
+                        if (retryCleanup) {
                             Text(stringResource(R.string.account_cleanup_pending), color = MaterialTheme.colorScheme.error)
                         }
                         LauncherAccountAction(
@@ -208,29 +225,28 @@ internal fun LauncherSettingsScreen(
                         pendingTarget = "back-account"
                         page = LauncherAccountPage.Preferences
                     }
-                    if (!guest) {
+                    if (showSignIn) {
                         LauncherAccountAction(
-                            if (state.cleanupPending) {
-                                R.string.retry_sign_out
-                            } else if (state.signedIn) {
-                                R.string.sign_out
-                            } else {
-                                R.string.sign_in
-                            },
+                            if (retryCleanup) R.string.retry_sign_out else R.string.sign_in,
                             focus,
                             "account",
                             accountEnabled,
                         ) {
-                            if (state.cleanupPending) {
-                                model.accept(LauncherIntent.Logout)
-                            } else if (state.signedIn) {
-                                model.accept(LauncherIntent.ShowDialog(LauncherDialog.Logout))
+                            if (retryCleanup) {
+                                model.accept(LauncherIntent.RetryCleanup)
                             } else {
-                                model.accept(LauncherIntent.BeginLogin(LauncherLoginOrigin.Settings))
+                                val origin = if (returnToHeader == null) LauncherLoginOrigin.Settings else LauncherLoginOrigin.SettingsTab
+                                model.accept(LauncherIntent.BeginLogin(origin))
                             }
                         }
                     }
+                    if (showSignOut) {
+                        LauncherAccountAction(R.string.sign_out, focus, "sign-out", true) {
+                            model.accept(LauncherIntent.ShowDialog(LauncherDialog.Logout))
+                        }
+                    }
                     LauncherAccountAction(if (guest) R.string.exit_demo else R.string.try_demo, focus, "demo", demoEnabled) {
+                        if (!guest && returnToHeader != null) model.accept(LauncherIntent.OpenSettings(account = true, invoker = "demo"))
                         model.accept(if (guest) LauncherIntent.ExitDemo else LauncherIntent.TryDemo)
                     }
                 }
@@ -275,7 +291,9 @@ internal fun LauncherSettingsScreen(
                 }
             }
         }
-        LauncherAccountAction(R.string.close, focus, "close", enabled, { model.accept(LauncherIntent.BackToHome) })
+        LauncherAccountAction(R.string.close, focus, "close", enabled) {
+            if (returnToHeader != null) returnToHeader() else model.accept(LauncherIntent.BackToHome)
+        }
     }
 }
 

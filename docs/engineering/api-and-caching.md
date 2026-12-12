@@ -70,11 +70,12 @@ typed API failures, and JSON and media-mapping tests. See
 
 ## Seerr requests
 
-Seerr is optional and targets API v3.5.1. `SeerrApi` in `transport` owns
-DTOs and protocol. `DefaultSeerrRepository` in `shared-core` owns connection
-authority, request policy and library handoff. Presentation uses domain models
-through individual UseCases/Actions. See the [Seerr guide](../user/seerr.md)
-for setup and supported flows.
+[Seerr requests](../user/seerr.md) target API v3.5.1. `SeerrApi` in `transport` owns
+DTOs and protocol. `SeerrServiceRepository` in `auth-session` validates
+connections, requests and library matches. `DefaultSeerrRepository` supplies
+the active Jellyfin account and library lookup. `LauncherSeerrConnection`
+selects a [linked or standalone owner](accounts-and-persistence.md#seerr-connection-lifecycle)
+and rejects results from a superseded screen or account.
 
 ### Verify and scope a connection
 
@@ -100,6 +101,8 @@ for setup and supported flows.
 - Advance Discover/search by server page metadata and My Requests by received
   offsets. Deduplication leaves transport progress intact. Use the authenticated
   Seerr user and hydrate metadata only for the bounded My Requests page.
+- For submissions from the launcher's My Requests list, merge the receipt
+  by request ID. Preserve selection, scroll position and next server offset.
 - Filter Discover by scan status without changing raw rows or pagination.
   Filtered-empty pages may have successors. Search, My Requests and Similar
   stay inclusive.
@@ -130,6 +133,8 @@ for setup and supported flows.
 
 ### Open an existing Jellyfin copy
 
+- The launcher rechecks the Seerr user's linked Jellyfin ID against the
+  active user before lookup. Standalone connections cannot open library items.
 - Treat Seerr's Jellyfin item ID as a candidate. Check access for the active
   Jellyfin user and verify exact TMDB identity and Movie/Series kind before
   opening the normal library route. Missing or inaccessible matches remain

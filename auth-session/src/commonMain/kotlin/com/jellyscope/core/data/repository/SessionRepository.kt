@@ -3,7 +3,9 @@
 package com.jellyscope.core.data.repository
 
 import com.jellyscope.core.coroutines.platformIoDispatcher
+import com.jellyscope.core.data.local.AccountWorkLease
 import com.jellyscope.core.data.local.CommittedSessionSnapshot
+import com.jellyscope.core.data.local.GateHeldBoundaryCommit
 import com.jellyscope.core.data.local.SessionStore
 import com.jellyscope.core.data.local.StoredSession
 import com.jellyscope.core.data.local.accountId
@@ -21,6 +23,7 @@ import com.jellyscope.core.util.runCatchingCancellable
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,10 +59,25 @@ interface SessionRepository {
         authorization: SessionRemovalAuthorization = SessionRemovalAuthorization.None,
     ): Result<AccountRemoval> = Result.failure(AuthError.AccountNotFound)
 
+    suspend fun retryPendingRemoval(): Result<Unit> = Result.failure(AuthError.AccountNotFound)
+
+    suspend fun rejectActiveSession(
+        expectedSession: Session,
+        lease: AccountWorkLease,
+        gate: GateHeldBoundaryCommit,
+    ): Boolean = false
+
     suspend fun updateParentalRating(
         expectedSession: Session,
         expectedBoundaryEpoch: Long,
         maxParentalRating: Int?,
+    ): ParentalRatingUpdateResult = ParentalRatingUpdateResult.Rejected
+
+    suspend fun updateUserPolicy(
+        expectedSession: Session,
+        expectedBoundaryEpoch: Long,
+        maxParentalRating: Int?,
+        enableContentDownloading: Boolean,
     ): ParentalRatingUpdateResult = ParentalRatingUpdateResult.Rejected
 }
 
@@ -132,8 +150,15 @@ class DefaultSessionRepository(
         }
     }
 
-    private suspend fun SessionTransitionCoordinator.restoreAtStartup() {
+    override suspend fun retryPendingRemoval(): Result<Unit> =
+        runCatchingCancellable {
+            sessionTransitionCoordinator.awaitStartup()
+            sessionTransitionCoordinator.restoreAtStartup(retryPendingRemoval = true)
+        }
+
+    private suspend fun SessionTransitionCoordinator.restoreAtStartup(retryPendingRemoval: Boolean = false) {
         withStartupBoundaryMutation {
+            if (retryPendingRemoval && _sessionState.value !is SessionState.LoggedOut) throw AuthError.AccountNotFound
             val removalRecoveryCompleted =
                 runCatchingCancellable {
                     resumeIncompleteRemovalOperationsLocked {
@@ -151,6 +176,7 @@ class DefaultSessionRepository(
                     }
                 }.isSuccess
             if (!removalRecoveryCompleted) {
+                if (retryPendingRemoval) error("Pending account removal could not be resumed")
                 return@withStartupBoundaryMutation
             }
 
@@ -167,7 +193,7 @@ class DefaultSessionRepository(
                             throwable = throwable,
                         )
                     }
-                }.getOrNull()
+                }.let { if (retryPendingRemoval) it.getOrThrow() else it.getOrNull() }
             if (restoredSnapshot?.logoutPending == true) {
                 runCatchingCancellable {
                     commitLogoutLocked(
@@ -190,7 +216,7 @@ class DefaultSessionRepository(
                             throwable = throwable,
                         )
                     }
-                }
+                }.also { if (retryPendingRemoval) it.getOrThrow() }
             } else {
                 val snapshot = restoredSnapshot ?: emptyCommittedSessionSnapshot
                 restoreLocked(snapshot) { committedSnapshot, boundaryEpoch ->
@@ -280,18 +306,51 @@ class DefaultSessionRepository(
             )
         }
 
+    override suspend fun rejectActiveSession(
+        expectedSession: Session,
+        lease: AccountWorkLease,
+        gate: GateHeldBoundaryCommit,
+    ): Boolean {
+        val active = _sessionState.value as? SessionState.LoggedIn ?: return false
+        if (!gate.isCurrentLease(lease) ||
+            lease.boundaryEpoch != active.boundaryEpoch ||
+            lease.accountIdentity != active.session.accountIdentity() ||
+            expectedSession.accountIdentity() != lease.accountIdentity ||
+            expectedSession.serverUrl != active.session.serverUrl ||
+            expectedSession.accessToken != active.session.accessToken
+        ) {
+            return false
+        }
+        return withContext(NonCancellable) {
+            val snapshot =
+                withContext(workDispatcher) { sessionStore.rejectActiveSession(active.session.toStored()) }
+                    ?: return@withContext false
+            publishCommittedSnapshot(snapshot, active.boundaryEpoch)
+            true
+        }
+    }
+
     override suspend fun updateParentalRating(
         expectedSession: Session,
         expectedBoundaryEpoch: Long,
         maxParentalRating: Int?,
     ): ParentalRatingUpdateResult =
-        sessionTransitionCoordinator.commitSameBoundaryParentalRatingUpdate(
+        updateUserPolicy(expectedSession, expectedBoundaryEpoch, maxParentalRating, expectedSession.enableContentDownloading)
+
+    override suspend fun updateUserPolicy(
+        expectedSession: Session,
+        expectedBoundaryEpoch: Long,
+        maxParentalRating: Int?,
+        enableContentDownloading: Boolean,
+    ): ParentalRatingUpdateResult =
+        sessionTransitionCoordinator.commitSameBoundaryPolicyUpdate(
             expectedSession = expectedSession,
             expectedBoundaryEpoch = expectedBoundaryEpoch,
             maxParentalRating = maxParentalRating,
+            enableContentDownloading = enableContentDownloading,
             currentSessionState = { _sessionState.value },
             readSnapshot = { sessionStore.readSnapshot() },
-            persist = { updatedSession -> sessionStore.writeSession(updatedSession.toStored()) },
+            persist = { updatedSession -> sessionStore.writeSession(updatedSession.toStored(), freshLogin = false) },
             publish = { snapshot -> publishCommittedSnapshot(snapshot, expectedBoundaryEpoch) },
         )
 
@@ -332,6 +391,7 @@ internal fun StoredSession.toDomain(): Session =
         deviceId = deviceId,
         enableContentDownloading = enableContentDownloading,
         maxParentalRating = maxParentalRating,
+        onlineAccessRejected = onlineAccessRejected,
     )
 
 internal fun Session.toStored(): StoredSession =
@@ -345,6 +405,7 @@ internal fun Session.toStored(): StoredSession =
         deviceId = deviceId,
         enableContentDownloading = enableContentDownloading,
         maxParentalRating = maxParentalRating,
+        onlineAccessRejected = onlineAccessRejected,
     )
 
 private fun List<StoredSession>.toAccounts(activeAccountId: String?): List<AccountSession> =

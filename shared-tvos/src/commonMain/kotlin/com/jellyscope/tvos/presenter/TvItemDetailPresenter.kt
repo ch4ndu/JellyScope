@@ -2,6 +2,7 @@
 
 package com.jellyscope.tvos.presenter
 
+import com.jellyscope.core.demo.isDemoPresentation
 import com.jellyscope.core.domain.action.SaveSubtitleSelectionAction
 import com.jellyscope.core.domain.action.SetItemFavoriteAction
 import com.jellyscope.core.domain.action.SetItemPlayedAction
@@ -49,7 +50,7 @@ class TvItemDetailPresenter(
     getSeasonEpisodes: GetSeasonEpisodesUseCase,
     getNextUp: GetNextUpUseCase,
     private val getRelatedItems: GetRelatedItemsUseCase,
-    private val observePlaybackStopSettlement: ObservePlaybackStopSettlementUseCase,
+    private val observePlaybackStopSettlement: ObservePlaybackStopSettlementUseCase?,
     private val setItemPlayed: SetItemPlayedAction,
     private val setItemFavorite: SetItemFavoriteAction,
     private val imageUrlBuilder: JellyfinImageUrlBuilder,
@@ -59,6 +60,7 @@ class TvItemDetailPresenter(
     private val getLocalSubtitleAsset: GetLocalSubtitleAssetUseCase? = null,
     private val saveSubtitleSelection: SaveSubtitleSelectionAction? = null,
 ) : TvPresenter(dispatchers) {
+    private val playbackEnabled = !session.isDemoPresentation
     private val _state = MutableStateFlow(TvItemDetailState())
     val state: StateFlow<TvItemDetailState> = _state.asStateFlow()
 
@@ -130,8 +132,9 @@ class TvItemDetailPresenter(
     fun watchState(onChange: (TvItemDetailState) -> Unit): WatchHandle = state.watchIn(scope, onChange)
 
     private fun observePlaybackStopSettlements() {
+        val observe = observePlaybackStopSettlement ?: return
         scope.launch {
-            observePlaybackStopSettlement(
+            observe(
                 SettlementKey(session.serverId, session.userId, itemId),
             ).collect { settlement -> recordStopSettlement(settlement.sequence) }
         }
@@ -178,8 +181,8 @@ class TvItemDetailPresenter(
                 val result =
                     withContext(workDispatcher) {
                         try {
-                            getItemDetail(itemId, includePlaybackFields = true).map { loaded ->
-                                val versions = loaded.tvDetailVersions()
+                            getItemDetail(itemId, includePlaybackFields = playbackEnabled).map { loaded ->
+                                val versions = if (playbackEnabled) loaded.tvDetailVersions() else emptyList()
                                 val sourceId =
                                     intentSnapshot.mediaSourceId
                                         ?.takeIf { requested -> versions.any { version -> version.id == requested } }
@@ -390,6 +393,7 @@ class TvItemDetailPresenter(
     }
 
     fun playbackSelection(restart: Boolean = false): TvDetailPlaybackSelection? {
+        if (!playbackEnabled) return null
         val current = state.value
         if (current.isSubtitleSelectionPending || current.subtitleSelectionFailed) return null
         val content = current.content?.takeIf(TvItemDetailContent::isPlayable) ?: return null
@@ -518,6 +522,7 @@ class TvItemDetailPresenter(
         intent: TvDetailPlaybackIntent,
         localSubtitleAssetId: String?,
     ) {
+        if (!playbackEnabled) return
         if (intent != playbackIntent || localSubtitleAssetId != selectedLocalSubtitleAssetId) return
         reduce(TvItemDetailChange.OptionsStarted)
         optionJob?.cancel()

@@ -6,6 +6,8 @@ package com.jellyscope.ui.screen.library
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jellyscope.core.demo.DemoSession
+import com.jellyscope.core.demo.isDemoPresentation
 import com.jellyscope.core.domain.action.SetLibrarySortAction
 import com.jellyscope.core.domain.model.DEFAULT_LIBRARY_PAGE_SIZE
 import com.jellyscope.core.domain.model.JellyfinImageUrlBuilder
@@ -53,6 +55,19 @@ class LibraryBrowseViewModel(
     private val pageSize: Int = DEFAULT_LIBRARY_PAGE_SIZE,
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
+    constructor(visit: DemoSession, parentId: String?, collectionType: LibraryCollectionType) :
+        this(
+            visit.presentationSession,
+            parentId,
+            collectionType,
+            GetLibraryItemsUseCase(visit.media),
+            GetLibraryShuffleQueueUseCase(visit.media),
+            GetLibraryFiltersUseCase(visit.media),
+            JellyfinImageUrlBuilder(),
+            GetLibrarySortUseCase(visit.browsePreferences.librarySort),
+            SetLibrarySortAction(visit.browsePreferences.librarySort),
+        )
+
     private val sortKey = "${session.serverId}:${parentId ?: "__root__"}"
     private val eventsChannel = Channel<LibraryBrowseEvent>(Channel.BUFFERED)
     private val pendingSortWrites = Channel<Pair<LibrarySortBy, LibrarySortOrder>>(Channel.CONFLATED)
@@ -93,7 +108,9 @@ class LibraryBrowseViewModel(
             val restoreGeneration = sortIntentGeneration
             val savedSort =
                 withContext(workDispatcher) {
-                    getLibrarySortUseCase(sortKey)?.takeIf { saved -> saved.sortBy.isAvailableFor(collectionType) }
+                    getLibrarySortUseCase(sortKey)?.takeIf { saved ->
+                        saved.sortBy.isAvailableFor(collectionType, session.isDemoPresentation)
+                    }
                 }
             if (restoreGeneration != sortIntentGeneration) return@launch
             reduce(
@@ -200,7 +217,7 @@ class LibraryBrowseViewModel(
         sortBy: LibrarySortBy,
         sortOrder: LibrarySortOrder,
     ) {
-        if (!sortBy.isAvailableFor(collectionType)) {
+        if (!sortBy.isAvailableFor(collectionType, session.isDemoPresentation)) {
             return
         }
         sortIntentGeneration += 1

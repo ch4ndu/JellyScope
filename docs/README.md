@@ -3,8 +3,8 @@
 ## User guides
 
 Start with [Using JellyScope](USAGE.md) for player instructions and platform limits.
-The separate [Launcher guide](launcher/README.md) covers the launcher app, plugin
-installation and server customizations.
+The [Launcher guide](launcher/README.md) covers Android TV Home, top tabs,
+local playback and the optional Jellyfin plugin for custom shelves.
 
 ## Engineering
 

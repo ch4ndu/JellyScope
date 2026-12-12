@@ -108,14 +108,14 @@ fun SeerrScreen(
 @Composable
 fun SeerrScreenEffects(
     viewModel: SeerrViewModel,
-    onOpenLibrary: (SeerrLibraryItem) -> Unit,
+    onOpenLibrary: ((SeerrLibraryItem) -> Unit)? = null,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val openLibrary by rememberUpdatedState(onOpenLibrary)
     LaunchedEffect(viewModel, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             viewModel.accept(SeerrIntent.Resumed)
-            viewModel.libraryEffects.collect { viewModel.consumeLibraryEffect(it, openLibrary) }
+            viewModel.libraryEffects.collect { effect -> openLibrary?.let { viewModel.consumeLibraryEffect(effect, it) } }
         }
     }
     DisposableEffect(viewModel, lifecycleOwner) {
@@ -133,13 +133,13 @@ fun SeerrScreenEffects(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SeerrContent(
+fun SeerrContent(
     state: SeerrUiState,
     session: Session,
     onSettingsClick: () -> Unit,
     bottomContentPadding: Dp,
     onIntent: (SeerrIntent) -> Unit,
-    modifier: Modifier,
+    modifier: Modifier = Modifier,
 ) {
     Column(
         modifier

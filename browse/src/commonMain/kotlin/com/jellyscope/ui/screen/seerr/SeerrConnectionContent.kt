@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardActions
@@ -72,6 +73,7 @@ import com.jellyscope.ui.generated.resources.seerr_error_unsupported
 import com.jellyscope.ui.generated.resources.seerr_error_verification
 import com.jellyscope.ui.generated.resources.seerr_http
 import com.jellyscope.ui.generated.resources.seerr_jellyfin_login
+import com.jellyscope.ui.generated.resources.seerr_loading
 import com.jellyscope.ui.generated.resources.seerr_local_explanation
 import com.jellyscope.ui.generated.resources.seerr_local_login
 import com.jellyscope.ui.generated.resources.seerr_owner_changed
@@ -101,6 +103,14 @@ fun SeerrConnectionContent(
     modifier: Modifier = Modifier,
     bottomContentPadding: Dp = Dimensions.zero,
 ) {
+    if (!state.managementAvailable) {
+        val user = state.connection.user
+        Text(
+            if (user == null) stringResource(Res.string.seerr_loading) else stringResource(Res.string.seerr_connected, user.displayName),
+            modifier = modifier.padding(Dimensions.screenPadding),
+        )
+        return
+    }
     var identifier by remember(state.credentialRevision) { mutableStateOf("") }
     var password by remember(state.credentialRevision) { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -113,7 +123,7 @@ fun SeerrConnectionContent(
     }
 
     fun submit() {
-        if (state.busy || identifier.isBlank() || password.isEmpty()) return
+        if (!state.canLogin(identifier, password)) return
         val submitted = password
         password = ""
         keyboard?.hide()
@@ -264,7 +274,7 @@ fun SeerrConnectionContent(
                         )
                     }
                     item {
-                        Button(enabled = !state.busy && identifier.isNotBlank() && password.isNotEmpty(), onClick = ::submit) {
+                        Button(enabled = state.canLogin(identifier, password), onClick = ::submit) {
                             Text(stringResource(Res.string.seerr_sign_in))
                         }
                     }

@@ -2,6 +2,7 @@
 
 package com.jellyscope.tvos.presenter
 
+import com.jellyscope.core.demo.DemoSession
 import com.jellyscope.core.domain.action.BeginSeerrQuickConnectAction
 import com.jellyscope.core.domain.action.CancelSeerrAuthenticationAction
 import com.jellyscope.core.domain.action.CompleteSeerrQuickConnectAction
@@ -47,6 +48,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -71,12 +73,20 @@ class TvSeerrPresenter(
     private val reconcileRequest: ReconcileSeerrRequestAction,
     private val resolveLibraryItem: ResolveSeerrLibraryItemUseCase,
     private val validatePublication: ValidateSeerrPublicationUseCase,
-    observeSessionState: ObserveSessionStateUseCase,
+    observeSessionState: ObserveSessionStateUseCase?,
     dispatchers: TvosDispatchers,
+    private val visit: DemoSession? = null,
 ) : TvPresenter(dispatchers) {
-    private val owner = SeerrOwner(session.accountIdentity(), boundaryEpoch)
-    private val sessions = observeSessionState()
-    private val mutableState = MutableStateFlow(TvSeerrState(restricted = session.maxParentalRating != null))
+    private val owner = visit?.seerrOwner ?: SeerrOwner(session.accountIdentity(), boundaryEpoch)
+    private val sessions = observeSessionState?.invoke()
+    private var hideAvailable = visit?.requestInfo?.hideAvailableByDefault ?: true
+    private val mutableState =
+        MutableStateFlow(
+            TvSeerrState(
+                restricted = session.maxParentalRating != null,
+                browse = TvSeerrBrowseState(hideAvailable = hideAvailable),
+            ),
+        )
     private val state: StateFlow<TvSeerrState> = mutableState.asStateFlow()
     private val effects = Channel<TvSeerrLibraryEffect>(Channel.BUFFERED)
     private var token: SeerrPublicationToken? = null
@@ -98,6 +108,7 @@ class TvSeerrPresenter(
     private var pendingLibrary: PendingSeerrLibrary? = null
     private var cards = emptyList<SeerrMediaCard>()
     private var requests = emptyList<SeerrRequestSummary>()
+    private val submittedVisitRequests = visit?.let { mutableMapOf<Int, SeerrRequestSummary>() }
 
     private data class BrowseSnapshot(
         val browse: TvSeerrBrowseState,
@@ -118,23 +129,20 @@ class TvSeerrPresenter(
     private var relatedJob: Job? = null
     private var relatedRevision = 0L
     private var entrySequence = 0L
-    private var hideAvailable = true
     private val history = mutableListOf<SeerrDetailSnapshot>()
     private var visible = false
     private var closed = false
 
     init {
+        val ownerSessions =
+            visit?.isOpen?.map { open -> session.takeIf { open } }
+                ?: requireNotNull(sessions).map(::matchingSession)
         scope.launch {
-            sessions.collect { live ->
-                val loggedIn = live as? SessionState.LoggedIn
-                val matching =
-                    loggedIn != null &&
-                        loggedIn.session.accountIdentity() == owner.account &&
-                        loggedIn.boundaryEpoch == owner.boundaryEpoch
-                if (!matching) {
+            ownerSessions.collect { activeSession ->
+                if (activeSession == null) {
                     invalidateOwner()
                 } else if (state.value.ownerValid) {
-                    val restricted = loggedIn?.session?.maxParentalRating != null
+                    val restricted = activeSession.maxParentalRating != null
                     if (restricted != state.value.restricted) {
                         clearContent()
                         reduce(TvSeerrChange.Policy(ownerValid = true, restricted = restricted))
@@ -280,18 +288,20 @@ class TvSeerrPresenter(
         state.value.detail?.let { reduce(TvSeerrChange.Detail(it.copy(relatedEnabled = relatedAllowed()))) }
     }
 
-    private fun ownerMatches(): Boolean {
-        val live = sessions.value as? SessionState.LoggedIn ?: return false
-        return !closed &&
-            state.value.ownerValid &&
-            live.session.accountIdentity() == owner.account &&
-            live.boundaryEpoch == owner.boundaryEpoch
+    private fun matchingSession(state: SessionState): Session? {
+        val live = state as? SessionState.LoggedIn ?: return null
+        return live.session.takeIf { it.accountIdentity() == owner.account && live.boundaryEpoch == owner.boundaryEpoch }
     }
 
-    private fun canShowCatalog(): Boolean =
-        ownerMatches() &&
-            (sessions.value as? SessionState.LoggedIn)?.session?.maxParentalRating == null &&
-            !state.value.restricted
+    private fun currentOwnerSession(): Session? {
+        if (closed || !state.value.ownerValid) return null
+        if (visit != null) return visit.presentationSession.takeIf { visit.isOpen.value }
+        return sessions?.value?.let(::matchingSession)
+    }
+
+    private fun ownerMatches(): Boolean = currentOwnerSession() != null
+
+    private fun canShowCatalog(): Boolean = currentOwnerSession()?.let { it.maxParentalRating == null && !state.value.restricted } == true
 
     private fun invalidateOwner() {
         if (!state.value.ownerValid) return
@@ -326,6 +336,7 @@ class TvSeerrPresenter(
 
     private fun clearContent() {
         browseSnapshots.clear()
+        submittedVisitRequests?.clear()
         history.clear()
         cancelReads()
         mutationJob?.cancel()
@@ -591,6 +602,7 @@ class TvSeerrPresenter(
         section: TvSeerrSection,
         load: Boolean = true,
     ) {
+        if (section == TvSeerrSection.Connection && visit != null) return
         if (mutation !is TvSeerrMutation.Submitting) history.clear()
         if (mutation is TvSeerrMutation.Submitting) return
         if (section == state.value.section) {
@@ -619,6 +631,9 @@ class TvSeerrPresenter(
                     ),
                 ),
             )
+            if (saved != null && section != TvSeerrSection.Requests && !submittedVisitRequests.isNullOrEmpty()) {
+                reprojectCards(resetFocus = false)
+            }
             if (load && !state.value.browse.loaded) loadList(append = false)
         }
     }
@@ -720,18 +735,17 @@ class TvSeerrPresenter(
         )
     }
 
-    private fun projectCards(): List<TvSeerrCard> {
-        val requestsByMedia = requests.groupBy { it.key }
-        return if (state.value.section == TvSeerrSection.Requests) {
+    private fun projectCards(): List<TvSeerrCard> =
+        if (state.value.section == TvSeerrSection.Requests) {
             requests.mapNotNull { request ->
                 cards.firstOrNull { it.key == request.key }?.toTvSeerr(listOf(request))?.copy(id = "request:${request.id}")
             }
         } else {
+            val requestsByMedia = (submittedVisitRequests?.values ?: requests).groupBy { it.key }
             cards
                 .filterNot { hideAvailable && state.value.browse.catalog != SeerrCatalog.Search && it.isFullyAvailable() }
                 .map { card -> card.toTvSeerr(requestsByMedia[card.key].orEmpty()) }
         }
-    }
 
     private fun listFailure(key: String) {
         reduce(TvSeerrChange.Browse(state.value.browse.copy(loading = false, errorKey = key)))
@@ -921,7 +935,16 @@ class TvSeerrPresenter(
                         notice = error
                         refresh = true
                     }
-                }) {
+                }) { created ->
+                    if (submittedVisitRequests != null) {
+                        submittedVisitRequests[created.request.id] = created.request
+                        browseSnapshots.remove(TvSeerrSection.Requests)
+                        if (state.value.section == TvSeerrSection.Requests) {
+                            reduce(TvSeerrChange.Browse(state.value.browse.copy(loaded = false)))
+                        } else {
+                            reprojectCards(resetFocus = false)
+                        }
+                    }
                     detailAdmitted = false
                     state.value.detail?.let { reduce(TvSeerrChange.Detail(it.copy(canRequest = false, loading = true))) }
                     setMutation(TvSeerrMutation.None)
@@ -1019,6 +1042,7 @@ class TvSeerrPresenter(
                 detailAdmitted = false
                 selectedSeasons = emptySet()
                 reduce(TvSeerrChange.Detail(null))
+                if (state.value.section == TvSeerrSection.Requests && !state.value.browse.loaded) loadList(append = false)
             } else {
                 detailKey = parent.detail.media.key
                 detail = parent.detail

@@ -33,11 +33,13 @@ import com.jellyscope.ui.component.AmbientLayer
 import com.jellyscope.ui.component.DesktopScrollOrientation
 import com.jellyscope.ui.component.HeroDetailBackButton
 import com.jellyscope.ui.component.desktopScrollInput
+import com.jellyscope.ui.component.tmdbCredits
 import com.jellyscope.ui.focus.rememberDeadZoneCenterPivotBringIntoViewSpec
 import com.jellyscope.ui.focus.rememberNoAutoScrollSpec
 import com.jellyscope.ui.focus.rememberScrollIntoViewOnFocusModifier
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.detail_back
+import com.jellyscope.ui.image.LocalDemoPresentation
 import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.compose.resources.stringResource
 
@@ -59,6 +61,7 @@ internal fun AdaptiveSeasonContent(
     modifier: Modifier = Modifier,
     ambientColorExtractor: AmbientColorExtractor,
 ) {
+    val guest = LocalDemoPresentation.current
     val dpad = isDetailDpadMode()
     val selectedArtworkUrl = content.series.backdropUrl ?: content.series.posterUrl
     val ambient =
@@ -271,7 +274,9 @@ internal fun AdaptiveSeasonContent(
                             horizontalBringIntoViewSpec = horizontalBringIntoViewSpec,
                             onFocusedEpisode = onFocusedEpisode,
                             onEpisodeSelected = { episode, currentFocusedEpisodeId ->
-                                if (!dpad && currentFocusedEpisodeId != episode.itemId) {
+                                if (guest != null) {
+                                    guest.openEpisode(episode.itemId)
+                                } else if (!dpad && currentFocusedEpisodeId != episode.itemId) {
                                     onFocusedEpisode(episode.itemId)
                                 } else {
                                     onPlayEpisode(
@@ -332,6 +337,7 @@ internal fun AdaptiveSeasonContent(
                         )
                     }
                 }
+                tmdbCredits(guest != null, listState)
             }
         }
         if (!dpad) {

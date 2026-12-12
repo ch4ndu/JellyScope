@@ -31,6 +31,9 @@ import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.library_shuffle_empty
 import com.jellyscope.ui.generated.resources.library_shuffle_unavailable
 import com.jellyscope.ui.generated.resources.library_title
+import com.jellyscope.ui.image.LocalDemoPresentation
+import com.jellyscope.ui.image.browsePlayAction
+import com.jellyscope.ui.image.demoViewModel
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
@@ -50,7 +53,7 @@ fun LibraryScreen(
     initialFilterLabel: String? = null,
     collectionType: LibraryCollectionType = LibraryCollectionType.Other,
     viewModel: LibraryBrowseViewModel =
-        koinViewModel(
+        demoViewModel(parentId) { LibraryBrowseViewModel(it, parentId.takeIf(String::isNotBlank), collectionType) } ?: koinViewModel(
             parameters = { parametersOf(session, parentId.takeIf { id -> id.isNotBlank() }, collectionType) },
         ),
 ) {
@@ -85,9 +88,9 @@ fun LibraryScreen(
         onLoadMore = { viewModel.accept(LibraryBrowseIntent.LoadMore) },
         onSetSort = { sortBy, sortOrder -> viewModel.accept(LibraryBrowseIntent.SetSort(sortBy, sortOrder)) },
         onSetFilters = { viewModel.accept(LibraryBrowseIntent.SetFilters(it)) },
-        onShuffleAll = { viewModel.accept(LibraryBrowseIntent.ShuffleAll) },
+        onShuffleAll = LocalDemoPresentation.current?.unavailable ?: { viewModel.accept(LibraryBrowseIntent.ShuffleAll) },
         onItemSelected = onItemSelected,
-        onPlayItem = onPlayItem,
+        onPlayItem = browsePlayAction(onPlayItem),
         onSettingsClick = onSettingsClick,
         modifier = modifier,
         snackbarHostState = snackbarHostState,

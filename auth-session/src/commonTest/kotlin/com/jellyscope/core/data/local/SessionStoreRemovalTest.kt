@@ -70,6 +70,30 @@ class SessionStoreRemovalTest {
         }
 
     @Test
+    fun switchPersistsFailedRejectionForOnlyTheDeniedAccount() =
+        runTest {
+            val accountA = storedSession("server-1", "user-a")
+            val accountB = storedSession("server-1", "user-b")
+            val failureKeys = listOf(ReadWriteFailingSecureStore::failOnReadKey, ReadWriteFailingSecureStore::failOnWriteKey)
+            for (failureKey in failureKeys) {
+                val secureStore = ReadWriteFailingSecureStore()
+                val store = SessionStore(secureStore, Json)
+                store.writeSession(accountB)
+                store.writeSession(accountA)
+
+                failureKey.set(secureStore, SESSION_ENVELOPE_KEY)
+                assertFailsWith<IllegalStateException> { store.rejectActiveSession(accountA) }
+                failureKey.set(secureStore, null)
+                assertEquals(accountA, SessionStore(secureStore, Json).readSession())
+                assertEquals(accountB, store.switchActiveAccount(accountB.accountId())?.activeSession)
+
+                val reopened = SessionStore(secureStore, Json).readSnapshot()
+                assertEquals(accountB, reopened.activeSession)
+                assertEquals(listOf(accountB, accountA.copy(onlineAccessRejected = true)), reopened.sessions, failureKey.name)
+            }
+        }
+
+    @Test
     fun legacyCleanupFailureAfterCommitIsReportedWithCommittedSnapshot() =
         runTest {
             val secureStore = FakeSecureStore()

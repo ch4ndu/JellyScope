@@ -9,9 +9,9 @@ struct LibrariesView: View {
     @Environment(\.tvAppearance) private var appearance
     @StateObject private var model: LibrariesModel
 
-    init(session: Session) {
+    init(session: Session, demo: DemoVisit? = nil) {
         self.session = session
-        _model = StateObject(wrappedValue: LibrariesModel(session: session))
+        _model = StateObject(wrappedValue: LibrariesModel(session: session, demo: demo))
     }
 
     var body: some View {

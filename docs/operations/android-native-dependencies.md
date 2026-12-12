@@ -2,8 +2,8 @@
 
 This runbook owns the Android mpv, Media3 FFmpeg, and LibVLC playback payloads.
 It is a release-candidate checklist, not proof that a candidate has passed the
-physical playback gate. Both Android applications install on API 25
-(Android 7.1), including Fire OS 6; only the bundled mpv backend requires API
+physical playback gate. The mobile, TV and launcher apps target a minimum of
+API 25 (Android 7.1), including Fire OS 6. Only the bundled mpv backend requires API
 26 (Android 8.0) and is reported unavailable below that floor. ExoPlayer
 remains the default on API-25 devices.
 
@@ -104,16 +104,15 @@ license as a substitute for the native bill of materials and source offer.
 
 ## Candidate verification
 
-From the repository root, after both minified Android release APKs have been
-assembled, run:
+From the repository root, assemble all three minified Android release APKs
+and verify their native payloads.
 
 ```bash
-bash scripts/verify-android-native-bundle.sh \
-  android-app/build/outputs/apk/release/android-app-release.apk \
-  android-tv-app/build/outputs/apk/release/android-tv-app-release.apk
+./gradlew :android-app:assembleRelease :android-tv-app:assembleRelease :android-launcher-app:assembleRelease
+bash scripts/verify-android-native-bundle.sh
 ```
 
-The verifier must pass for both APKs. It checks the package inventory:
+The verifier checks each APK against the following requirements.
 
 - API-26-compatible packaging retains exactly the three shipped mpv ABIs and
   no x86 entry.
@@ -123,7 +122,7 @@ The verifier must pass for both APKs. It checks the package inventory:
   present for each shipped ABI.
 - `libc++_shared.so` is present for each shipped ABI.
 - `ATTRIBUTION.md`, `SOURCE_MANIFEST.md`, the native manifest, and every
-  manifest-listed license asset are present in both APKs.
+  manifest-listed license asset are present in each APK.
 - The packaged native manifest is byte-for-byte equal to the reviewed source
   manifest.
 - The release-license metadata set is present, and its project license, source

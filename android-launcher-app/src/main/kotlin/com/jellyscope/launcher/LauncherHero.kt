@@ -36,7 +36,9 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.tv.material3.Text
+import coil3.ImageLoader
 import coil3.request.ErrorResult
+import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.toBitmap
 import com.jellyscope.hero.HeroAmbientBackground
@@ -79,7 +81,7 @@ internal fun rememberLauncherHeroTarget(
         }
 
     fun target(key: String?): LauncherHeroTarget? = key?.let(targets::get)
-    val current = focus.current?.removeSuffix(DEMO_CREDITS_SUFFIX)
+    val current = focus.current
     val frozen = suppressed || !LocalWindowInfo.current.isWindowFocused
     val appsFocused = !frozen && !focus.parentFocused && current?.startsWith("apps:") == true
     val selectedTarget = target(selected)
@@ -112,10 +114,12 @@ internal fun LauncherHero(
     state: LauncherUiState,
     target: LauncherHeroTarget?,
     images: LauncherImageScope?,
+    demoImages: ImageLoader?,
     appsFocused: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    if (state.demoVisit != null || state.preferences.heroEnabled != true || !state.signedIn || state.boundaryKey == null) return
+    if (state.preferences.heroEnabled != true || state.presentationKey == null) return
+    if (state.demoVisit == null && !state.signedIn) return
     val activeImages = images?.takeIf { it.isActive }
     val active = !state.backgroundSuppressed && LocalWindowInfo.current.isWindowFocused
     // Replacement disposes both layers before an old account/scope can paint again.
@@ -142,6 +146,8 @@ internal fun LauncherHero(
             LauncherHeroScene(
                 scene,
                 activeImages,
+                demoImages,
+                state.demoVisit?.let { it.artworkById[scene.card.id]?.hero?.imageUrl },
                 active && !fading,
                 state.selectedTab,
                 modifier.graphicsLayer { alpha = visible.value },
@@ -167,12 +173,14 @@ private data class HeroText(
 private fun LauncherHeroScene(
     target: LauncherHeroTarget,
     images: LauncherImageScope?,
+    demoImages: ImageLoader?,
+    demoUrl: String?,
     active: Boolean,
     tab: LauncherTab,
     modifier: Modifier,
 ) {
     val context = LocalContext.current
-    val owner = remember(target.rowKey, target.card.id, target.card.heroArtwork) { Any() }
+    val owner = remember(target.rowKey, target.card.id, target.card.heroArtwork, demoUrl) { Any() }
     val latestOwner = rememberUpdatedState(owner)
     val latestActive = rememberUpdatedState(active)
     val requestedText = HeroText(target.card.title, target.card.heroMetadata(), target.card.overview.orEmpty())
@@ -186,9 +194,15 @@ private fun LauncherHeroScene(
         var bitmap: ImageBitmap? = null
         var color: Color? = null
         try {
-            val request = images?.heroRequest(context, target.card)
-            if (request != null) {
-                when (val result = images.loader.execute(request)) {
+            val request =
+                if (demoImages != null) {
+                    demoUrl?.let { ImageRequest.Builder(context).data(it).buildLauncherHeroRequest() }
+                } else {
+                    images?.heroRequest(context, target.card)
+                }
+            val loader = demoImages ?: images?.loader
+            if (request != null && loader != null) {
+                when (val result = loader.execute(request)) {
                     is SuccessResult -> {
                         val decoded =
                             withContext(Dispatchers.Default) {

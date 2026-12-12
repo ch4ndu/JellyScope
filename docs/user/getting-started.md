@@ -10,6 +10,10 @@ and cannot coexist on one device. Updating requires the same variant and signing
 key. Uninstalling to change signing deletes local data and downloads. Old builds
 using `com.jellyscope` are a separate app and do not migrate automatically.
 
+[JellyScope Launcher](../launcher/README.md#screens-and-everyday-use) has its own
+app ID. You can use it alone or alongside JellyScope TV. Sign in separately in
+each app. Downloads stay in the app that saved them.
+
 On macOS, quit JellyScope before replacing the app in Applications. iPhone/iPad
 updates follow the supplied TestFlight or provisioned-install route; an arbitrary
 IPA or simulator build is not a general installer. Apple TV remains an unsupported
@@ -19,14 +23,21 @@ before choosing a package.
 
 ## Try the demo
 
-On the opening server screen, choose **Try demo** to browse a sample library
-without an account. Open a movie, explore a show's seasons and episodes, or
-look up a cast member. **Play** displays a short message. The demo bundles
-catalog text and artwork URLs. It loads images into memory while you browse.
-Open the artwork credits for its creator, source and license.
+Choose **Try demo** on the opening server screen. In the launcher, open
+**JellyScope Settings** and choose **Try demo** if signed out, or
+**Launcher preferences → Try demo** if signed in. If Jellyfin rejected
+your sign-in, open **Sign-in and launcher preferences → Try demo**.
+
+The usual Home, library, search and detail screens use a bundled snapshot
+of 60 movies and 20 series from TMDB.
+Explore seasons, episodes and listed specials, look up a cast member or save
+a favorite. Some episodes use numbered labels.
+Featured titles and shelves shuffle when you enter and keep their order as
+you browse. **Play** displays a short message. Artwork loads while you browse.
+TMDB credits appear at the bottom of demo details, after the recommendations.
 
 Open **Requests** to try discovering a title, selecting seasons and confirming
-a sample request. **Exit demo** returns to server setup. Your sample requests
+a sample request. Choose **Exit demo** to finish. Your sample requests
 and favorite changes last only for that visit.
 
 ## Connect, browse, and find content
@@ -37,7 +48,8 @@ macOS; **Switch Users** on Android TV; or **Settings → Manage Accounts** on
 Apple TV. The TV tile opens **Switch account**.
 
 Choose a library from the **Library** title on phones, tablets, and macOS, or
-from the Android TV drawer. Movie and show libraries offer **Recommended** and
+from the JellyScope TV drawer or the launcher's top tabs.
+Movie and show libraries offer **Recommended** and
 **Library**. In **Library**, use **Sort** and **Filters**; deselect filters and
 choose **Apply**, or use Android TV's **Clear filters**. Available choices vary
 by library. Touch/desktop layouts also offer grid and list modes.

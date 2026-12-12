@@ -32,6 +32,7 @@ import com.jellyscope.ui.component.appTopBarContentPadding
 import com.jellyscope.ui.component.rememberAutoHidingTopBarVisible
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.discover_title
+import com.jellyscope.ui.image.demoViewModel
 import com.jellyscope.ui.theme.Dimensions
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
@@ -48,7 +49,7 @@ fun DiscoverScreen(
     modifier: Modifier = Modifier,
     bottomContentPadding: Dp = Dimensions.zero,
     viewModel: DiscoverViewModel =
-        koinViewModel(
+        demoViewModel { DiscoverViewModel(it) } ?: koinViewModel(
             parameters = { parametersOf(session, null as String?) },
         ),
 ) {

@@ -21,12 +21,19 @@ class ValidateSeerrServiceAction(
         owner: SeerrOwner,
         url: String,
     ): SeerrResult<SeerrServiceInfo> = repository.validateService(owner, url)
+
+    suspend operator fun invoke(
+        token: SeerrPublicationToken,
+        url: String,
+    ): SeerrResult<SeerrServiceInfo> = repository.validateService(token, url)
 }
 
 class RestoreSeerrConnectionAction(
     private val repository: SeerrRepository,
 ) {
     suspend operator fun invoke(owner: SeerrOwner): SeerrResult<SeerrConnection> = repository.restore(owner)
+
+    suspend operator fun invoke(token: SeerrPublicationToken): SeerrResult<SeerrConnection> = repository.restore(token)
 }
 
 class ConnectSeerrAction(
@@ -63,6 +70,8 @@ class DisconnectSeerrAction(
     private val repository: SeerrRepository,
 ) {
     suspend operator fun invoke(owner: SeerrOwner): SeerrResult<SeerrConnection> = repository.disconnect(owner)
+
+    suspend operator fun invoke(token: SeerrPublicationToken): SeerrResult<SeerrConnection> = repository.disconnect(token)
 }
 
 class RequestSeerrMediaAction(

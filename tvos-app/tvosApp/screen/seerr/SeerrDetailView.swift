@@ -22,6 +22,7 @@ struct SeerrDetailView: View {
     @State private var castAnchor: String?
     @State private var similarAnchor: String?
     @Environment(\.tvAppearance) private var appearance
+    @Environment(\.demoVisit) private var demo
     @FocusState private var focusedID: String?
 
     var body: some View {
@@ -32,6 +33,11 @@ struct SeerrDetailView: View {
                     metadata
                     if !state.cast.isEmpty { cast.id("cast-section") }
                     if state.relatedPhase != TvSeerrRelatedPhase.notattempted && (state.relatedPhase != TvSeerrRelatedPhase.ready || !state.similar.isEmpty) { similar.id("similar-section") }
+                    if demo != nil {
+                        TmdbCredits()
+                            .padding(.horizontal, TvDimensions.screenInset)
+                            .focused($focusedID, equals: "tmdb-credits").id("tmdb-credits")
+                    }
                 }
                 .scrollTargetLayout()
                 .padding(.bottom, TvDimensions.screenBottomInset)
@@ -118,10 +124,13 @@ struct SeerrDetailView: View {
             HStack(alignment: .top, spacing: 24) {
                 ForEach(state.seasons, id: \.number) { season in
                     VStack(alignment: .leading, spacing: 10) {
+                        if demo != nil, let poster = season.posterUrl {
+                            SeerrPosterView(url: poster, width: appearance.cards.posterWidth)
+                        }
                         seasonControl(season)
-                        .focused($focusedID, equals: "season:\(season.number)")
-                        .accessibilityAddTraits(season.selected ? .isSelected : [])
-                        .accessibilityHint(season.reasonKey.map(SeerrCopy.text) ?? "")
+                            .focused($focusedID, equals: "season:\(season.number)")
+                            .accessibilityAddTraits(season.selected ? .isSelected : [])
+                            .accessibilityHint(season.reasonKey.map(SeerrCopy.text) ?? "")
                         Text(String(format: SeerrCopy.text("seerr.season.episodes"), Int(season.episodeCount)))
                         SeerrMessage(key: season.availabilityKey)
                         if let reason = season.reasonKey { SeerrMessage(key: reason) }
@@ -142,6 +151,7 @@ struct SeerrDetailView: View {
         switch preferred {
         case "recovery" where state.errorKey != nil || !state.selectionEnabled: return preferred
         case "summary": return preferred
+        case "tmdb-credits" where demo != nil: return preferred
         case "request" where state.canRequest: return preferred
         case "library" where state.libraryAvailable && state.selectionEnabled && !state.resolvingLibrary: return preferred
         case "standard" where state.selectionEnabled: return preferred
@@ -305,14 +315,9 @@ struct SeerrDetailView: View {
 private struct SeerrBackdropView: View {
     let url: String?
     @Environment(\.tvAppearance) private var appearance
-    private var trustedURL: URL? {
-        guard let url, let value = URL(string: url), value.scheme == "https", value.host == "image.tmdb.org",
-              value.user == nil, value.password == nil, value.port == nil, value.path.hasPrefix("/t/p/") else { return nil }
-        return value
-    }
     var body: some View {
         GeometryReader { geometry in
-            AsyncImage(url: trustedURL) { image in image.resizable().scaledToFill() } placeholder: { appearance.surface }
+            SeerrArtworkImage(url: url) { appearance.surface }
                 .frame(width: geometry.size.width, height: geometry.size.height).clipped()
         }
         .accessibilityHidden(true)

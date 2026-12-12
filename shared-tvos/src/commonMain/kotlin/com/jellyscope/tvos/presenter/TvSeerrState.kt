@@ -87,6 +87,7 @@ data class TvSeerrSeason(
     val reasonKey: String?,
     val episodeCount: Int = 0,
     val availabilityKey: String = "seerr.availability.unknown",
+    val posterUrl: String? = null,
 )
 
 data class TvSeerrDetailState(
@@ -416,6 +417,7 @@ internal fun SeerrDetail.toTvSeerr(
                     reasonKey = reason ?: option.blockedBy?.copyKey(),
                     episodeCount = season.episodeCount,
                     availabilityKey = availability.copyKey(),
+                    posterUrl = season.posterUrl,
                 )
             },
         quotaKey =

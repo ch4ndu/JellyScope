@@ -17,7 +17,7 @@ versioned publishable output in ignored `release-artifacts/`.
   Use Android Studio's SDK Manager, including **Show Package Details** for
   native tools. Set `sdk.dir` in the ignored root `local.properties` to the
   SDK directory, or configure `ANDROID_HOME`.
-- Android 7.1 / API 25 or newer for both Android shells, which keeps Fire OS 6
+- Android 7.1 / API 25 or newer for mobile, TV and launcher, which keeps Fire OS 6
   devices installable. The mpv backend additionally requires API 26+ and
   reports typed unavailability below that.
 - Kotlin 2.5.0 lists Xcode 27 in its compatibility table. Install the iOS platform
@@ -83,12 +83,12 @@ checkout-specific `cmake.dir` override or a duplicate toolchain under `.local/`.
 ./gradlew :android-tv-app:bundleRelease
 ```
 
-Without release credentials, both Android shells use debug signing; see
+Without release credentials, the mobile and TV apps use debug signing. See
 [`RELEASE.md`](RELEASE.md).
 
 LibVLC is degraded in debug builds; test playback with minified release APKs on
-representative hardware. After assembly, run
-`bash scripts/verify-android-native-bundle.sh` against both release APKs.
+representative hardware. After assembling the mobile, TV and launcher release
+APKs, run `bash scripts/verify-android-native-bundle.sh` to check all three.
 Package verification does not replace the
 [runtime checks](engineering/workflow.md#manual-and-platform-validation).
 
@@ -100,15 +100,24 @@ adb -s DEVICE_SERIAL shell \
   "am start -W -a android.intent.action.VIEW -p com.udnahc.jellyscope -d 'jellyscope://play/ITEM_ID?serverId=SERVER_ID&userId=USER_ID'"
 ```
 
-Replace the four placeholders before running. The link opens typed Details/Series
+Replace the four placeholders before running. To test the launcher, change
+`-p com.udnahc.jellyscope` to `-p com.udnahc.jellyscope.launcher` and sign in
+to the matching account in that app. The link opens typed Details/Series
 without autoplay; choose Play or Resume there. It contains no token or media URL. Accepted inputs,
 account checks, and active-player behavior are owned by
 [Playback Links](engineering/tv-ux-behaviors.md#playback-links).
 
-## Android launcher foundation
+## Android launcher
 
-Launcher builds and artifact limits are documented in the dedicated
-[launcher guide](launcher/README.md#build-and-install-the-launcher).
+```bash
+./gradlew :android-launcher-app:assembleRelease
+```
+
+The launcher uses the same `android-tv-ui` library and native playback engines
+as JellyScope TV. Its release APK is debug-signed for local testing, even
+when mobile and TV release credentials are present.
+See [build and install](engineering/launcher.md#build-and-install) and
+[device verification](engineering/launcher-verification.md).
 
 ## Desktop (JVM)
 
@@ -307,6 +316,7 @@ not imply a public download or store listing.
 | --- | --- |
 | Android phone/tablet | Use the mobile APK. Local Release output is `android-app/build/outputs/apk/release/android-app-release.apk`. Open it on the device with installation allowed for the source app, or use Android SDK platform-tools: `adb install -r path/to/mobile.apk`. |
 | Android TV / Fire TV | Use the TV APK, locally `android-tv-app/build/outputs/apk/release/android-tv-app-release.apk`. Install it on the TV, for example with `adb install -r path/to/tv.apk` through an authorized ADB connection. |
+| JellyScope Launcher | The [local launcher APK](engineering/launcher.md#build-and-install) installs separately from the TV app. Making it the default Home app is optional. |
 | macOS | On a supported Apple Silicon Mac, open the DMG and drag JellyScope to Applications, then launch that copy. Direct packaging writes under `desktop-app/build/compose/binaries/main-release/dmg/`; signed release collection is described in the runbook. |
 | iOS | Use the distribution route supplied with the build, such as a TestFlight invitation or a provisioned development/ad hoc install. See [iOS release artifacts](RELEASE.md#ios-release-artifacts); an arbitrary IPA or simulator app is not a general device installer. |
 | tvOS | Build the Xcode shell above and use Xcode's signing/install route for development. This guide does not advertise a public tvOS release. |

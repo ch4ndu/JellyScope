@@ -4,6 +4,7 @@ package com.jellyscope.ui.screen.seerr
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jellyscope.core.demo.DemoSession
 import com.jellyscope.core.domain.action.BeginSeerrQuickConnectAction
 import com.jellyscope.core.domain.action.CancelSeerrAuthenticationAction
 import com.jellyscope.core.domain.action.CompleteSeerrQuickConnectAction
@@ -51,8 +52,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class SeerrViewModel(
-    session: Session,
-    boundaryEpoch: Long,
+    val owner: SeerrOwner,
+    session: Session?,
     private val getConnection: GetSeerrConnectionUseCase,
     private val getCatalog: GetSeerrCatalogUseCase,
     private val getDetail: GetSeerrDetailUseCase,
@@ -70,14 +71,97 @@ class SeerrViewModel(
     private val disconnect: DisconnectSeerrAction,
     private val requestMedia: RequestSeerrMediaAction,
     private val reconcileRequest: ReconcileSeerrRequestAction,
-    private val observeSessionState: ObserveSessionStateUseCase,
+    private val observeSessionState: ObserveSessionStateUseCase?,
+    private val visit: DemoSession?,
+    private val presentationCurrent: (() -> Boolean)? = null,
+    private val allowEmptyJellyfinPassword: Boolean = false,
 ) : ViewModel() {
-    private val owner = SeerrOwner(session.accountIdentity(), boundaryEpoch)
-    private val mutableState = MutableStateFlow(SeerrUiState(restricted = session.maxParentalRating != null))
+    constructor(
+        session: Session,
+        boundaryEpoch: Long,
+        getConnection: GetSeerrConnectionUseCase,
+        getCatalog: GetSeerrCatalogUseCase,
+        getDetail: GetSeerrDetailUseCase,
+        getSimilar: GetSeerrSimilarUseCase,
+        getRequests: GetSeerrRequestsUseCase,
+        getPerson: GetSeerrPersonUseCase,
+        resolveLibraryItem: ResolveSeerrLibraryItemUseCase,
+        validatePublication: ValidateSeerrPublicationUseCase,
+        validateService: ValidateSeerrServiceAction,
+        restoreConnection: RestoreSeerrConnectionAction,
+        connect: ConnectSeerrAction,
+        beginQuickConnect: BeginSeerrQuickConnectAction,
+        completeQuickConnect: CompleteSeerrQuickConnectAction,
+        cancelAuthentication: CancelSeerrAuthenticationAction,
+        disconnect: DisconnectSeerrAction,
+        requestMedia: RequestSeerrMediaAction,
+        reconcileRequest: ReconcileSeerrRequestAction,
+        observeSessionState: ObserveSessionStateUseCase,
+    ) : this(
+        SeerrOwner(session.accountIdentity(), boundaryEpoch),
+        session,
+        getConnection,
+        getCatalog,
+        getDetail,
+        getSimilar,
+        getRequests,
+        getPerson,
+        resolveLibraryItem,
+        validatePublication,
+        validateService,
+        restoreConnection,
+        connect,
+        beginQuickConnect,
+        completeQuickConnect,
+        cancelAuthentication,
+        disconnect,
+        requestMedia,
+        reconcileRequest,
+        observeSessionState,
+        visit = null,
+    )
+
+    constructor(visit: DemoSession) : this(
+        owner = visit.seerrOwner,
+        session = visit.presentationSession,
+        getConnection = GetSeerrConnectionUseCase(visit.seerr),
+        getCatalog = GetSeerrCatalogUseCase(visit.seerr),
+        getDetail = GetSeerrDetailUseCase(visit.seerr),
+        getSimilar = GetSeerrSimilarUseCase(visit.seerr),
+        getRequests = GetSeerrRequestsUseCase(visit.seerr),
+        getPerson = GetSeerrPersonUseCase(visit.seerr),
+        resolveLibraryItem = ResolveSeerrLibraryItemUseCase(visit.seerr),
+        validatePublication = ValidateSeerrPublicationUseCase(visit.seerr),
+        validateService = ValidateSeerrServiceAction(visit.seerr),
+        restoreConnection = RestoreSeerrConnectionAction(visit.seerr),
+        connect = ConnectSeerrAction(visit.seerr),
+        beginQuickConnect = BeginSeerrQuickConnectAction(visit.seerr),
+        completeQuickConnect = CompleteSeerrQuickConnectAction(visit.seerr),
+        cancelAuthentication = CancelSeerrAuthenticationAction(visit.seerr),
+        disconnect = DisconnectSeerrAction(visit.seerr),
+        requestMedia = RequestSeerrMediaAction(visit.seerr),
+        reconcileRequest = ReconcileSeerrRequestAction(visit.seerr),
+        observeSessionState = null,
+        visit = visit,
+    )
+
+    private val standalone = session == null
+    private val mutableState =
+        MutableStateFlow(
+            SeerrUiState(
+                restricted = session?.maxParentalRating != null,
+                hideAvailable = visit?.requestInfo?.hideAvailableByDefault ?: true,
+                connection = disconnectedUi(),
+            ),
+        )
     val state: StateFlow<SeerrUiState> = mutableState.asStateFlow()
     private val libraryChannel = Channel<SeerrLibraryEffect>(Channel.BUFFERED)
     val libraryEffects = libraryChannel.receiveAsFlow()
-    private var token: SeerrPublicationToken? = null
+    private var token: SeerrPublicationToken?
+        get() = state.value.connection.token
+        set(value) {
+            if (value != token) connection { it.copy(token = value) }
+        }
     private var managementJob: Job? = null
     private var listJob: Job? = null
     private var detailJob: Job? = null
@@ -103,22 +187,52 @@ class SeerrViewModel(
     private val history = mutableListOf<HistoryEntry>()
 
     init {
-        observePolicy(observeSessionState().value)
-        viewModelScope.launch { observeSessionState().collect(::observePolicy) }
-        if (state.value.ownerValid) manage { getConnection(owner) }
+        refreshPolicy()
+        viewModelScope.launch {
+            if (visit != null) {
+                visit.isOpen.collect { applyPolicy(matches = it, restricted = false) }
+            } else {
+                requireNotNull(observeSessionState)().collect(::observePolicy)
+            }
+        }
+        if (presentationCurrent == null && state.value.ownerValid) manage { getConnection(owner) }
     }
 
     fun accept(intent: SeerrIntent) {
-        observePolicy(observeSessionState().value)
+        refreshPolicy()
         if (intent == SeerrIntent.Paused || intent == SeerrIntent.Disposed) {
             visible = false
-            cancelRelated()
-            cancelLibrary()
+            if (intent == SeerrIntent.Disposed && presentationCurrent != null) {
+                cancelReads()
+                mutationJob?.cancel()
+                updateDetail {
+                    if (it.reviewVisible || it.submitting || it.reconciling || it.loading) {
+                        it.copy(
+                            mutation = SeerrMutation.None,
+                            reviewVisible = false,
+                            reviewSeason = null,
+                            admissionFresh = false,
+                            loading = true,
+                        )
+                    } else {
+                        it
+                    }
+                }
+                if (authToken == null && managementJob?.isActive == true) {
+                    managementGeneration++
+                    managementJob?.cancel()
+                    connection { disconnectedUi(it.credentialRevision + 1) }
+                }
+            } else {
+                cancelRelated()
+                cancelLibrary()
+            }
             val quickConnectActive = state.value.connection.authenticating && quickConnectGeneration == managementGeneration
             if (intent == SeerrIntent.Disposed || !quickConnectActive) cancelAuth()
             return
         }
-        if (!state.value.ownerValid) return
+        if (!state.value.ownerValid || presentationCurrent?.invoke() == false) return
+        if (visit != null && intent is SeerrIntent.ConnectionManagement) return
         if (state.value.person != null &&
             intent !is SeerrIntent.OpenCredit &&
             intent !is SeerrIntent.PersonFocused &&
@@ -141,6 +255,23 @@ class SeerrViewModel(
                 }
             SeerrIntent.Resumed -> {
                 visible = true
+                if (presentationCurrent != null && managementJob?.isActive != true) {
+                    val screen = state.value
+                    when {
+                        token == null && screen.connection.error == null -> manage { getConnection(owner) }
+                        screen.person?.loading == true && detailJob?.isActive != true -> loadPerson()
+                        screen.person == null && screen.detail?.loading == true && detailJob?.isActive != true ->
+                            loadDetail(
+                                screen.detail.key,
+                            )
+                        screen.detail == null &&
+                            screen.connected &&
+                            !screen.feed.loaded &&
+                            !screen.feed.loading &&
+                            screen.feed.error == null &&
+                            screen.section != SeerrSection.Connection -> loadFeed()
+                    }
+                }
                 if (state.value.detail
                         ?.related
                         ?.phase == SeerrRelatedPhase.NotAttempted
@@ -328,7 +459,8 @@ class SeerrViewModel(
             is SeerrIntent.OpenLibraryQuality -> openLibrary(intent.quality)
             is SeerrIntent.UrlChanged -> {
                 if (state.value.connection.busy || state.value.connected) return
-                token = null
+                // A host with a guarded connection must validate edits against the original generation.
+                if (presentationCurrent == null) token = null
                 connection {
                     it.copy(
                         url = intent.text,
@@ -363,10 +495,14 @@ class SeerrViewModel(
                     }
                 }
             }
-            SeerrIntent.RestoreConnection -> manage { restoreConnection(owner) }
+            SeerrIntent.RestoreConnection -> {
+                val captured = token
+                manage { if (captured == null) restoreConnection(owner) else restoreConnection(captured) }
+            }
             SeerrIntent.Disconnect -> {
                 authToken = null
-                manage { disconnect(owner) }
+                val captured = token
+                manage { if (captured == null) disconnect(owner) else disconnect(captured) }
             }
             is SeerrIntent.RememberScroll -> {
                 if (intent.section != null && intent.section != state.value.section) return
@@ -429,6 +565,16 @@ class SeerrViewModel(
         mutableState.update { reduceSeerr(it, change) }
     }
 
+    private fun disconnectedUi(
+        revision: Long = 0,
+        error: SeerrError? = null,
+    ) = SeerrConnectionUi(
+        credentialRevision = revision,
+        managementAvailable = visit == null,
+        allowEmptyJellyfinPassword = allowEmptyJellyfinPassword,
+        error = error,
+    )
+
     private fun connection(transform: (SeerrConnectionUi) -> SeerrConnectionUi) =
         reduce(SeerrChange.Connection(transform(state.value.connection)))
 
@@ -437,35 +583,66 @@ class SeerrViewModel(
     }
 
     private fun catalogAllowed(): Boolean {
-        val live = observeSessionState().value as? SessionState.LoggedIn ?: return false
+        if (presentationCurrent?.invoke() == false) return false
+        if (visit != null) return visit.isOpen.value && state.value.ownerValid && state.value.connected
+        val live = observeSessionState?.invoke()?.value ?: return false
         return state.value.ownerValid &&
+            state.value.connected &&
+            matchesOwner(live) &&
             !state.value.restricted &&
-            live.boundaryEpoch == owner.boundaryEpoch &&
-            live.session.accountIdentity() == owner.account &&
-            live.session.maxParentalRating == null &&
-            state.value.connected
+            (live as? SessionState.LoggedIn)?.session?.maxParentalRating == null
+    }
+
+    private fun matchesOwner(live: SessionState): Boolean =
+        if (standalone) {
+            live is SessionState.LoggedOut
+        } else {
+            live is SessionState.LoggedIn && live.boundaryEpoch == owner.boundaryEpoch && live.session.accountIdentity() == owner.account
+        }
+
+    private fun refreshPolicy() {
+        if (visit != null) applyPolicy(visit.isOpen.value, false) else observePolicy(requireNotNull(observeSessionState)().value)
     }
 
     private fun observePolicy(live: SessionState) {
         val loggedIn = live as? SessionState.LoggedIn
-        val matches =
-            loggedIn != null && loggedIn.boundaryEpoch == owner.boundaryEpoch && loggedIn.session.accountIdentity() == owner.account
+        val matches = matchesOwner(live)
+        applyPolicy(matches, loggedIn?.session?.maxParentalRating != null)
+    }
+
+    private fun applyPolicy(
+        matches: Boolean,
+        restricted: Boolean,
+    ) {
         val valid = state.value.ownerValid && matches
-        val restricted = loggedIn?.session?.maxParentalRating != null
         if (valid == state.value.ownerValid && restricted == state.value.restricted) return
         cancelReads()
         mutationJob?.cancel()
-        cancelAuth()
+        val retainManagement = valid && presentationCurrent != null
+        if (!retainManagement) cancelAuth()
         if (!valid) {
             managementGeneration++
             managementJob?.cancel()
             token = null
-            connection { SeerrConnectionUi(credentialRevision = it.credentialRevision + 1) }
+            connection { disconnectedUi(it.credentialRevision + 1) }
         }
         reduce(SeerrChange.Policy(valid, restricted))
         reduce(SeerrChange.ClearContent)
-        connection { it.copy(credentialRevision = it.credentialRevision + 1) }
-        if (valid && !restricted && catalogAllowed()) loadFeed()
+        if (!retainManagement) connection { it.copy(credentialRevision = it.credentialRevision + 1) }
+        if (valid && !restricted) {
+            if (presentationCurrent != null) {
+                if (visible &&
+                    presentationCurrent() &&
+                    managementJob?.isActive != true &&
+                    state.value.section != SeerrSection.Connection
+                ) {
+                    val captured = token
+                    manage { if (captured == null) restoreConnection(owner) else restoreConnection(captured) }
+                }
+            } else if (catalogAllowed()) {
+                loadFeed()
+            }
+        }
     }
 
     private fun cancelList() {
@@ -502,6 +679,7 @@ class SeerrViewModel(
         connection {
             it.copy(
                 connection = value,
+                retryRestore = false,
                 url = value.endpoint ?: it.url,
                 busy = false,
                 authenticating = false,
@@ -524,7 +702,8 @@ class SeerrViewModel(
         failed: (SeerrError) -> Unit,
         success: (T) -> Unit,
     ) {
-        if (!current() || !state.value.ownerValid) return
+        if (!current() || !state.value.ownerValid || presentationCurrent?.invoke() == false) return
+        if (catalog && presentationCurrent != null && !catalogAllowed()) return
         when (result) {
             is SeerrResult.Success ->
                 validatePublication.publish(result.token, catalog) {
@@ -534,18 +713,30 @@ class SeerrViewModel(
                     }
                 }
             is SeerrResult.Failure -> {
-                if (result.error == SeerrError.StaleOwner) {
+                val restoreFailed =
+                    presentationCurrent != null &&
+                        result.token == null &&
+                        result.error in
+                        setOf(
+                            SeerrError.AuthenticationRequired,
+                            SeerrError.PersistenceFailed,
+                            SeerrError.VerificationUnavailable,
+                            SeerrError.StaleOwner,
+                        )
+                if (result.error == SeerrError.StaleOwner || restoreFailed) {
+                    authToken = null
                     cancelReads()
-                    token = null
                     reduce(SeerrChange.ClearContent)
-                    connection { SeerrConnectionUi(credentialRevision = it.credentialRevision + 1) }
+                    connection {
+                        disconnectedUi(it.credentialRevision + 1, result.error.takeIf { restoreFailed }).copy(retryRestore = restoreFailed)
+                    }
                     return
                 }
                 val replacement = result.token
                 val snapshot = result.connection
                 if (replacement != null && snapshot != null) {
-                    // Only management data may use catalog=false, including an expiry snapshot.
-                    validatePublication.publish(replacement, catalog = false) {
+                    // Launcher catalog failures can update management only while this owner still permits catalog access.
+                    validatePublication.publish(replacement, catalog = catalog && presentationCurrent != null) {
                         if (current() && state.value.ownerValid) {
                             token = replacement
                             applyConnection(snapshot)
@@ -559,6 +750,16 @@ class SeerrViewModel(
                     validatePublication.publish(publicationToken, catalog) {
                         if (current() && state.value.ownerValid && (!catalog || catalogAllowed())) {
                             token = publicationToken
+                            if (!catalog &&
+                                presentationCurrent != null &&
+                                snapshot == null &&
+                                result.error == SeerrError.VerificationUnavailable
+                            ) {
+                                connection { ui ->
+                                    val phase = if (ui.canDisconnect) SeerrConnectionPhase.VerificationRequired else ui.connection.phase
+                                    ui.copy(connection = ui.connection.copy(phase = phase), retryRestore = true)
+                                }
+                            }
                             failed(result.error)
                         }
                     }
@@ -590,11 +791,13 @@ class SeerrViewModel(
         reduce(SeerrChange.ClearContent)
         managementJob?.cancel()
         val generation = ++managementGeneration
+        val captured = token
         val url = state.value.connection.url
         connection { it.copy(busy = true, error = null, credentialRevision = it.credentialRevision + 1) }
         managementJob =
             viewModelScope.launch {
-                publish(validateService(owner, url), false, { generation == managementGeneration }, { error ->
+                val result = if (captured == null) validateService(owner, url) else validateService(captured, url)
+                publish(result, false, { generation == managementGeneration }, { error ->
                     connection { it.copy(busy = false, error = error) }
                 }) { service ->
                     connection {
@@ -618,7 +821,7 @@ class SeerrViewModel(
         val connection = state.value.connection
         val service = connection.connection.service ?: return
         val allowed = if (connection.method == SeerrLoginMethod.Jellyfin) service.jellyfinLoginEnabled else service.localLoginEnabled
-        if (!allowed || connection.busy || intent.identifier.isBlank() || intent.password.isEmpty()) return
+        if (!allowed || !connection.canLogin(intent.identifier, intent.password)) return
         authToken = captured
         this.connection { it.copy(authenticating = true) }
         manage { connect(captured, connection.method, intent.identifier.trim(), intent.password) }
@@ -738,7 +941,7 @@ class SeerrViewModel(
         cancelReads()
         reduce(SeerrChange.Feed(state.value.section, state.value.feed.copy(selectedId = row.id)))
         reduce(SeerrChange.Focus(null))
-        reduce(SeerrChange.Detail(SeerrDetailUi(row.media.key, entryId = ++entrySequence)))
+        reduce(SeerrChange.Detail(SeerrDetailUi(row.media.key, entryId = ++entrySequence, hasLibrary = !standalone)))
         loadDetail(row.media.key)
     }
 
@@ -756,6 +959,15 @@ class SeerrViewModel(
                 publish(getDetail(captured, key), true, { generation == detailGeneration && state.value.detail?.key == key }, { error ->
                     updateDetail { it.copy(loading = false, admissionFresh = false, error = error) }
                 }) { detail ->
+                    if (visit != null) {
+                        reduce(SeerrChange.Feed(SeerrSection.Discover, state.value.discover.withMedia(detail.media)))
+                        reduce(SeerrChange.Feed(SeerrSection.Search, state.value.search.withMedia(detail.media)))
+                    } else if (presentationCurrent != null &&
+                        state.value.section == SeerrSection.Requests &&
+                        state.value.detail?.notice == SeerrNotice.Created
+                    ) {
+                        reduce(SeerrChange.Feed(SeerrSection.Requests, state.value.requests.withMedia(detail.media)))
+                    }
                     updateDetail {
                         it.copy(
                             detail = detail,
@@ -825,6 +1037,12 @@ class SeerrViewModel(
             if (parent == null) {
                 reduce(SeerrChange.Detail(null))
                 reduce(SeerrChange.Focus(state.value.feed.selectedId))
+                if ((visit != null || presentationCurrent != null) &&
+                    state.value.section == SeerrSection.Requests &&
+                    !state.value.requests.loaded
+                ) {
+                    loadFeed()
+                }
             } else {
                 reduce(SeerrChange.Detail(parent.detail.copy(admissionFresh = false, loading = false)))
                 reduce(SeerrChange.Person(parent.person))
@@ -872,9 +1090,37 @@ class SeerrViewModel(
                             )
                         }
                     },
-                ) {
+                ) { created ->
+                    val requests = state.value.requests
+                    val media = detail.detail?.media
+                    if (presentationCurrent != null &&
+                        state.value.section == SeerrSection.Requests &&
+                        requests.loaded &&
+                        media != null &&
+                        media.key == created.request.key
+                    ) {
+                        // Replace a known request in its own slot or append the receipt. Only server pages advance nextSkip.
+                        val row = SeerrRow(media, created.request)
+                        val rows = requests.rawRows.toMutableList()
+                        val index = rows.indexOfFirst { it.id == row.id }
+                        if (index < 0) rows.add(row) else rows[index] = row
+                        reduce(SeerrChange.Feed(SeerrSection.Requests, requests.copy(rawRows = rows, rows = rows)))
+                    } else if (visit != null || presentationCurrent != null) {
+                        reduce(SeerrChange.Feed(SeerrSection.Requests, requests.copy(loaded = false)))
+                    }
                     updateDetail {
+                        val snapshot = it.detail
+                        val updated =
+                            if (presentationCurrent != null && snapshot != null) {
+                                snapshot.copy(
+                                    requests =
+                                        snapshot.requests.filterNot { row -> row.id == created.request.id } + created.request,
+                                )
+                            } else {
+                                snapshot
+                            }
                         it.copy(
+                            detail = updated,
                             mutation = SeerrMutation.None,
                             reviewVisible = false,
                             reviewSeason = null,
@@ -1028,7 +1274,7 @@ class SeerrViewModel(
         cancelReads()
         val snapshot = state.value.detail ?: return
         history.add(HistoryEntry(snapshot.copy(mutation = SeerrMutation.None, notice = null, admissionFresh = false)))
-        reduce(SeerrChange.Detail(SeerrDetailUi(row.media.key, entryId = ++entrySequence)))
+        reduce(SeerrChange.Detail(SeerrDetailUi(row.media.key, entryId = ++entrySequence, hasLibrary = !standalone)))
         reduce(SeerrChange.Focus(null))
         loadDetail(row.media.key)
     }
@@ -1103,7 +1349,7 @@ class SeerrViewModel(
         cancelReads()
         history.add(HistoryEntry(parent, person))
         reduce(SeerrChange.Person(null))
-        reduce(SeerrChange.Detail(SeerrDetailUi(row.media.key, entryId = ++entrySequence)))
+        reduce(SeerrChange.Detail(SeerrDetailUi(row.media.key, entryId = ++entrySequence, hasLibrary = !standalone)))
         reduce(SeerrChange.Focus(null))
         loadDetail(row.media.key)
     }

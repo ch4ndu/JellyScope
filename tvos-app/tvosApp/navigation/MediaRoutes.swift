@@ -65,18 +65,41 @@ struct HomeViewAllRoute: Hashable {
     let row: TvHomeRowKind
 }
 
+extension NavigationPath {
+    @MainActor
+    mutating func play(_ card: TvMediaCard, demo: DemoVisit?) {
+        guard card.isDirectlyPlayable else {
+            append(MediaRoute(itemId: card.id))
+            return
+        }
+        play(PlaybackRoute(itemId: card.id, mediaSourceId: nil, startPositionTicks: card.playbackPositionTicks), demo: demo)
+    }
+
+    @MainActor
+    mutating func play(_ route: PlaybackRoute, demo: DemoVisit?) {
+        if let demo {
+            demo.explainPlayback(route.itemId)
+        } else {
+            append(route)
+        }
+    }
+}
+
 extension View {
+    @ViewBuilder
     func mediaDestinations(
         session: Session,
         path: Binding<NavigationPath>,
+        demo: DemoVisit? = nil,
         onOpenPlaybackSettings: @escaping () -> Void
     ) -> some View {
-        self
+        let browse = self
             .navigationDestination(for: MediaRoute.self) { route in
                 ItemDetailView(
                     session: session,
                     itemId: route.itemId,
-                    onPlay: { path.wrappedValue.append($0) }
+                    demo: demo,
+                    onPlay: { path.wrappedValue.play($0, demo: demo) }
                 )
             }
             .navigationDestination(for: SeasonRoute.self) { route in
@@ -84,29 +107,28 @@ extension View {
                     session: session,
                     itemId: route.seriesId,
                     initialSeasonId: route.seasonId,
-                    onPlay: { path.wrappedValue.append($0) }
+                    demo: demo,
+                    onPlay: { path.wrappedValue.play($0, demo: demo) }
                 )
             }
             .navigationDestination(for: PersonRoute.self) { route in
                 PersonView(
                     session: session,
                     personId: route.personId,
-                    onPlay: { path.wrappedValue.append($0) }
+                    demo: demo,
+                    onPlay: { path.wrappedValue.play($0, demo: demo) }
                 )
             }
-            .navigationDestination(for: OfflinePlaybackRoute.self) { route in
-                PlayerScreen(
-                    session: session,
-                    offlineRoute: route,
-                    onOpenPlaybackSettings: onOpenPlaybackSettings
-                )
-            }
-            .navigationDestination(for: PlaybackRoute.self) { route in
-                PlayerScreen(
-                    session: session,
-                    route: route,
-                    onOpenPlaybackSettings: onOpenPlaybackSettings
-                )
-            }
+        if demo == nil {
+            browse
+                .navigationDestination(for: OfflinePlaybackRoute.self) { route in
+                    PlayerScreen(session: session, offlineRoute: route, onOpenPlaybackSettings: onOpenPlaybackSettings)
+                }
+                .navigationDestination(for: PlaybackRoute.self) { route in
+                    PlayerScreen(session: session, route: route, onOpenPlaybackSettings: onOpenPlaybackSettings)
+                }
+        } else {
+            browse
+        }
     }
 }

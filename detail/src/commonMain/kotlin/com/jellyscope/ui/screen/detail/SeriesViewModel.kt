@@ -4,6 +4,7 @@ package com.jellyscope.ui.screen.detail
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jellyscope.core.demo.DemoSession
 import com.jellyscope.core.domain.action.SetItemFavoriteAction
 import com.jellyscope.core.domain.action.SetItemPlayedAction
 import com.jellyscope.core.domain.model.JellyfinImageType
@@ -81,9 +82,9 @@ class SeriesViewModel(
     private val getNextUpUseCase: GetNextUpUseCase,
     private val getSeriesSeasonsUseCase: GetSeriesSeasonsUseCase,
     private val getSeasonEpisodesUseCase: GetSeasonEpisodesUseCase,
-    private val observePlaybackStopSettlementUseCase: ObservePlaybackStopSettlementUseCase,
+    private val observePlaybackStopSettlementUseCase: ObservePlaybackStopSettlementUseCase?,
     private val setItemFavoriteAction: SetItemFavoriteAction,
-    private val setItemPlayedAction: SetItemPlayedAction,
+    private val setItemPlayedAction: SetItemPlayedAction?,
     private val imageUrlBuilder: JellyfinImageUrlBuilder,
     private val playbackSelectionMemory: PlaybackSelectionMemory,
     private val getPlaybackLaunchContextUseCase: GetPlaybackLaunchContextUseCase,
@@ -92,6 +93,23 @@ class SeriesViewModel(
     private val formatterStringsProvider: suspend () -> DetailFormatterStrings = { detailFormatterStrings() },
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
+    constructor(visit: DemoSession, seriesId: String) :
+        this(
+            session = visit.presentationSession,
+            seriesId = seriesId,
+            getItemDetailUseCase = GetItemDetailUseCase(visit.media),
+            getRelatedItemsUseCase = GetRelatedItemsUseCase(visit.media),
+            getNextUpUseCase = GetNextUpUseCase(visit.media),
+            getSeriesSeasonsUseCase = GetSeriesSeasonsUseCase(visit.media),
+            getSeasonEpisodesUseCase = GetSeasonEpisodesUseCase(visit.media),
+            observePlaybackStopSettlementUseCase = null,
+            setItemFavoriteAction = SetItemFavoriteAction(visit.media),
+            setItemPlayedAction = null,
+            imageUrlBuilder = JellyfinImageUrlBuilder(),
+            playbackSelectionMemory = PlaybackSelectionMemory(),
+            getPlaybackLaunchContextUseCase = GetPlaybackLaunchContextUseCase(),
+        )
+
     private val episodeCache = mutableMapOf<String, List<EpisodeUi>>()
     private val episodeCacheLocationsByItemId = mutableMapOf<String, MutableSet<String>>()
     private val selectedMediaSourceIdsByEpisode = mutableMapOf<String, String>()
@@ -171,6 +189,7 @@ class SeriesViewModel(
     }
 
     private fun observePlaybackStopSettlements() {
+        if (observePlaybackStopSettlementUseCase == null) return
         viewModelScope.launch {
             combine(
                 observePlaybackStopSettlementUseCase(session.serverId, session.userId),
@@ -338,6 +357,7 @@ class SeriesViewModel(
     }
 
     private fun toggleFocusedEpisodeWatched() {
+        if (setItemPlayedAction == null) return
         val episode = currentFocusedEpisode() ?: return
         if (episode.watchedToggleInFlight) return
         val itemId = episode.itemId

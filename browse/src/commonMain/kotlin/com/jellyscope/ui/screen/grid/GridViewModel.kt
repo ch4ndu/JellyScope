@@ -7,6 +7,7 @@ package com.jellyscope.ui.screen.grid
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.jellyscope.core.coroutines.platformIoDispatcher
+import com.jellyscope.core.demo.DemoSession
 import com.jellyscope.core.domain.action.SetGridSortAction
 import com.jellyscope.core.domain.model.JellyfinImageUrlBuilder
 import com.jellyscope.core.domain.model.MediaItem
@@ -18,9 +19,11 @@ import com.jellyscope.ui.component.toMediaCardUi
 import com.jellyscope.ui.screen.home.HomeRow
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -37,7 +40,19 @@ class GridViewModel(
     private val setGridSortAction: SetGridSortAction,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val ioDispatcher: CoroutineDispatcher = platformIoDispatcher(),
+    private val visit: DemoSession? = null,
 ) : ViewModel() {
+    constructor(visit: DemoSession, row: HomeRow) :
+        this(
+            visit.presentationSession,
+            row,
+            GetRibbonItemsUseCase(visit.media),
+            JellyfinImageUrlBuilder(),
+            GetGridSortUseCase(visit.browsePreferences.gridSort),
+            SetGridSortAction(visit.browsePreferences.gridSort),
+            visit = visit,
+        )
+
     private val _state = MutableStateFlow<GridUiState>(GridUiState.Loading)
     val state: StateFlow<GridUiState> = _state.asStateFlow()
 
@@ -60,6 +75,7 @@ class GridViewModel(
     private val sortPersistenceMutex = Mutex()
 
     private var serverItems: List<MediaItem> = emptyList()
+    private var loadJob: Job? = null
     private var currentSort =
         getGridSortUseCase(sortKey)
             ?.let { name -> GridSort.entries.firstOrNull { sort -> sort.name == name } }
@@ -80,7 +96,13 @@ class GridViewModel(
     }
 
     init {
-        load()
+        if (visit == null) {
+            load()
+        } else {
+            viewModelScope.launch {
+                visit.favoriteIds.collect { load(keepContent = true) }
+            }
+        }
     }
 
     private fun setSort(sort: GridSort) {
@@ -104,15 +126,23 @@ class GridViewModel(
             // main thread.
             val items =
                 withContext(defaultDispatcher) {
-                    serverItems.sortedForGrid(sort).map { item -> item.toMediaCardUi(session, imageUrlBuilder) }
+                    serverItems.sortedForGrid(sort, visit?.addedOrder).map { item -> item.toMediaCardUi(session, imageUrlBuilder) }
                 }
             reduce(GridChange.Sorted(sort, items, sortGeneration))
         }
     }
 
-    fun accept(intent: GridIntent.BuildShuffleQueue): List<String> = serverItems.shuffled().map { item -> item.id }
+    fun accept(intent: GridIntent.BuildShuffleQueue): List<String> =
+        if (visit ==
+            null
+        ) {
+            serverItems.shuffled().map { it.id }
+        } else {
+            emptyList()
+        }
 
-    private fun load() {
+    private fun load(keepContent: Boolean = false) {
+        loadJob?.cancel()
         generation.addAndFetch(1L)
         val ribbon = row.toMediaRibbon()
         if (ribbon == null) {
@@ -120,24 +150,27 @@ class GridViewModel(
             return
         }
 
-        reduce(GridChange.Loading)
-        viewModelScope.launch {
-            getRibbonItemsUseCase(ribbon = ribbon).fold(
-                onSuccess = { items ->
-                    serverItems = items
-                    val cards =
-                        withContext(defaultDispatcher) {
-                            items.sortedForGrid(currentSort).map { item ->
-                                item.toMediaCardUi(session, imageUrlBuilder)
+        if (!keepContent || state.value !is GridUiState.Content) reduce(GridChange.Loading)
+        loadJob =
+            viewModelScope.launch {
+                getRibbonItemsUseCase(ribbon = ribbon).fold(
+                    onSuccess = { items ->
+                        serverItems = items
+                        val sort = currentSort
+                        val projection = generation.load()
+                        val cards =
+                            withContext(defaultDispatcher) {
+                                items.sortedForGrid(sort, visit?.addedOrder).map { item ->
+                                    item.toMediaCardUi(session, imageUrlBuilder)
+                                }
                             }
-                        }
-                    reduce(GridChange.Loaded(cards, currentSort, row))
-                },
-                onFailure = {
-                    reduce(GridChange.Failed())
-                },
-            )
-        }
+                        if (generation.load() == projection) reduce(GridChange.Loaded(cards, sort, row))
+                    },
+                    onFailure = {
+                        reduce(GridChange.Failed())
+                    },
+                )
+            }
     }
 }
 
@@ -149,14 +182,24 @@ internal fun HomeRow.toMediaRibbon(): MediaRibbon? =
         HomeRow.RecentlyAdded -> MediaRibbon.RecentlyAdded
     }
 
-internal fun List<MediaItem>.sortedForGrid(sort: GridSort): List<MediaItem> =
+internal fun List<MediaItem>.sortedForGrid(
+    sort: GridSort,
+    addedOrder: Map<String, Int>? = null,
+): List<MediaItem> =
     when (sort) {
         GridSort.Default -> this
         GridSort.Title ->
             sortedWith(
                 compareBy(String.CASE_INSENSITIVE_ORDER) { item -> item.name },
             )
-        GridSort.DateAdded -> sortedWith(nullsLastDescending { item -> item.dateCreated })
+        GridSort.DateAdded ->
+            if (addedOrder ==
+                null
+            ) {
+                sortedWith(nullsLastDescending { item -> item.dateCreated })
+            } else {
+                sortedBy { addedOrder[it.id] ?: Int.MAX_VALUE }
+            }
         GridSort.ReleaseDate -> sortedWith(nullsLastDescending { item -> item.releaseYear() })
         GridSort.Runtime -> sortedWith(nullsLastDescending { item -> item.runtime })
     }

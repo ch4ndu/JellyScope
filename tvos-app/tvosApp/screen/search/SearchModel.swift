@@ -13,8 +13,9 @@ final class SearchModel: ObservableObject {
     private var hasAppeared = false
     private var programmaticQueryEcho: String?
 
-    init(session: Session) {
-        let presenter = TvosEntry.shared.searchPresenter(session: session)
+    init(session: Session, demo: DemoVisit? = nil) {
+        let presenter = demo?.presenters.searchPresenter()
+            ?? TvosEntry.shared.searchPresenter(session: session)
         self.presenter = presenter
         self.state = presenter.state.value as! TvSearchState
         self.handle = presenter.watchState { [weak self] state in

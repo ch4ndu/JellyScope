@@ -235,7 +235,8 @@ runtime-only behavior and remain subject to authorization above.
 | Media details | `detail/src/commonTest` | Detail/series state, focus containers and restoration, track/subtitle selection, download drafts, layout and ambient-color policy |
 | Authentication | `auth/src/commonTest` | Login, Quick Connect, server entry and discovery state |
 | Downloads presentation | `downloads/src/commonTest` | Download list/detail state, commands and account/lease projections |
-| Android TV | `android-tv-app/src/test` | Persistence, account/cache boundaries, business state |
+| Shared Android TV screens | `android-tv-ui/src/test` | Route and focus restoration, player controls and settings in TV and the launcher. The TV app's unit-test tasks also run the matching UI library tests. |
+| JellyScope TV app | `android-tv-app/src/test` | App-specific playback health guidance |
 | Desktop | `desktop-app/src/test` | Shell behavior, including the cursor bridge |
 
 Apple/native and desktop tests cover bridge mapping/lifecycle beyond shared

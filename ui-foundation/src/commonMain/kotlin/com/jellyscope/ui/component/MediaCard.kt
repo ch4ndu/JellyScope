@@ -44,6 +44,7 @@ import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import coil3.size.Precision
 import com.jellyscope.core.data.remote.ImageAuthHeaderProvider
+import com.jellyscope.core.demo.isDemoPresentation
 import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.core.domain.model.JellyfinImageType
 import com.jellyscope.core.domain.model.JellyfinImageUrlBuilder
@@ -65,6 +66,7 @@ import com.jellyscope.ui.generated.resources.tv_kind_item
 import com.jellyscope.ui.generated.resources.tv_kind_library
 import com.jellyscope.ui.generated.resources.tv_kind_movie
 import com.jellyscope.ui.generated.resources.tv_kind_series
+import com.jellyscope.ui.image.LocalDemoPresentation
 import com.jellyscope.ui.theme.Dimensions
 import com.jellyscope.ui.theme.LocalJellyfinPalette
 import org.jetbrains.compose.resources.stringResource
@@ -433,7 +435,14 @@ fun authenticatedImageRequest(
     session: Session,
     decode: ImageDecode,
 ): ImageRequest {
-    val imageUrlBuilder = koinInject<JellyfinImageUrlBuilder>()
+    val imageUrlBuilder =
+        if (LocalDemoPresentation.current ==
+            null
+        ) {
+            koinInject<JellyfinImageUrlBuilder>()
+        } else {
+            remember { JellyfinImageUrlBuilder() }
+        }
     val imageUrl =
         remember(image, decode.width, imageUrlBuilder) {
             imageUrlBuilder.build(
@@ -456,6 +465,16 @@ fun authenticatedImageRequest(
     decode: ImageDecode? = ImageDecode.Poster,
 ): ImageRequest {
     val platformContext = LocalPlatformContext.current
+    val guest = LocalDemoPresentation.current
+    if (guest != null) {
+        return remember(guest, imageUrl, decode, platformContext) {
+            ImageRequest
+                .Builder(platformContext)
+                .data(guest.visit.artwork(imageUrl)?.imageUrl)
+                .apply { if (decode != null) size(decode.width, decode.height) }
+                .build()
+        }
+    }
     val imageAuthHeaderProvider = koinInject<ImageAuthHeaderProvider>()
     return remember(
         imageUrl,
@@ -485,6 +504,7 @@ fun buildAuthenticatedImageRequest(
     imageAuthHeaderProvider: ImageAuthHeaderProvider,
     decode: ImageDecode? = ImageDecode.Poster,
 ): ImageRequest {
+    if (session.isDemoPresentation) return ImageRequest.Builder(context).data(null).build()
     val account = session.accountIdentity()
     return ImageRequest
         .Builder(context)

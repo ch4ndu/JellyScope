@@ -29,6 +29,7 @@ import com.jellyscope.core.domain.action.ResumePausedDownloadsAction
 import com.jellyscope.core.domain.action.RetryDownloadAction
 import com.jellyscope.core.domain.action.UpdateDownloadedPlaybackAction
 import com.jellyscope.core.domain.action.WakeDownloadsQueueAction
+import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.core.domain.usecase.DownloadRemovalAuthorizationIssuer
 import com.jellyscope.core.domain.usecase.DownloadRemovalPreviewReader
 import com.jellyscope.core.domain.usecase.DownloadRemovalPreviewReleaser
@@ -60,10 +61,14 @@ import com.jellyscope.core.playback.DefaultOfflineArtifactResolver
 import com.jellyscope.core.playback.OfflineArtifactLeaseRegistry
 import com.jellyscope.core.playback.OfflineArtifactResolver
 import io.ktor.client.HttpClient
+import org.koin.core.scope.Scope
 import org.koin.dsl.module
 
 /** Download services included by Android mobile/TV, iOS, tvOS, and desktop entry graphs. */
-val downloadsModule =
+val downloadsModule = downloadsModule { true }
+
+/** Uses [canTransfer] to check the host's current policy when scheduling and claiming work. */
+fun downloadsModule(canTransfer: Scope.(AccountIdentity) -> Boolean) =
     module {
         single<HttpClient>(downloadTransferClientQualifier) {
             get<JellyfinClientFactory>().createDownloadTransfer()
@@ -88,6 +93,7 @@ val downloadsModule =
                 artifactStore = get(),
                 artifactLeaseRegistry = get(),
                 removalMutex = get(),
+                canTransfer = { account -> canTransfer(account) },
             )
         }
         single<DownloadRepository> { get<DefaultDownloadRepository>() }
@@ -112,7 +118,12 @@ val downloadsModule =
             )
         }
         single { FixedDownloadCapability() }
-        single { DownloadQueueCoordinator(repository = get()) }
+        single {
+            DownloadQueueCoordinator(
+                repository = get(),
+                canTransfer = { account -> canTransfer(account) },
+            )
+        }
         single {
             DownloadArtworkTransport(
                 downloadClient = get(downloadTransferClientQualifier),

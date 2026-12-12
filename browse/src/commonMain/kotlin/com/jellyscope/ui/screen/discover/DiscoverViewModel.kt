@@ -4,6 +4,7 @@ package com.jellyscope.ui.screen.discover
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jellyscope.core.demo.DemoSession
 import com.jellyscope.core.domain.model.JellyfinImageType
 import com.jellyscope.core.domain.model.JellyfinImageUrlBuilder
 import com.jellyscope.core.domain.model.LibraryFacet
@@ -38,6 +39,17 @@ class DiscoverViewModel(
     private val parentId: String? = null,
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
+    constructor(visit: DemoSession) :
+        this(
+            visit.presentationSession,
+            GetGenresUseCase(visit.media),
+            GetStudiosUseCase(visit.media),
+            GetCollectionsUseCase(visit.media),
+            GetSuggestionsUseCase(visit.media),
+            GetUpcomingEpisodesUseCase(visit.media),
+            JellyfinImageUrlBuilder(),
+        )
+
     private val _state = MutableStateFlow(DiscoverUiState())
     val state: StateFlow<DiscoverUiState> = _state.asStateFlow()
     private val genres =

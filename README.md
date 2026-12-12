@@ -38,9 +38,11 @@ and [building](docs/BUILD.md) for the appropriate path. Android native package
 and physical playback qualifications are tracked separately in the
 [native dependency runbook](docs/operations/android-native-dependencies.md).
 
-The separate [JellyScope Launcher](docs/launcher/README.md) is an Android TV Home
-app in development. Its guide covers setup, the optional server plugin and
-bounded device qualification.
+[JellyScope Launcher](docs/launcher/README.md) is an Android TV Home app in
+development. It runs independently of JellyScope TV, with installed apps first
+on Home, top tabs for browsing and Seerr, and its own playback and downloads.
+The [optional plugin](docs/launcher/README.md#install-the-jellyfin-plugin)
+customizes the Jellyfin tab. Only local builds are available.
 
 ## Getting started
 

@@ -16,8 +16,9 @@ final class SeerrModel: ObservableObject {
     private var sceneActive = false
     private var visible = false
 
-    init(session: Session, boundaryEpoch: Int64) {
-        let presenter = TvosEntry.shared.seerrPresenter(session: session, boundaryEpoch: boundaryEpoch)
+    init(session: Session, boundaryEpoch: Int64, demo: DemoVisit? = nil) {
+        let presenter = demo?.presenters.seerrPresenter()
+            ?? TvosEntry.shared.seerrPresenter(session: session, boundaryEpoch: boundaryEpoch)
         self.presenter = presenter
         self.state = presenter.currentState()
         stateHandle = presenter.watchState { [weak self] state in

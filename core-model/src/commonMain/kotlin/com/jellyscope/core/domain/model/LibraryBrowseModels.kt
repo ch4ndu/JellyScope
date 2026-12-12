@@ -123,11 +123,17 @@ enum class LibrarySortBy {
     DateLastContentAdded,
 }
 
-fun LibrarySortBy.isAvailableFor(collectionType: LibraryCollectionType): Boolean =
+/** Applies to both new and restored sorts. Each live client can offer a subset of Jellyfin's options. */
+fun LibrarySortBy.isAvailableFor(
+    collectionType: LibraryCollectionType,
+    isDemo: Boolean = false,
+): Boolean =
     when (this) {
-        LibrarySortBy.VideoBitRate -> collectionType == LibraryCollectionType.Movies
-        LibrarySortBy.DateLastContentAdded -> collectionType == LibraryCollectionType.TvShows
-        else -> true
+        LibrarySortBy.Name, LibrarySortBy.Random, LibrarySortBy.DateCreated, LibrarySortBy.PremiereDate -> true
+        LibrarySortBy.Runtime -> !isDemo || collectionType == LibraryCollectionType.Movies
+        LibrarySortBy.VideoBitRate -> !isDemo && collectionType == LibraryCollectionType.Movies
+        LibrarySortBy.DateLastContentAdded -> !isDemo && collectionType == LibraryCollectionType.TvShows
+        else -> !isDemo
     }
 
 enum class LibrarySortOrder {

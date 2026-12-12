@@ -2,6 +2,7 @@
 
 package com.jellyscope.tvos.presenter
 
+import com.jellyscope.core.demo.isDemoPresentation
 import com.jellyscope.core.domain.action.SetLibrarySortAction
 import com.jellyscope.core.domain.model.DEFAULT_LIBRARY_PAGE_SIZE
 import com.jellyscope.core.domain.model.JellyfinImageUrlBuilder
@@ -42,7 +43,7 @@ class TvLibraryBrowsePresenter(
     dispatchers: TvosDispatchers,
 ) : TvPresenter(dispatchers) {
     private val sortKey = "${session.serverId}:$libraryId"
-    private val sortOptions = collectionType.tvSortOptions()
+    private val sortOptions = collectionType.tvSortOptions(isDemo = session.isDemoPresentation)
     private val pendingSortWrites = Channel<Pair<LibrarySortBy, LibrarySortOrder>>(Channel.CONFLATED)
     private var filterDefinitions = LibraryFacets().toTvFilterProjection(collectionType, LibraryFilterSelection()).definitions
     private var appliedFilters = LibraryFilterSelection()
@@ -125,7 +126,9 @@ class TvLibraryBrowsePresenter(
             val savedSort =
                 withContext(workDispatcher) {
                     try {
-                        getLibrarySort(sortKey)?.takeIf { saved -> saved.sortBy.isAvailableFor(collectionType) }
+                        getLibrarySort(sortKey)?.takeIf { saved ->
+                            saved.sortBy.isAvailableFor(collectionType, session.isDemoPresentation)
+                        }
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Throwable) {
@@ -464,16 +467,17 @@ internal data class TvLibraryPageProjection(
     val totalCount: Int,
 )
 
-private fun LibraryCollectionType.tvSortOptions(): List<TvLibrarySortOption> =
-    listOf(
+private fun LibraryCollectionType.tvSortOptions(isDemo: Boolean): List<TvLibrarySortOption> =
+    listOfNotNull(
         LibrarySortBy.Name,
+        LibrarySortBy.Random.takeIf { isDemo },
         LibrarySortBy.DateCreated,
         LibrarySortBy.PremiereDate,
         LibrarySortBy.CommunityRating,
         LibrarySortBy.Runtime,
         LibrarySortBy.VideoBitRate,
         LibrarySortBy.DateLastContentAdded,
-    ).filter { sortBy -> sortBy.isAvailableFor(this) }
+    ).filter { sortBy -> sortBy.isAvailableFor(this, isDemo) }
         .map { sortBy -> TvLibrarySortOption(sortBy) }
 
 private const val LOAD_MORE_THRESHOLD = 12

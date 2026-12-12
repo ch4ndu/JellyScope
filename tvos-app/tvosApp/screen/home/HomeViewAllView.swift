@@ -14,10 +14,10 @@ struct HomeViewAllView: View {
     @State private var restoreTask: Task<Void, Never>?
     @State private var isVisible = false
 
-    init(session: Session, row: TvHomeRowKind, onPlay: @escaping (TvMediaCard) -> Void) {
+    init(session: Session, row: TvHomeRowKind, demo: DemoVisit? = nil, onPlay: @escaping (TvMediaCard) -> Void) {
         self.row = row
         self.onPlay = onPlay
-        _model = StateObject(wrappedValue: HomeViewAllModel(session: session, row: row))
+        _model = StateObject(wrappedValue: HomeViewAllModel(session: session, row: row, demo: demo))
     }
 
     var body: some View {

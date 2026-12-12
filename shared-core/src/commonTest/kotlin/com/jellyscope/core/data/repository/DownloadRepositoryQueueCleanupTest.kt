@@ -235,6 +235,22 @@ class DownloadRepositoryQueueCleanupTest {
         }
 
     @Test
+    fun queuedHeadRegainsEligibilityWhenTransferPermissionReturns() =
+        runTest {
+            val head = record(state = DownloadState.Queued, generation = 0L)
+            val queue = FakeQueueRepository(mutableListOf(head))
+            var transferAllowed = true
+            val coordinator = DownloadQueueCoordinator(queue) { candidate -> candidate == account && transferAllowed }
+
+            assertTrue(coordinator.hasClaimEligibleWork(account))
+            transferAllowed = false
+            assertFalse(coordinator.hasClaimEligibleWork(account))
+            assertEquals(head, queue.records.single())
+            transferAllowed = true
+            assertTrue(coordinator.hasClaimEligibleWork(account))
+        }
+
+    @Test
     fun lifecycleRequeueReturnsActiveAttemptToFifoForTheNextWake() =
         runTest {
             val records =

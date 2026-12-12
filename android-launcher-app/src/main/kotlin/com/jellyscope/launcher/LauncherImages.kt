@@ -219,11 +219,7 @@ internal class LauncherImageScope(
                 backdrop = artwork.type == JellyfinImageType.Backdrop,
                 maxWidth = LauncherStyle.HERO_MAX_WIDTH,
             )?.newBuilder()
-                ?.size(LauncherStyle.HERO_MAX_WIDTH, LauncherStyle.HERO_MAX_HEIGHT)
-                ?.scale(Scale.FIT)
-                ?.precision(Precision.EXACT)
-                ?.allowHardware(false)
-                ?.build()
+                ?.buildLauncherHeroRequest()
         }
 
     private fun imageRequest(
@@ -283,3 +279,10 @@ internal val LauncherCard.heroArtwork: JellyfinHeroArtwork?
             backdropTag = backdropTag ?: imageTag?.takeIf { backdrop },
             primaryTag = primaryTag ?: imageTag?.takeUnless { backdrop },
         )
+
+internal fun ImageRequest.Builder.buildLauncherHeroRequest(): ImageRequest =
+    size(LauncherStyle.HERO_MAX_WIDTH, LauncherStyle.HERO_MAX_HEIGHT)
+        .scale(Scale.FIT)
+        .precision(Precision.EXACT)
+        .allowHardware(false)
+        .build()

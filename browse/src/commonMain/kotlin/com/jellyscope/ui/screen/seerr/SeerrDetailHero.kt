@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import coil3.ImageLoader
+import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.core.domain.model.SeerrDetail
 import com.jellyscope.core.domain.model.SeerrQuality
 import com.jellyscope.core.domain.model.Session
@@ -37,11 +40,17 @@ import com.jellyscope.ui.component.rememberArtworkAmbientColor
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.seerr_back
 import com.jellyscope.ui.generated.resources.seerr_untitled
+import com.jellyscope.ui.image.mediaImageLoader
 import com.jellyscope.ui.screen.detail.DetailDimens
 import com.jellyscope.ui.theme.Dimensions
 import com.jellyscope.ui.theme.LocalJellyfinPalette
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
+
+val LocalSeerrImageLoader = staticCompositionLocalOf<ImageLoader?> { null }
+
+@Composable
+fun seerrImageLoader(): ImageLoader = LocalSeerrImageLoader.current ?: mediaImageLoader()
 
 /** The detail entry owns artwork for the whole scrolling surface, independently of browse settings. */
 @Composable
@@ -53,8 +62,20 @@ fun SeerrDetailSurface(
     extractor: AmbientColorExtractor = koinInject(),
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val account = session.accountIdentity()
-    val entry = "seerr:${state.entryId}:${state.key.stableId}"
+    SeerrDetailSurface(session.accountIdentity(), state, modifier, isTv, extractor = extractor, content = content)
+}
+
+@Composable
+fun SeerrDetailSurface(
+    account: AccountIdentity,
+    state: SeerrDetailUi,
+    modifier: Modifier,
+    isTv: Boolean,
+    artworkScope: String = "",
+    extractor: AmbientColorExtractor = koinInject(),
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val entry = "${artworkScope}seerr:${state.entryId}:${state.key.stableId}"
     val url = seerrArtworkUrl(state.detail?.backdropUrl) ?: seerrArtworkUrl(state.detail?.media?.posterUrl)
     val owner = url?.let { PublicArtworkOwner(account, entry, it) }
     val ambient = rememberArtworkAmbientColor(account, entry, url, extractor, owner)
@@ -63,6 +84,7 @@ fun SeerrDetailSurface(
         AmbientLayer(ambientColor = ambient.color, animationOwnerKey = entry)
         DetailHeroBackdrop(
             artworkUrl = url,
+            imageLoader = seerrImageLoader(),
             imageRequest = { source -> publicArtworkRequest(PublicArtworkOwner(account, entry, source)) },
             onImageLoaded = ambient::onImageLoaded,
             modifier = Modifier.align(Alignment.TopEnd),

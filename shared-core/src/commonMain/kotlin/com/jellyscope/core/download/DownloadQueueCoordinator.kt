@@ -18,6 +18,8 @@ import com.jellyscope.core.domain.model.DownloadRecord
 import com.jellyscope.core.domain.model.DownloadReservationExtensionResult
 import com.jellyscope.core.domain.model.DownloadState
 import com.jellyscope.core.domain.model.nextDownloadAttemptGeneration
+import com.jellyscope.core.util.DiagnosticTag
+import com.jellyscope.core.util.diagnosticLogger
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -35,7 +37,9 @@ internal sealed interface RegisteredAttemptFinalizationResult {
  */
 internal class DownloadQueueCoordinator(
     private val repository: DownloadQueueRepository,
+    private val canTransfer: (AccountIdentity) -> Boolean = { true },
 ) : DownloadCommandCoordinator {
+    private val logger = diagnosticLogger(DiagnosticTag.DownloadExecution)
     private val runnerMutex = Mutex()
     private var registeredAttempt: DownloadActiveAttemptRegistration? = null
     private var claimedAttempt: DownloadAttemptIdentity? = null
@@ -135,16 +139,20 @@ internal class DownloadQueueCoordinator(
         }
 
     /**
-     * The scheduling admission probe shares the exact new-claim guard and FIFO-head predicate
-     * used by [claimNext].  In particular, a queued row under a removal preview is not runnable
-     * merely because it is durable and visible in the record store.
+     * A removal preview or transfer denial leaves the FIFO head queued for a later wake.
+     * The repository rechecks permission at claim time because it can change after this probe.
      */
     suspend fun hasClaimEligibleWork(activeAccount: AccountIdentity): Boolean =
         runnerMutex.withLock {
             if (!canClaimNewWorkLocked(activeAccount)) return@withLock false
             val records = repository.allDownloads()
             if (hasDurableActiveLocked(records)) return@withLock false
-            fifoHeadLocked(records, activeAccount)?.state == DownloadState.Queued
+            if (fifoHeadLocked(records, activeAccount)?.state != DownloadState.Queued) return@withLock false
+            if (!canTransfer(activeAccount)) {
+                logger.i { "stage=download-eligibility event=rejected reason=transfer-denied" }
+                return@withLock false
+            }
+            true
         }
 
     suspend fun hasBlockedFifoHead(accountIdentity: AccountIdentity): Boolean =

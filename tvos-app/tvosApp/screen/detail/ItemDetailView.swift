@@ -15,6 +15,7 @@ struct ItemDetailView: View {
         session: Session,
         itemId: String,
         initialSeasonId: String? = nil,
+        demo: DemoVisit? = nil,
         onPlay: @escaping (PlaybackRoute) -> Void
     ) {
         self.session = session
@@ -24,7 +25,8 @@ struct ItemDetailView: View {
             wrappedValue: ItemDetailModel(
                 session: session,
                 itemId: itemId,
-                initialSeasonId: initialSeasonId
+                initialSeasonId: initialSeasonId,
+                demo: demo
             )
         )
     }

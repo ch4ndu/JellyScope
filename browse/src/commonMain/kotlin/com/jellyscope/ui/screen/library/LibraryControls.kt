@@ -38,6 +38,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import com.jellyscope.core.domain.model.LibraryCollectionType
 import com.jellyscope.core.domain.model.LibraryFilterSelection
@@ -76,6 +77,7 @@ import com.jellyscope.ui.generated.resources.library_sort_order_ascending_short
 import com.jellyscope.ui.generated.resources.library_sort_order_descending
 import com.jellyscope.ui.generated.resources.library_sort_order_descending_short
 import com.jellyscope.ui.generated.resources.library_sort_premiere_date
+import com.jellyscope.ui.generated.resources.library_sort_random
 import com.jellyscope.ui.generated.resources.library_sort_runtime
 import com.jellyscope.ui.generated.resources.library_studios
 import com.jellyscope.ui.generated.resources.library_watched_favorite
@@ -83,6 +85,7 @@ import com.jellyscope.ui.generated.resources.library_watched_played
 import com.jellyscope.ui.generated.resources.library_watched_resumable
 import com.jellyscope.ui.generated.resources.library_watched_unplayed
 import com.jellyscope.ui.generated.resources.library_years
+import com.jellyscope.ui.image.LocalDemoPresentation
 import com.jellyscope.ui.theme.Dimensions
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
@@ -95,17 +98,19 @@ internal fun LibrarySortMenu(
     sortOrder: LibrarySortOrder,
     onSetSort: (LibrarySortBy, LibrarySortOrder) -> Unit,
 ) {
-    val sortChoices = remember(collectionType) { librarySortChoices(collectionType) }
+    val guest = LocalDemoPresentation.current != null
+    val sortChoices = remember(collectionType, guest) { librarySortChoices(collectionType, isDemo = guest) }
     val activeChoice = sortChoices.firstOrNull { choice -> choice.sortBy == sortBy }
     val activeSortLabel = stringResource(activeChoice?.label ?: Res.string.library_sort_name)
+    val randomSelected = guest && sortBy == LibrarySortBy.Random
     val activeOrderLabel =
-        if (sortOrder == LibrarySortOrder.Ascending) {
-            stringResource(Res.string.library_sort_order_ascending_short)
-        } else {
-            stringResource(Res.string.library_sort_order_descending_short)
+        when {
+            randomSelected -> ""
+            sortOrder == LibrarySortOrder.Ascending -> stringResource(Res.string.library_sort_order_ascending_short)
+            else -> stringResource(Res.string.library_sort_order_descending_short)
         }
     var expanded by remember { mutableStateOf(false) }
-    val contentDescription = stringResource(Res.string.library_sort_button, activeSortLabel, activeOrderLabel)
+    val contentDescription = stringResource(Res.string.library_sort_button, activeSortLabel, activeOrderLabel).trimEnd()
 
     Box {
         TooltipIconButton(
@@ -124,25 +129,23 @@ internal fun LibrarySortMenu(
             onDismissRequest = { expanded = false },
         ) {
             sortChoices.forEach { choice ->
-                val selected = sortBy == choice.sortBy
+                val isSelected = sortBy == choice.sortBy
                 DropdownMenuItem(
                     text = { Text(stringResource(choice.label)) },
+                    modifier = if (guest) Modifier.semantics { selected = isSelected } else Modifier,
                     onClick = {
                         expanded = false
                         onSetSort(
                             choice.sortBy,
-                            if (
-                                choice.sortBy == LibrarySortBy.VideoBitRate ||
-                                choice.sortBy == LibrarySortBy.DateLastContentAdded
-                            ) {
-                                LibrarySortOrder.Descending
-                            } else {
-                                sortOrder
+                            when (choice.sortBy) {
+                                LibrarySortBy.Random -> LibrarySortOrder.Ascending
+                                LibrarySortBy.VideoBitRate, LibrarySortBy.DateLastContentAdded -> LibrarySortOrder.Descending
+                                else -> sortOrder
                             },
                         )
                     },
                     trailingIcon =
-                        if (selected) {
+                        if (isSelected) {
                             {
                                 Icon(
                                     imageVector = Icons.Filled.Check,
@@ -154,23 +157,25 @@ internal fun LibrarySortMenu(
                         },
                 )
             }
-            HorizontalDivider()
-            LibrarySortOrderMenuItem(
-                label = stringResource(Res.string.library_sort_order_ascending),
-                selected = sortOrder == LibrarySortOrder.Ascending,
-                onClick = {
-                    expanded = false
-                    onSetSort(sortBy, LibrarySortOrder.Ascending)
-                },
-            )
-            LibrarySortOrderMenuItem(
-                label = stringResource(Res.string.library_sort_order_descending),
-                selected = sortOrder == LibrarySortOrder.Descending,
-                onClick = {
-                    expanded = false
-                    onSetSort(sortBy, LibrarySortOrder.Descending)
-                },
-            )
+            if (!randomSelected) {
+                HorizontalDivider()
+                LibrarySortOrderMenuItem(
+                    label = stringResource(Res.string.library_sort_order_ascending),
+                    selected = sortOrder == LibrarySortOrder.Ascending,
+                    onClick = {
+                        expanded = false
+                        onSetSort(sortBy, LibrarySortOrder.Ascending)
+                    },
+                )
+                LibrarySortOrderMenuItem(
+                    label = stringResource(Res.string.library_sort_order_descending),
+                    selected = sortOrder == LibrarySortOrder.Descending,
+                    onClick = {
+                        expanded = false
+                        onSetSort(sortBy, LibrarySortOrder.Descending)
+                    },
+                )
+            }
         }
     }
 }
@@ -517,24 +522,20 @@ private data class LibrarySortChoice(
     val label: StringResource,
 )
 
-private fun librarySortChoices(collectionType: LibraryCollectionType): List<LibrarySortChoice> =
-    buildList {
-        addAll(
-            listOf(
-                LibrarySortChoice(LibrarySortBy.Name, Res.string.library_sort_name),
-                LibrarySortChoice(LibrarySortBy.DateCreated, Res.string.library_sort_date_added),
-                LibrarySortChoice(LibrarySortBy.PremiereDate, Res.string.library_sort_premiere_date),
-                LibrarySortChoice(LibrarySortBy.CommunityRating, Res.string.library_sort_community_rating),
-                LibrarySortChoice(LibrarySortBy.Runtime, Res.string.library_sort_runtime),
-            ),
-        )
-        if (LibrarySortBy.VideoBitRate.isAvailableFor(collectionType)) {
-            add(LibrarySortChoice(LibrarySortBy.VideoBitRate, Res.string.library_sort_bitrate))
-        }
-        if (LibrarySortBy.DateLastContentAdded.isAvailableFor(collectionType)) {
-            add(LibrarySortChoice(LibrarySortBy.DateLastContentAdded, Res.string.library_sort_last_episode_added))
-        }
-    }
+private fun librarySortChoices(
+    collectionType: LibraryCollectionType,
+    isDemo: Boolean,
+): List<LibrarySortChoice> =
+    listOfNotNull(
+        if (isDemo) LibrarySortChoice(LibrarySortBy.Random, Res.string.library_sort_random) else null,
+        LibrarySortChoice(LibrarySortBy.Name, Res.string.library_sort_name),
+        LibrarySortChoice(LibrarySortBy.DateCreated, Res.string.library_sort_date_added),
+        LibrarySortChoice(LibrarySortBy.PremiereDate, Res.string.library_sort_premiere_date),
+        LibrarySortChoice(LibrarySortBy.CommunityRating, Res.string.library_sort_community_rating),
+        LibrarySortChoice(LibrarySortBy.Runtime, Res.string.library_sort_runtime),
+        LibrarySortChoice(LibrarySortBy.VideoBitRate, Res.string.library_sort_bitrate),
+        LibrarySortChoice(LibrarySortBy.DateLastContentAdded, Res.string.library_sort_last_episode_added),
+    ).filter { choice -> choice.sortBy.isAvailableFor(collectionType, isDemo) }
 
 private fun LibraryFilterSelection.withExclusiveWatchedFilter(filter: LibraryItemFilter): LibraryFilterSelection {
     val withoutWatched =

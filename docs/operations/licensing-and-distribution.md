@@ -25,6 +25,12 @@ Third-party code, generated wrappers derived from third-party sources, fonts,
 media, native binaries, and imported assets keep their existing terms. Official
 identity assets remain subject to the separate trademark gate.
 
+The demo’s Credits section uses TMDB’s approved blue short logo, rasterized
+from its official SVG. TMDB’s attribution terms apply to the logo and notice.
+Movie and TV artwork belongs to its respective rights holders.
+[TMDB logos](https://www.themoviedb.org/about/logos-attribution) ·
+[TMDB attribution terms, section 3](https://www.themoviedb.org/api-terms-of-use)
+
 No per-file copyright line was added as part of the cutover. Copyright notices,
 when present, must remain accurate for generated, imported, adapted, and
 third-party files and must not be added or rewritten mechanically.

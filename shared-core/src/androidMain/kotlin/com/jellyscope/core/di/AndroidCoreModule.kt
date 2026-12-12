@@ -13,6 +13,7 @@ import com.jellyscope.core.data.local.DownloadDatabaseFactory
 import com.jellyscope.core.data.local.SecureStore
 import com.jellyscope.core.data.local.createJellyfinStoreDatabase
 import com.jellyscope.core.data.remote.ClientInfo
+import com.jellyscope.core.data.repository.LocalSubtitleSyncCoordinator
 import com.jellyscope.core.domain.platform.AndroidDiagnosticsEnvironment
 import com.jellyscope.core.domain.platform.DeviceInfoProvider
 import com.jellyscope.core.domain.platform.DiagnosticsEnvironment
@@ -25,11 +26,24 @@ import com.jellyscope.core.download.DownloadExecutionRecovery
 import com.jellyscope.core.download.DownloadLifecycleHost
 import com.jellyscope.core.playback.AndroidAudioFocusCoordinator
 import com.jellyscope.core.playback.AndroidMpvDiagnosticLogSource
+import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import org.koin.android.ext.koin.androidContext
+import org.koin.core.Koin
+import org.koin.core.module.Module
 import org.koin.dsl.module
+
+/** Android TV starts subtitle sync on signed-in foreground entry because the launcher can open a guest preview. */
+fun coreModuleWithDeferredLocalSubtitleSync(
+    jellyfinClient: (() -> HttpClient)? = null,
+    preserveForbiddenStatus: Boolean = false,
+): Module = createCoreModule(false, jellyfinClient, preserveForbiddenStatus)
+
+fun Koin.startLocalSubtitleSync() {
+    get<LocalSubtitleSyncCoordinator>()
+}
 
 fun androidCoreModule(
     context: Context,
@@ -62,6 +76,7 @@ fun androidCoreModule(
             driver = get(),
             queueCoordinator = get(),
             recovery = get(),
+            sessionRepository = get(),
             scope = get(),
         )
     }

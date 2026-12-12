@@ -26,6 +26,7 @@ internal class LauncherFocus {
     private var focusedKey by mutableStateOf<String?>(null)
     private var remembered by mutableStateOf<String?>(null)
     private var header: LauncherFocus? = null
+    private var content: LauncherFocus? = null
     private var headerKeys: Set<String> = emptySet()
     var enabled by mutableStateOf(true)
     val entryRequester = FocusRequester()
@@ -44,6 +45,15 @@ internal class LauncherFocus {
     ) {
         header = owner
         headerKeys = keys
+        owner.content = this
+    }
+
+    fun unbindHeader() {
+        val owner = header
+        if (owner != null && owner.content === this) owner.content = null
+        header = null
+        headerKeys = emptySet()
+        clearPending()
     }
 
     fun isParentTarget(key: String?): Boolean = key != null && key in headerKeys
@@ -52,13 +62,12 @@ internal class LauncherFocus {
 
     fun awaitingTarget(keys: List<String>): Boolean = pendingIn(keys) != null
 
-    fun clearPending() {
-        pending = null
+    fun cancelContentReveal() {
+        content?.clearPending()
     }
 
-    // The dialog dismisses before the Home window can accept focus again.
-    fun restoreAfterDialog(key: String) {
-        pending = key
+    fun clearPending() {
+        pending = null
     }
 
     fun retainPending(keys: List<String>): String? {
@@ -142,6 +151,7 @@ internal class LauncherFocus {
     }
 
     fun focused(key: String) {
+        cancelContentReveal()
         focusedKey = key
         remembered = key
         if (pending == key) {
@@ -151,7 +161,7 @@ internal class LauncherFocus {
     }
 
     private fun attempt(key: String) {
-        if (enabled && pending == key) {
+        if (enabled && !parentFocused && pending == key) {
             val accepted = runCatching { attached[key]?.requestFocus() ?: false }.getOrDefault(false)
             // A container's onEnter may redirect and clear this request itself.
             // Do not reinstate it just because the outer request was redirected.
@@ -166,7 +176,7 @@ internal class LauncherFocus {
             listSaver<LauncherFocus, String>(
                 save = { focus ->
                     buildList {
-                        add(focus.current.orEmpty())
+                        add(focus.remembered.orEmpty())
                         add(focus.homeRow)
                         add("v2:${focus.homeRowIndex}")
                         focus.rows.forEach { (row, position) ->

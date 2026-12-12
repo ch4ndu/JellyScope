@@ -75,6 +75,7 @@ fun SeerrPersonArtwork(
     modifier: Modifier = Modifier,
 ) {
     MeasuredAsyncImage(
+        imageLoader = seerrImageLoader(),
         model = seerrArtworkUrl(url),
         contentDescription = null,
         modifier = modifier,

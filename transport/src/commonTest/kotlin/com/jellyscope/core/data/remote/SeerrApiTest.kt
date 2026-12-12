@@ -7,6 +7,7 @@ import com.jellyscope.core.domain.model.SeerrLoginMethod
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
@@ -50,6 +51,11 @@ class SeerrApiTest {
                                             ),
                                     )
                                 2 -> {
+                                    assertEquals("/requests/api/v1/auth/jellyfin", request.url.encodedPath)
+                                    assertEquals(
+                                        Json.parseToJsonElement("""{"username":"member","password":" secret "}"""),
+                                        Json.parseToJsonElement(request.body.toByteArray().decodeToString()),
+                                    )
                                     assertEquals("connect.sid=session; XSRF-TOKEN=csrf", request.headers[HttpHeaders.Cookie])
                                     assertEquals("csrf", request.headers["X-XSRF-TOKEN"])
                                     respond(

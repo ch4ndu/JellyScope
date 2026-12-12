@@ -10,6 +10,7 @@ struct DetailActionsView: View {
     let onPlay: (PlaybackRoute) -> Void
 
     @Environment(\.tvAppearance) private var appearance
+    @Environment(\.demoVisit) private var demo
     @FocusState private var primaryFocused: Bool
     @State private var showingVersions = false
     @State private var showingAudio = false
@@ -20,9 +21,11 @@ struct DetailActionsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 22) {
-                if content.isPlayable {
+                if content.isPlayable || (demo != nil && (content.kind == .movie || content.kind == .episode)) {
                     Button {
-                        if let route = model.playbackRoute() {
+                        if let demo {
+                            demo.explainPlayback(content.id)
+                        } else if let route = model.playbackRoute() {
                             onPlay(route)
                         }
                     } label: {
@@ -37,13 +40,15 @@ struct DetailActionsView: View {
 
                 if content.canRestart {
                     Button {
-                        if let route = model.playbackRoute(restart: true) {
+                        if let demo {
+                            demo.explainPlayback(content.id)
+                        } else if let route = model.playbackRoute(restart: true) {
                             onPlay(route)
                         }
                     } label: {
                         Label(String(localized: "Play from Beginning"), systemImage: "backward.end.fill")
                     }
-                    .disabled(playbackSelectionBlocked || !content.isPlayable)
+                    .disabled(playbackSelectionBlocked || (demo == nil && !content.isPlayable))
                 }
 
                 if content.kind == .movie || content.kind == .episode {
@@ -53,9 +58,10 @@ struct DetailActionsView: View {
                             systemImage: content.played ? "checkmark.circle.fill" : "checkmark.circle"
                         )
                     }
+                    .disabled(demo != nil)
                 }
 
-                if session.enableContentDownloading && content.isPlayable && (content.kind == .movie || content.kind == .episode) {
+                if demo == nil && session.enableContentDownloading && content.isPlayable && (content.kind == .movie || content.kind == .episode) {
                     Button {
                         if let selection = model.downloadSelection() {
                             downloadRequest = DetailDownloadRequest(selection: selection)
@@ -74,18 +80,20 @@ struct DetailActionsView: View {
                 }
             }
 
-            HStack(spacing: 18) {
-                if model.state.versions.count > 1 {
-                    Button(String(localized: "Version")) { showingVersions = true }
-                }
-                if !model.state.audioTracks.isEmpty {
-                    Button(String(localized: "Audio")) { showingAudio = true }
-                }
-                if !model.state.subtitleTracks.isEmpty || subtitleContext != nil {
-                    Button(String(localized: "Subtitles")) { showingSubtitles = true }
-                }
-                if !model.state.mediaInfo.isEmpty {
-                    Button(String(localized: "Media Info")) { showingMediaInfo = true }
+            if demo == nil {
+                HStack(spacing: 18) {
+                    if model.state.versions.count > 1 {
+                        Button(String(localized: "Version")) { showingVersions = true }
+                    }
+                    if !model.state.audioTracks.isEmpty {
+                        Button(String(localized: "Audio")) { showingAudio = true }
+                    }
+                    if !model.state.subtitleTracks.isEmpty || subtitleContext != nil {
+                        Button(String(localized: "Subtitles")) { showingSubtitles = true }
+                    }
+                    if !model.state.mediaInfo.isEmpty {
+                        Button(String(localized: "Media Info")) { showingMediaInfo = true }
+                    }
                 }
             }
 
@@ -124,7 +132,7 @@ struct DetailActionsView: View {
             )
         }
         .sheet(item: $downloadRequest) { request in
-            DownloadRequestView(session: session, selection: request.selection)
+            if demo == nil { DownloadRequestView(session: session, selection: request.selection) }
         }
         .onChange(of: model.state.selectedMediaSourceId) { _, _ in
             showingSubtitles = false
@@ -135,12 +143,12 @@ struct DetailActionsView: View {
             downloadRequest = nil
         }
         .sheet(isPresented: $showingMediaInfo) {
-            DetailMediaInfoView(rows: model.state.mediaInfo)
+            if demo == nil { DetailMediaInfoView(rows: model.state.mediaInfo) }
         }
     }
 
     private var subtitleContext: DetailSubtitleContext? {
-        guard content.kind == .movie || content.kind == .episode,
+        guard demo == nil, content.kind == .movie || content.kind == .episode,
               let sourceId = model.state.selectedMediaSourceId else { return nil }
         return DetailSubtitleContext(
             session: session,

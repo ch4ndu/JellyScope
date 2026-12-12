@@ -244,6 +244,9 @@ tasks.configureEach {
     if (name == "preReleaseBuild") {
         dependsOn(rootProject.tasks.named("verifyAndroidBinaryLicenseMetadataReadiness"))
     }
+    if (name == "testDebugUnitTest" || name == "testReleaseUnitTest") {
+        dependsOn(":android-tv-ui:$name")
+    }
 }
 
 tasks.register("verifyDevServerLiteralEscaping") {
@@ -256,34 +259,23 @@ tasks.register("verifyDevServerLiteralEscaping") {
 }
 
 dependencies {
-    implementation(project(":ui-focus-scroll"))
-    implementation(project(":android-hero-ui"))
     coreLibraryDesugaring(libs.desugar.jdk.libs)
     // Keep the project-owned mpv module direct and before shared-core so the
     // app's coexistence rule resolves its audited NDK-29 libc++ runtime.
     implementation(project(":android-libmpv"))
     implementation(project(":shared-core"))
     implementation(project(":shared-ui"))
-    implementation("org.jetbrains.compose.ui:ui-tooling-preview:${libs.versions.composeMultiplatform.get()}")
-    implementation(
-        "org.jetbrains.compose.components:components-resources:${libs.versions.composeMultiplatform.get()}",
-    )
+    implementation(project(":android-tv-ui"))
     implementation(libs.androidx.activity.compose)
     implementation(libs.jetbrains.lifecycle.runtime.compose)
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.palette.ktx)
-    implementation(libs.androidx.tvprovider)
-    implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.koin.android)
     implementation(libs.koin.compose.viewmodel)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)
     implementation(libs.media3.ffmpeg.decoder)
-    implementation(libs.tv.material)
-    implementation(libs.coil.compose)
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
-    debugImplementation("org.jetbrains.compose.ui:ui-tooling:${libs.versions.composeMultiplatform.get()}")
 }

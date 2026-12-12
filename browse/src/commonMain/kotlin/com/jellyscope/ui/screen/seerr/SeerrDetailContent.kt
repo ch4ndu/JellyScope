@@ -64,6 +64,7 @@ import com.jellyscope.ui.component.FocusableBox
 import com.jellyscope.ui.component.MeasuredAsyncImage
 import com.jellyscope.ui.component.MediaCard
 import com.jellyscope.ui.component.PersonCard
+import com.jellyscope.ui.component.tmdbCredits
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.seerr_approval_required
 import com.jellyscope.ui.generated.resources.seerr_auto_approval
@@ -125,6 +126,7 @@ import com.jellyscope.ui.generated.resources.seerr_uncertain
 import com.jellyscope.ui.generated.resources.seerr_unknown
 import com.jellyscope.ui.generated.resources.seerr_untitled
 import com.jellyscope.ui.generated.resources.seerr_working
+import com.jellyscope.ui.image.LocalDemoPresentation
 import com.jellyscope.ui.screen.detail.DetailDimens
 import com.jellyscope.ui.screen.detail.requestFocusSafely
 import com.jellyscope.ui.theme.AvailabilityColors
@@ -198,6 +200,7 @@ fun SeerrDetailContent(
     }
     val content = Modifier.widthIn(max = Dimensions.adaptiveContentMaxWidth).fillMaxWidth().padding(horizontal = Dimensions.screenPadding)
     val detail = state.detail
+    val showTmdbCredits = LocalDemoPresentation.current != null
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         state = scroll,
@@ -429,6 +432,7 @@ fun SeerrDetailContent(
                 }
             }
         }
+        tmdbCredits(showTmdbCredits && detail != null, scroll)
     }
     if (state.reviewVisible) {
         AlertDialog(
@@ -506,6 +510,7 @@ fun SeerrPoster(
 ) {
     Box(modifier.aspectRatio(Dimensions.posterCardAspectRatio)) {
         MeasuredAsyncImage(
+            imageLoader = seerrImageLoader(),
             model = seerrArtworkUrl(media.posterUrl),
             contentDescription = stringResource(Res.string.seerr_poster, media.title ?: stringResource(Res.string.seerr_untitled)),
             contentScale = ContentScale.Crop,
@@ -787,6 +792,7 @@ fun SeerrSeasonArtwork(
 ) {
     Box(modifier) {
         MeasuredAsyncImage(
+            imageLoader = seerrImageLoader(),
             model = imageUrl,
             contentDescription = null,
             modifier = Modifier.matchParentSize(),

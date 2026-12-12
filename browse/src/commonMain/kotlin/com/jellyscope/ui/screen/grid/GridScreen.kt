@@ -58,6 +58,9 @@ import com.jellyscope.ui.generated.resources.home_favorites
 import com.jellyscope.ui.generated.resources.home_next_up
 import com.jellyscope.ui.generated.resources.home_recently_added
 import com.jellyscope.ui.generated.resources.home_resume
+import com.jellyscope.ui.image.LocalDemoPresentation
+import com.jellyscope.ui.image.browsePlayAction
+import com.jellyscope.ui.image.demoViewModel
 import com.jellyscope.ui.screen.home.HomeRow
 import com.jellyscope.ui.theme.Dimensions
 import org.jetbrains.compose.resources.StringResource
@@ -77,7 +80,7 @@ fun GridScreen(
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: GridViewModel =
-        koinViewModel(
+        demoViewModel(row.name) { GridViewModel(it, row) } ?: koinViewModel(
             parameters = { parametersOf(session, row) },
         ),
 ) {
@@ -90,9 +93,9 @@ fun GridScreen(
         onBack = onBack,
         onRetry = { viewModel.accept(GridIntent.Retry) },
         onSortSelected = { value -> viewModel.accept(GridIntent.SetSort(value)) },
-        onShuffle = { onShuffleQueue(viewModel.accept(GridIntent.BuildShuffleQueue)) },
+        onShuffle = LocalDemoPresentation.current?.unavailable ?: { onShuffleQueue(viewModel.accept(GridIntent.BuildShuffleQueue)) },
         onItemSelected = onItemSelected,
-        onPlayItem = onPlayItem,
+        onPlayItem = browsePlayAction(onPlayItem),
         onSettingsClick = onSettingsClick,
         modifier = modifier,
     )

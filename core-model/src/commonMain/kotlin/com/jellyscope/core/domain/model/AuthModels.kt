@@ -20,6 +20,7 @@ data class Session(
     val deviceId: String,
     val enableContentDownloading: Boolean = false,
     val maxParentalRating: Int? = null,
+    val onlineAccessRejected: Boolean = false,
 )
 
 val Session.isKidsPlaybackEligible: Boolean

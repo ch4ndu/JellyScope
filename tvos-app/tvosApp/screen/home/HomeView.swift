@@ -4,11 +4,13 @@ import SwiftUI
 import SharedTv
 
 struct HomeView: View {
+    private let demo: DemoVisit?
     @StateObject private var model: HomeModel
     @Binding private var path: NavigationPath
 
-    init(session: Session, path: Binding<NavigationPath>) {
-        _model = StateObject(wrappedValue: HomeModel(session: session))
+    init(session: Session, demo: DemoVisit? = nil, path: Binding<NavigationPath>) {
+        self.demo = demo
+        _model = StateObject(wrappedValue: HomeModel(session: session, demo: demo))
         _path = path
     }
 
@@ -19,19 +21,7 @@ struct HomeView: View {
             onViewAll: { row in
                 path.append(HomeViewAllRoute(row: row))
             },
-            onPlay: { card in
-                if card.isDirectlyPlayable {
-                    path.append(
-                        PlaybackRoute(
-                            itemId: card.id,
-                            mediaSourceId: nil,
-                            startPositionTicks: card.playbackPositionTicks
-                        )
-                    )
-                } else {
-                    path.append(MediaRoute(itemId: card.id))
-                }
-            }
+            onPlay: { card in path.play(card, demo: demo) }
         )
         .onAppear {
             model.reload()

@@ -6,6 +6,7 @@ import SharedTv
 struct LibraryTabView: View {
     let session: Session
     let library: TvLibraryTile
+    private let demo: DemoVisit?
 
     @Binding private var path: NavigationPath
     @StateObject private var hubModel: LibraryHubModel
@@ -19,13 +20,15 @@ struct LibraryTabView: View {
     init(
         session: Session,
         library: TvLibraryTile,
+        demo: DemoVisit? = nil,
         path: Binding<NavigationPath>
     ) {
         self.session = session
         self.library = library
+        self.demo = demo
         _path = path
-        _hubModel = StateObject(wrappedValue: LibraryHubModel(session: session, library: library))
-        _browseModel = StateObject(wrappedValue: LibraryBrowseModel(session: session, library: library))
+        _hubModel = StateObject(wrappedValue: LibraryHubModel(session: session, library: library, demo: demo))
+        _browseModel = StateObject(wrappedValue: LibraryBrowseModel(session: session, library: library, demo: demo))
     }
 
     var body: some View {
@@ -97,17 +100,7 @@ struct LibraryTabView: View {
     }
 
     private func openPlayback(_ card: TvMediaCard) {
-        if card.isDirectlyPlayable {
-            path.append(
-                PlaybackRoute(
-                    itemId: card.id,
-                    mediaSourceId: nil,
-                    startPositionTicks: card.playbackPositionTicks
-                )
-            )
-        } else {
-            path.append(MediaRoute(itemId: card.id))
-        }
+        path.play(card, demo: demo)
     }
 
     private func settleFocusedMedia() {

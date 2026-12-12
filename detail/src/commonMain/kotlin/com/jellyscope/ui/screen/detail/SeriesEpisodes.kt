@@ -61,12 +61,14 @@ import com.jellyscope.ui.generated.resources.detail_mark_watched_cd
 import com.jellyscope.ui.generated.resources.detail_retry
 import com.jellyscope.ui.generated.resources.detail_unfavorite
 import com.jellyscope.ui.generated.resources.detail_unfavorite_cd
+import com.jellyscope.ui.generated.resources.home_card_cd_episode
 import com.jellyscope.ui.generated.resources.media_info_action
 import com.jellyscope.ui.generated.resources.media_info_open
 import com.jellyscope.ui.generated.resources.series_episode_cd
 import com.jellyscope.ui.generated.resources.series_episodes
 import com.jellyscope.ui.generated.resources.series_error
 import com.jellyscope.ui.generated.resources.series_no_episodes
+import com.jellyscope.ui.image.LocalDemoPresentation
 import com.jellyscope.ui.theme.Dimensions
 import org.jetbrains.compose.resources.stringResource
 import com.jellyscope.ui.component.MeasuredAsyncImage as AsyncImage
@@ -158,7 +160,18 @@ private fun EpisodeRow(
     onPlayClick: (String, Long, String?, Int?, SubtitleSelectionIntent) -> Unit,
     onMediaInfoClick: (EpisodeUi) -> Unit,
 ) {
-    val contentDescription = stringResource(Res.string.series_episode_cd, episode.title)
+    val guest = LocalDemoPresentation.current
+    val contentDescription =
+        stringResource(
+            if (guest ==
+                null
+            ) {
+                Res.string.series_episode_cd
+            } else {
+                Res.string.home_card_cd_episode
+            },
+            episode.title,
+        )
     val horizontalContentPadding = adaptiveHorizontalContentPadding()
     val trackSelectionState =
         rememberDetailTrackSelectionState(
@@ -177,6 +190,10 @@ private fun EpisodeRow(
                     this.contentDescription = contentDescription
                     role = Role.Button
                 }.clickable {
+                    if (guest != null) {
+                        guest.openEpisode(episode.itemId)
+                        return@clickable
+                    }
                     onPlayClick(
                         episode.itemId,
                         episode.playAction.startPositionTicks,

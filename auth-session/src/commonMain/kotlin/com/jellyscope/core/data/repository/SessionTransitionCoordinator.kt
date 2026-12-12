@@ -64,8 +64,11 @@ class SessionTransitionCoordinator(
         return serverScopedStoreRegistry.withBoundaryMutation(block)
     }
 
-    suspend fun beginAuthenticationAttempt(): AuthenticationAttemptToken =
+    suspend fun beginAuthenticationAttempt(): AuthenticationAttemptToken = beginAuthenticationAttempt {}
+
+    internal suspend fun beginAuthenticationAttempt(validateOwner: suspend () -> Unit): AuthenticationAttemptToken =
         withBoundaryMutation {
+            validateOwner()
             latestAuthenticationAttempt += 1
             AuthenticationAttemptToken(latestAuthenticationAttempt)
         }
@@ -196,10 +199,11 @@ class SessionTransitionCoordinator(
             result
         }
 
-    internal suspend fun commitSameBoundaryParentalRatingUpdate(
+    internal suspend fun commitSameBoundaryPolicyUpdate(
         expectedSession: Session,
         expectedBoundaryEpoch: Long,
         maxParentalRating: Int?,
+        enableContentDownloading: Boolean,
         currentSessionState: () -> SessionState,
         readSnapshot: suspend () -> CommittedSessionSnapshot,
         persist: suspend (Session) -> CommittedSessionSnapshot,
@@ -223,7 +227,11 @@ class SessionTransitionCoordinator(
                 return@withBoundaryMutation ParentalRatingUpdateResult.Rejected
             }
 
-            val updatedSession = expectedSession.copy(maxParentalRating = maxParentalRating)
+            val updatedSession =
+                expectedSession.copy(
+                    maxParentalRating = maxParentalRating,
+                    enableContentDownloading = enableContentDownloading,
+                )
             if (updatedSession == expectedSession) {
                 return@withBoundaryMutation ParentalRatingUpdateResult.Unchanged
             }

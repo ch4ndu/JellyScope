@@ -70,12 +70,13 @@ if (( $# == 0 )); then
     apk_paths=(
         "$repo_root/android-app/build/outputs/apk/release/android-app-release.apk"
         "$repo_root/android-tv-app/build/outputs/apk/release/android-tv-app-release.apk"
+        "$repo_root/android-launcher-app/build/outputs/apk/release/android-launcher-app-release.apk"
     )
 else
     apk_paths=("$@")
 fi
 
-(( ${#apk_paths[@]} == 2 )) || die "Expected both mobile and TV release APKs"
+(( ${#apk_paths[@]} == 2 || ${#apk_paths[@]} == 3 )) || die "Expected mobile and TV release APKs with an optional launcher release APK"
 
 for command in awk cmp grep unzip; do
     command -v "$command" >/dev/null 2>&1 || die "Required command is missing: $command"

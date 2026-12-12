@@ -4,10 +4,12 @@ import SharedTv
 import SwiftUI
 
 struct SearchView: View {
+    private let demo: DemoVisit?
     @StateObject private var model: SearchModel
     @Binding private var path: NavigationPath
-    init(session: Session, path: Binding<NavigationPath>) {
-        _model = StateObject(wrappedValue: SearchModel(session: session))
+    init(session: Session, demo: DemoVisit? = nil, path: Binding<NavigationPath>) {
+        self.demo = demo
+        _model = StateObject(wrappedValue: SearchModel(session: session, demo: demo))
         _path = path
     }
 
@@ -28,22 +30,8 @@ struct SearchView: View {
             onSelectPerson: model.selectPerson,
             onClearPerson: model.clearPerson,
             onSelectResultCategory: model.selectResultCategory,
-            onPlay: play
+            onPlay: { card in path.play(card, demo: demo) }
         )
         .onAppear(perform: model.viewAppeared)
-    }
-
-    private func play(_ card: TvMediaCard) {
-        guard card.isDirectlyPlayable else {
-            path.append(MediaRoute(itemId: card.id))
-            return
-        }
-        path.append(
-            PlaybackRoute(
-                itemId: card.id,
-                mediaSourceId: nil,
-                startPositionTicks: card.playbackPositionTicks
-            )
-        )
     }
 }

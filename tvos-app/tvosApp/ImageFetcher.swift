@@ -99,6 +99,7 @@ struct RemoteImage: View {
     let fallbackTitle: String?
 
     @EnvironmentObject private var appearanceModel: TvAppearanceModel
+    @Environment(\.demoVisit) private var demo
     @Environment(\.displayScale) private var displayScale
     @State private var bounds: CGSize = .zero
     @State private var image: UIImage?
@@ -141,8 +142,13 @@ struct RemoteImage: View {
         .task(id: "\(url ?? "")|\(appearanceModel.state.imageQuality.name)|\(pixelSize?.width ?? 0)x\(pixelSize?.height ?? 0)") {
             image = nil
             guard let url else { return }
-            if appearanceModel.state.imageQuality.name != "High", pixelSize == nil { return }
-            let loadedImage = await ImageFetcher.shared.image(for: url, pixelSize: pixelSize)
+            let loadedImage: UIImage?
+            if let demo {
+                loadedImage = await demo.artwork.image(for: url)
+            } else {
+                if appearanceModel.state.imageQuality.name != "High", pixelSize == nil { return }
+                loadedImage = await ImageFetcher.shared.image(for: url, pixelSize: pixelSize)
+            }
             guard !Task.isCancelled, self.url == url else { return }
             image = loadedImage
         }

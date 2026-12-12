@@ -1,6 +1,9 @@
 # TV UX Behavior Contract
 
-These rules apply to Android TV.
+JellyScope TV and the launcher share the Android TV screens and focus groups.
+Rail and drawer instructions describe JellyScope TV. The launcher uses
+[top tabs](launcher.md#launcher-tabs-and-connection-flow) and enters the
+same content with Down.
 
 <a id="why"></a>
 
@@ -194,37 +197,29 @@ For Detail-family traversal, use [Related shelf focus](tv-screen-behavior.md#rel
   contains 1–128 ASCII letters, digits, hyphens or underscores. Extra/duplicate
   parameters, additional path segments, port, user info and fragment are rejected.
   Do not add a version query parameter to this strict v1 shape.
-- The launcher-owned vendored `JellyScopePlaybackContract.kt` builds the URI;
-  `android-tv-app/TvPlaybackLink.kt` owns receiver enforcement. Keep these two
-  app-local copies and this guide synchronized; compare the exact URI shape,
-  identifier rules and component when either changes. There is no contract SDK.
-- The launcher explicitly targets package `com.udnahc.jellyscope`, Activity
-  `com.jellyscope.tv.MainActivity`, and declares package visibility. It validates
-  the current account/epoch and selected visible item before resolution and again
-  immediately before synchronous dispatch. Credentials and media/server URLs
-  never enter the intent. Missing players, launch failures and invalid live
-  sessions show a local dialog. Launcher discards presses from a previous
-  visit or a row that has left the active tab.
+- Both installations accept external links. To select an installation, target
+  `com.udnahc.jellyscope/com.jellyscope.tv.MainActivity` for TV or
+  `com.udnahc.jellyscope.launcher/com.jellyscope.launcher.MainActivity` for
+  the launcher. Keep credentials and server URLs out of intents. The launcher
+  routes its own selections inside its media host.
+
 - The receiver handles cold launch and `onNewIntent`, waiting for restoration.
-  Logged-out or mismatched-account links are consumed and show a notice directing
-  the user to matching-account setup and a fresh launcher selection. They never
-  select an account, sign in, or replay after login/switching. Notices reset on
-  session-state changes; requested identifiers are not displayed.
+  Outside demo mode, logged-out or mismatched-account links show a notice
+  directing the user to matching-account setup and a fresh selection.
+  During a demo visit, consume account links silently and keep the demo open.
+  Neither path selects an account, signs in or replays the link after an
+  account change. Notices reset on session changes and omit identifiers.
 - All supported `play`, `details` and account-bound Watch Next deliveries open
   typed standalone details without autoplay. A link received while a player is
   open is consumed with a notice, preserving that player. Repeated identical
   links have distinct delivery identities; the latest actual intent wins.
-- Launcher card selection uses `jellyscope://details/ITEM_ID?serverId=SERVER_ID&userId=USER_ID`,
-  with the same strict identifier/query rules as `play`. The receiver declares a
-  separate DEFAULT/BROWSABLE filter. Before explicit dispatch, the launcher checks
-  the expected enabled/exported component and resolves the package-limited implicit
-  details intent with MATCH_DEFAULT_ONLY. Missing/disabled targets retain setup
-  guidance; an installed receiver without support shows update guidance, never a
-  direct-play fallback.
+- External `jellyscope://details/ITEM_ID?serverId=SERVER_ID&userId=USER_ID`
+  links use the same identifier and query rules as `play`. Each receiver
+  declares a separate DEFAULT/BROWSABLE filter.
+
 - Look up only the item kind with a cancellable account-bound request and playback
   fields disabled. Open Series for series and Detail for Movie/Episode/Other.
   The destination loads metadata and decides Resume from its saved position.
-  Launcher progress is display-only.
 - Before and after lookup, current delivery/account/epoch and active-player guards
   apply. Cancellation propagates; identity-checked consumption cannot clear a
   newer delivery. Successful lookup replaces the navigation root with a fresh
@@ -246,23 +241,19 @@ For Detail-family traversal, use [Related shelf focus](tv-screen-behavior.md#rel
   This does not provide durable process-death deduplication: a redelivered intent
   can repeat lookup. Mismatched/logged-out links retain setup notices and never
   switch accounts; Watch Next uses the same checks and typed lookup.
-- When the live launcher resumes, its existing focus restoration and manual Jellyfin
-  refresh run. Progress depends on player server reporting. Dispatch is not a
-  playback-success acknowledgement; diagnostics omit URIs and identifiers.
-  These navigation and lifecycle rules require separate device qualification;
-  source review and host checks do not prove transition timing or platform return.
+- Diagnostics omit URIs and identifiers. Transition timing and platform return
+  require device qualification.
 
 ### Launcher guest previews
 
-For a visible sample movie, series or episode, send
-`ACTION_VIEW jellyscope://demo/ITEM_ID` with one canonical ASCII identifier
-and no query. Check the current visit and row, the enabled TV main Activity,
-and support for the exact exported `com.jellyscope.tv.GuestDetailActivity`.
-Show setup guidance if TV is missing and update guidance for an older install.
+The TV app still accepts external `ACTION_VIEW jellyscope://demo/ITEM_ID`
+links with one canonical ASCII identifier and no query in
+`com.jellyscope.tv.GuestDetailActivity`. The launcher opens sample details
+inside its own demo visit.
 
 The guest Activity uses standard launch mode in the caller’s task and opens
-sample detail as its root. Back dismisses credits or unwinds nested details
-before returning to the Launcher card. **Close preview** returns directly.
+sample detail as its root. Back unwinds nested details before returning to the
+calling app. **Close preview** returns directly.
 Keep this task independent of the TV app’s account and demo navigation, and
 keep sample IDs out of account-bound lookups.
 

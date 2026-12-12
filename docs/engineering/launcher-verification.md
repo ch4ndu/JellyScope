@@ -8,9 +8,9 @@ remain unqualified.
 
 ## Evidence levels
 
-Bounded physical checks on a TiVo Stream 4K running Android 12 established
-installation, cold launch, selected media handoffs, focus restoration and a
-physical Home-helper path. They do not qualify every ordinary-app or Home flow.
+Earlier TiVo Stream 4K checks on Android 12 covered installation, cold launch,
+the former external media handoff, focus restoration and a physical Home-helper
+path. Local playback, Downloads and the shared TV screens need fresh device checks.
 
 | Area | Remaining limits |
 | --- | --- |
@@ -25,15 +25,35 @@ Record device model, firmware, API/ABI, remote, APK hash and results for each
 check. Host builds and source inspection do not establish device behavior.
 
 1. Verify install, update, restart and ordinary launch.
-2. Check Apps inventory, Move persistence, login/cancel/keyboard, account cleanup,
-   offline/empty media, settings and playback handoff/return.
-3. Check rapid tab traversal, focus restoration, row changes and large-font layouts.
-4. Compare ordinary Back with default-Home Back; verify cold/repeated physical Home,
+2. Check Apps inventory and Move persistence. Sign in from Jellyfin and
+   verify custom shelves open. Repeat from Settings and expect Home.
+   Play a movie and select a signed-in season episode with OK. Check that
+   playback stays in the launcher and Back restores the episode.
+3. After a confirmed rejection, restart offline and resume a completed
+   download. Verify sign-in stays available and new transfers stay blocked.
+   Reconnect with the same account. Check download removal and cancellation.
+4. Check rapid tab traversal, long library names and large fonts. Return to a
+   repeated title on its original shelf. Test Requests with standalone, linked
+   and demo accounts. On a later My Requests page, request another season
+   and check Back restores the selected poster. Continue scrolling. Confirm
+   a new parental restriction clears the catalog and any pending confirmation.
+5. Compare ordinary Back with default-Home Back. Verify cold/repeated physical Home,
    selector return, process recreation and reboot. Saved selection alone is insufficient.
-5. Verify plugin save/reorder/hide, restricted-user visibility, invalid configuration
-   and plugin absence/offline fallback on a matching development server.
-6. For the optional helper, test physical Home from another app and the stock launcher,
+6. Start offline, reconnect and refresh the library tabs. Check empty shelves,
+   plugin save/reorder/hide, restricted-user visibility, invalid configuration
+   and plugin absence on a matching development server.
+7. For the optional helper, test physical Home from another app and the stock launcher,
    held/repeated presses, normal Back and behavior after disabling the helper.
+
+### Sign-in and remote Back
+
+Check the password field with the keyboard visible, then with it dismissed
+while the field still has focus. Include API 25–29 where possible. The first
+Back closes a visible keyboard. With it hidden, one Back should cancel and
+return focus to the originating Jellyfin Connect action, Settings tab or
+recovery panel. Check Quick Connect cancellation and held Back for duplicate
+navigation. Press Home during each pending sign-in method and verify Apps
+regains focus. Compare the ordinary TV app against its existing login behavior.
 
 Device installation, settings changes and runtime checks require authorization
 under the [development workflow](workflow.md#manual-and-platform-validation).

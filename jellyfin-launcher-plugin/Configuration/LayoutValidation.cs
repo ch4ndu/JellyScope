@@ -13,6 +13,9 @@ internal static class LayoutValidation
         DefaultRow("continue-watching", "Play Next", "resume"),
         DefaultRow("next-up", "Up Next", "nextUp"),
         DefaultRow("recently-added", "Recently Added", "latest"),
+        DefaultRow("recently-added-movies", "Recently Added Movies", "latestMovies"),
+        DefaultRow("recently-added-series", "Recently Added Series", "latestSeries"),
+        DefaultRow("recently-added-episodes", "Recently Added Episodes", "latestEpisodes"),
         DefaultRow("favorites", "Favorites", "favorites")
     ];
 

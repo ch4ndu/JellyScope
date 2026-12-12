@@ -13,6 +13,7 @@ import com.jellyscope.core.data.local.GateHeldBoundaryCommit
 import com.jellyscope.core.data.local.isCompleteOriginalArtifact
 import com.jellyscope.core.data.repository.DownloadActiveAttemptRegistration
 import com.jellyscope.core.domain.model.AccountIdentity
+import com.jellyscope.core.domain.model.DownloadAdmissionDecision
 import com.jellyscope.core.domain.model.DownloadArtifactKind
 import com.jellyscope.core.domain.model.DownloadCommandResult
 import com.jellyscope.core.domain.model.DownloadDeletionResult
@@ -49,6 +50,7 @@ internal class DefaultDownloadRepository(
     private val artifactStore: DownloadArtifactStore,
     private val artifactLeaseRegistry: OfflineArtifactLeaseRegistry,
     private val removalMutex: DownloadRemovalMutex,
+    private val canTransfer: (AccountIdentity) -> Boolean = { true },
     private val nowEpochMilliseconds: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) : DownloadRepository,
     DownloadQueueRepository {
@@ -166,6 +168,9 @@ internal class DefaultDownloadRepository(
 
     override suspend fun enqueue(request: DownloadRequest): DownloadEnqueueResult =
         removalMutex.withLock {
+            if (!canTransfer(request.businessKey.accountIdentity)) {
+                return@withLock DownloadEnqueueResult.Rejected(DownloadAdmissionDecision.PermissionDenied)
+            }
             recordStore.enqueue(request, artifactStore.capacity().availableBytes)
         }
 
@@ -207,6 +212,7 @@ internal class DefaultDownloadRepository(
         downloadId: DownloadId,
     ): DownloadCommandResult =
         removalMutex.withLock {
+            if (!canTransfer(accountIdentity)) return@withLock DownloadCommandResult.InvalidState
             val record =
                 recordStore.get(downloadId)
                     ?: return@withLock DownloadCommandResult.NotFound
@@ -329,6 +335,7 @@ internal class DefaultDownloadRepository(
         platformWorkIdentity: DownloadPlatformWorkIdentity?,
     ): DownloadRecord? =
         removalMutex.withLock {
+            if (!canTransfer(activeAccount)) return@withLock null
             recordStore
                 .claimOldest(
                     accountIdentity = activeAccount,
@@ -351,6 +358,7 @@ internal class DefaultDownloadRepository(
         platformWorkIdentity: DownloadPlatformWorkIdentity?,
     ): DownloadRecord? =
         removalMutex.withLock {
+            if (!canTransfer(activeAccount)) return@withLock null
             recordStore
                 .claimFailedNetworkRetry(
                     accountIdentity = activeAccount,
@@ -552,6 +560,7 @@ internal class DefaultDownloadRepository(
 
     override suspend fun registerActiveAttempt(registration: DownloadActiveAttemptRegistration): Boolean =
         removalMutex.withLock {
+            if (!canTransfer(registration.accountIdentity)) return@withLock false
             if (hasPendingRemoval(registration.accountIdentity)) return@withLock false
             val record =
                 recordStore.get(registration.attempt.downloadId, registration.attempt.attemptGeneration)
@@ -674,6 +683,7 @@ internal class DefaultDownloadRepository(
         nextState: DownloadState,
     ): DownloadCommandResult =
         removalMutex.withLock {
+            if (nextState == DownloadState.Queued && !canTransfer(accountIdentity)) return@withLock DownloadCommandResult.InvalidState
             val record =
                 recordStore.get(downloadId)
                     ?: return@withLock DownloadCommandResult.NotFound

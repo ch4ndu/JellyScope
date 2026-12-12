@@ -264,17 +264,18 @@ internal fun JsonObject.toRequestsPage(skip: Int): SeerrRequestsPage {
     val count = pageInfo.integer("results")?.takeIf { it >= 0 } ?: error("Invalid pagination")
     val rows = array("results") ?: error("Missing requests")
     require(rows.size <= REQUEST_PAGE_SIZE)
+    val requestIds = mutableSetOf<Int>()
     val entries =
-        rows
-            .map { value ->
-                val row = value as? JsonObject ?: error("Invalid request")
-                val request = row.toRequest()
-                val media = row.obj("media") ?: error("Missing media")
-                SeerrRequestEntry(
-                    request,
-                    SeerrMediaCard(request.key, null, null, null, media.availability("status"), media.availability("status4k")),
-                )
-            }.distinctBy { it.request.id }
+        rows.map { value ->
+            val row = value as? JsonObject ?: error("Invalid request")
+            val request = row.toRequest()
+            require(requestIds.add(request.id)) { "Duplicate request ID" }
+            val media = row.obj("media") ?: error("Missing media")
+            SeerrRequestEntry(
+                request,
+                SeerrMediaCard(request.key, null, null, null, media.availability("status"), media.availability("status4k")),
+            )
+        }
     return SeerrRequestsPage(entries, page, pages, count, skip + pageSize)
 }
 

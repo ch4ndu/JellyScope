@@ -63,15 +63,14 @@ internal enum class LauncherQuery {
 }
 
 @Serializable
-internal enum class LauncherTab {
+internal enum class LauncherLayoutTab(
+    val destination: LauncherTab,
+) {
     @SerialName("essentials")
-    Essentials,
+    Essentials(LauncherTab.Essentials),
 
     @SerialName("jellyfin")
-    Jellyfin,
-    ;
-
-    val focusKey: String get() = if (this == Essentials) "tab:essentials" else "tab:jellyfin"
+    Jellyfin(LauncherTab.Jellyfin),
 }
 
 @Serializable
@@ -83,12 +82,12 @@ internal data class LauncherLayoutRow(
     val query: LauncherQuery,
     val libraryId: String?,
     val limit: Int,
-    val tab: LauncherTab? = null,
+    val tab: LauncherLayoutTab? = null,
 ) {
     // Old wire responses and snapshots derive the same placement without migration.
     val effectiveTab: LauncherTab
         get() =
-            tab ?: when (query) {
+            tab?.destination ?: when (query) {
                 LauncherQuery.Resume, LauncherQuery.NextUp, LauncherQuery.Favorites -> LauncherTab.Essentials
                 LauncherQuery.Latest,
                 LauncherQuery.Library,
@@ -172,7 +171,7 @@ internal data class LauncherLayout(
 
 internal fun defaultLauncherLayout(): LauncherLayout =
     LauncherLayout(
-        schemaVersion = 1,
+        schemaVersion = 2,
         revision = "0".repeat(64),
         playbackPreference = "jellyscope",
         rows =
@@ -180,6 +179,9 @@ internal fun defaultLauncherLayout(): LauncherLayout =
                 "continue-watching" to LauncherQuery.Resume,
                 "next-up" to LauncherQuery.NextUp,
                 "recently-added" to LauncherQuery.Latest,
+                "recently-added-movies" to LauncherQuery.LatestMovies,
+                "recently-added-series" to LauncherQuery.LatestSeries,
+                "recently-added-episodes" to LauncherQuery.LatestEpisodes,
                 "favorites" to LauncherQuery.Favorites,
             ).map { (id, query) ->
                 LauncherLayoutRow(id, id, true, LauncherAspect.Landscape, query, null, MAX_ROW_ITEMS)
@@ -191,6 +193,9 @@ internal fun defaultLauncherTitle(id: String): Int? =
         "continue-watching" -> R.string.play_next
         "next-up" -> R.string.up_next
         "recently-added" -> R.string.recently_added
+        "recently-added-movies" -> R.string.recently_added_movies
+        "recently-added-series" -> R.string.recently_added_series
+        "recently-added-episodes" -> R.string.recently_added_episodes
         "favorites" -> R.string.favorites
         else -> null
     }

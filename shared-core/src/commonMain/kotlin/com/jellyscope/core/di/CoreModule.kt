@@ -3,6 +3,7 @@
 package com.jellyscope.core.di
 
 import com.jellyscope.core.data.discovery.KtorUdpServerDiscovery
+import com.jellyscope.core.data.local.AccountStoreCleaner
 import com.jellyscope.core.data.local.DetailRelatedCache
 import com.jellyscope.core.data.local.DiagnosticBreadcrumbStore
 import com.jellyscope.core.data.local.DiscoveryCache
@@ -195,12 +196,19 @@ import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
+import org.koin.core.module.Module
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
 import org.koin.dsl.onClose
 
 internal val downloadTransferClientQualifier = named("DownloadTransfer")
-val coreModule =
+val coreModule: Module by lazy { createCoreModule(startLocalSubtitleSyncAtStartup = true) }
+
+internal fun createCoreModule(
+    startLocalSubtitleSyncAtStartup: Boolean,
+    jellyfinClient: (() -> HttpClient)? = null,
+    preserveForbiddenStatus: Boolean = false,
+): Module =
     module {
         single {
             Json {
@@ -209,7 +217,7 @@ val coreModule =
             }
         }
         single { JellyfinClientFactory(enableHttpLogging = get<CoreConfig>().enableHttpLogging) }
-        single<HttpClient> { get<JellyfinClientFactory>().create() }
+        single<HttpClient> { jellyfinClient?.invoke() ?: get<JellyfinClientFactory>().create() }
         single<HttpClient>(named("OpenSubtitlesApi")) {
             JellyfinClientFactory(enableHttpLogging = false).create(followRedirects = false)
         }
@@ -269,7 +277,7 @@ val coreModule =
                 coordinator = get(),
             )
         }
-        single(createdAtStart = true) {
+        single(createdAtStart = startLocalSubtitleSyncAtStartup) {
             LocalSubtitleSyncCoordinator(
                 sessionRepository = get(),
                 assetStore = get(),
@@ -313,6 +321,7 @@ val coreModule =
                 client = get(),
                 authHeaderProvider = get(),
                 downloadClient = getOrNull<HttpClient>(downloadTransferClientQualifier) ?: get(),
+                preserveForbiddenStatus = preserveForbiddenStatus,
             )
         }
         single {
@@ -334,7 +343,7 @@ val coreModule =
         single {
             SessionTransitionCoordinator(
                 serverScopedStoreRegistry = get(),
-                persistentAccountStoreCleaner = get<PersistentAccountStoreCleaner>(),
+                persistentAccountStoreCleaner = getOrNull<AccountStoreCleaner>() ?: get<PersistentAccountStoreCleaner>(),
                 sessionStore = get(),
                 sessionBoundaryParticipant =
                     getOrNull<SessionBoundaryParticipant>() ?: NoOpSessionBoundaryParticipant,

@@ -34,6 +34,7 @@ import com.jellyscope.ui.component.rememberAutoHidingTopBarVisible
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.find_empty
 import com.jellyscope.ui.generated.resources.find_title
+import com.jellyscope.ui.image.demoViewModel
 import com.jellyscope.ui.theme.Dimensions
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
@@ -48,7 +49,7 @@ fun FindScreen(
     modifier: Modifier = Modifier,
     bottomContentPadding: Dp = Dimensions.zero,
     viewModel: FindViewModel =
-        koinViewModel(
+        demoViewModel { FindViewModel(it) } ?: koinViewModel(
             parameters = { parametersOf(session) },
         ),
 ) {

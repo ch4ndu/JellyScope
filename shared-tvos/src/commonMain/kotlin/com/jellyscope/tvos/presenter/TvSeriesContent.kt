@@ -38,7 +38,7 @@ internal class TvSeriesContent(
     private val getSeriesSeasons: GetSeriesSeasonsUseCase,
     private val getSeasonEpisodes: GetSeasonEpisodesUseCase,
     private val getNextUp: GetNextUpUseCase,
-    private val observePlaybackStopSettlement: ObservePlaybackStopSettlementUseCase,
+    private val observePlaybackStopSettlement: ObservePlaybackStopSettlementUseCase?,
     private val setItemPlayed: SetItemPlayedAction,
     private val setItemFavorite: SetItemFavoriteAction,
     private val imageUrlBuilder: JellyfinImageUrlBuilder,
@@ -77,9 +77,10 @@ internal class TvSeriesContent(
     }
 
     private fun observePlaybackStopSettlements() {
+        val observe = observePlaybackStopSettlement ?: return
         scope.launch {
             combine(
-                observePlaybackStopSettlement(session.serverId, session.userId),
+                observe(session.serverId, session.userId),
                 relevantPlaybackItemIds,
             ) { settlements, relevantItemIds ->
                 settlements.filter { settlement -> settlement.key.itemId in relevantItemIds }

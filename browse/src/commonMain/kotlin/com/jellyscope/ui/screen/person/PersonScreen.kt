@@ -44,6 +44,7 @@ import com.jellyscope.ui.component.desktopScrollInput
 import com.jellyscope.ui.component.directPlayAction
 import com.jellyscope.ui.component.heroDetailMessageTopPadding
 import com.jellyscope.ui.component.heroDetailTopPadding
+import com.jellyscope.ui.component.tmdbCredits
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.person_back_cd
 import com.jellyscope.ui.generated.resources.person_empty
@@ -53,6 +54,9 @@ import com.jellyscope.ui.generated.resources.person_loading
 import com.jellyscope.ui.generated.resources.person_loading_more
 import com.jellyscope.ui.generated.resources.person_movies
 import com.jellyscope.ui.generated.resources.person_series
+import com.jellyscope.ui.image.LocalDemoPresentation
+import com.jellyscope.ui.image.browsePlayAction
+import com.jellyscope.ui.image.demoViewModel
 import com.jellyscope.ui.screen.detail.requestFocusSafely
 import com.jellyscope.ui.theme.Dimensions
 import org.jetbrains.compose.resources.stringResource
@@ -69,7 +73,7 @@ fun PersonScreen(
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: PersonViewModel =
-        koinViewModel(
+        demoViewModel(personId) { PersonViewModel(it, personId) } ?: koinViewModel(
             parameters = { parametersOf(session, personId) },
         ),
 ) {
@@ -82,7 +86,7 @@ fun PersonScreen(
         onRetry = { viewModel.accept(PersonIntent.Retry) },
         onLoadMore = { viewModel.accept(PersonIntent.LoadMore) },
         onItemSelected = onItemSelected,
-        onPlayItem = onPlayItem,
+        onPlayItem = browsePlayAction(onPlayItem),
         modifier = modifier,
     )
 }
@@ -159,6 +163,7 @@ private fun PersonBody(
     val backContentDescription = stringResource(Res.string.person_back_cd)
 
     Box(modifier = modifier.fillMaxSize()) {
+        val showTmdbCredits = LocalDemoPresentation.current != null
         LazyColumn(
             state = listState,
             modifier =
@@ -265,6 +270,7 @@ private fun PersonBody(
                     }
                 }
             }
+            tmdbCredits(showTmdbCredits && content.header != null, listState)
         }
         HeroDetailBackButton(
             contentDescription = backContentDescription,

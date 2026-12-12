@@ -7,10 +7,8 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
@@ -25,9 +23,9 @@ import com.jellyscope.core.domain.model.LibraryCollectionType
 import com.jellyscope.core.domain.model.LibraryFilterSelection
 import com.jellyscope.core.domain.model.MediaKind
 import com.jellyscope.core.domain.model.Session
-import com.jellyscope.core.domain.model.isKidsPlaybackEligible
 import com.jellyscope.core.domain.playback.SubtitleSelectionIntent
-import com.jellyscope.ui.platform.LocalPlatformCapabilities
+import com.jellyscope.ui.image.LocalDemoPresentation
+import com.jellyscope.ui.image.demoViewModel
 import com.jellyscope.ui.screen.collection.CollectionScreen
 import com.jellyscope.ui.screen.detail.AdaptiveSeasonScreen
 import com.jellyscope.ui.screen.detail.DetailScreen
@@ -35,8 +33,6 @@ import com.jellyscope.ui.screen.detail.SeriesIntent
 import com.jellyscope.ui.screen.detail.SeriesScreen
 import com.jellyscope.ui.screen.detail.SeriesViewModel
 import com.jellyscope.ui.screen.discover.DiscoverScreen
-import com.jellyscope.ui.screen.downloads.DownloadDetailScreen
-import com.jellyscope.ui.screen.downloads.DownloadsScreen
 import com.jellyscope.ui.screen.find.FindScreen
 import com.jellyscope.ui.screen.grid.GridScreen
 import com.jellyscope.ui.screen.home.HomeRow
@@ -44,15 +40,10 @@ import com.jellyscope.ui.screen.home.HomeScreen
 import com.jellyscope.ui.screen.library.LibraryScreen
 import com.jellyscope.ui.screen.library.LibraryTabScreen
 import com.jellyscope.ui.screen.person.PersonScreen
-import com.jellyscope.ui.screen.player.KidsPlaybackLaunchRequest
-import com.jellyscope.ui.screen.player.PlayerLaunchOptions
-import com.jellyscope.ui.screen.player.PlayerLaunchPolicy
-import com.jellyscope.ui.screen.player.PlayerScreen
 import com.jellyscope.ui.screen.seerr.SeerrIntent
 import com.jellyscope.ui.screen.seerr.SeerrScreen
 import com.jellyscope.ui.screen.seerr.SeerrSection
 import com.jellyscope.ui.screen.seerr.SeerrViewModel
-import com.jellyscope.ui.screen.settings.SettingsScreen
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
 
@@ -63,14 +54,54 @@ internal fun LoggedInNavGraph(
     requestsViewModel: @Composable () -> SeerrViewModel,
     session: Session,
     boundaryEpoch: Long,
-    onLogoutComplete: () -> Unit,
+    onExit: () -> Unit,
     onSettingsClick: () -> Unit,
     loggedInContentInsets: WindowInsets,
     startSafeDrawingConsumed: Boolean,
     bottomBarContentPadding: Dp,
-    playbackQueueHandoffStore: PlaybackQueueHandoffStore,
-    kidsPlaybackHost: KidsPlaybackHostState,
+    playback: AccountPlaybackState?,
 ) {
+    val guest = LocalDemoPresentation.current
+
+    fun back() {
+        if (guest != null && navController.previousBackStackEntry == null) onExit() else navController.popBackStack()
+    }
+
+    fun openPlayer(route: String) {
+        if (guest != null) guest.unavailable() else navController.navigate(route)
+    }
+
+    fun playItem(
+        itemId: String,
+        startTicks: Long,
+    ) = openPlayer(Routes.player(itemId, startTicks, mediaSourceId = null))
+
+    fun playEpisode(
+        itemId: String,
+        startTicks: Long,
+        mediaSourceId: String?,
+        audioStreamIndex: Int?,
+        subtitleSelection: SubtitleSelectionIntent,
+        queue: List<String>,
+    ) = openPlayer(Routes.player(itemId, startTicks, mediaSourceId, audioStreamIndex, subtitleSelection, queue))
+
+    fun playDetail(
+        itemId: String,
+        startTicks: Long,
+        mediaSourceId: String?,
+        audioStreamIndex: Int?,
+        subtitleSelection: SubtitleSelectionIntent,
+    ) = playEpisode(itemId, startTicks, mediaSourceId, audioStreamIndex, subtitleSelection, emptyList())
+
+    fun shuffleLibrary(itemIds: List<String>) {
+        if (playback == null) {
+            guest?.unavailable?.invoke()
+            return
+        }
+        val first = itemIds.firstOrNull() ?: return
+        openPlayer(Routes.player(first, 0L, mediaSourceId = null, queueKey = playback.queues.put(itemIds)))
+    }
+
     NavHost(
         navController = navController,
         startDestination = Routes.Home,
@@ -89,15 +120,7 @@ internal fun LoggedInNavGraph(
                     session = session,
                     onItemSelected = { item -> navController.navigateToMediaItem(item) },
                     onViewAllSelected = { row -> navController.navigate(Routes.grid(row.name)) },
-                    onPlayItem = { itemId, startTicks ->
-                        navController.navigate(
-                            Routes.player(
-                                itemId = itemId,
-                                startTicks = startTicks,
-                                mediaSourceId = null,
-                            ),
-                        )
-                    },
+                    onPlayItem = ::playItem,
                     onSettingsClick = onSettingsClick,
                     bottomContentPadding = bottomBarContentPadding,
                 )
@@ -176,26 +199,8 @@ internal fun LoggedInNavGraph(
                 LibraryTabScreen(
                     session = session,
                     onItemSelected = { item -> navController.navigateToMediaItem(item) },
-                    onPlayItem = { itemId, startTicks ->
-                        navController.navigate(
-                            Routes.player(
-                                itemId = itemId,
-                                startTicks = startTicks,
-                                mediaSourceId = null,
-                            ),
-                        )
-                    },
-                    onShuffleQueue = { itemIds ->
-                        val key = playbackQueueHandoffStore.put(itemIds)
-                        navController.navigate(
-                            Routes.player(
-                                itemId = itemIds.first(),
-                                startTicks = 0L,
-                                mediaSourceId = null,
-                                queueKey = key,
-                            ),
-                        )
-                    },
+                    onPlayItem = ::playItem,
+                    onShuffleQueue = ::shuffleLibrary,
                     onSettingsClick = onSettingsClick,
                     bottomContentPadding = bottomBarContentPadding,
                 )
@@ -208,68 +213,10 @@ internal fun LoggedInNavGraph(
             ) {
                 FindScreen(
                     session = session,
-                    onBack = { navController.popBackStack() },
+                    onBack = ::back,
                     onItemSelected = { item -> navController.navigateToMediaItem(item) },
                     onSettingsClick = onSettingsClick,
                     bottomContentPadding = bottomBarContentPadding,
-                )
-            }
-        }
-        composable(Routes.Downloads) {
-            LoggedInScreenFrame(
-                contentWindowInsets = loggedInContentInsets,
-                startSafeDrawingConsumed = startSafeDrawingConsumed,
-            ) {
-                DownloadsScreen(
-                    session = session,
-                    onBack = { navController.popBackStack() },
-                    bottomContentPadding = bottomBarContentPadding,
-                    onOpenDownloadDetail = { downloadId ->
-                        navController.navigate(Routes.downloadDetail(downloadId))
-                    },
-                )
-            }
-        }
-        composable(Routes.DownloadDetail) { entry ->
-            val downloadId =
-                entry.arguments
-                    ?.read { getStringOrNull(Routes.DownloadIdArgument) }
-                    ?.let(Routes::offlineDownloadId)
-            if (downloadId == null) {
-                LaunchedEffect(entry) { navController.popBackStack() }
-            } else {
-                LoggedInScreenFrame(
-                    contentWindowInsets = loggedInContentInsets,
-                    startSafeDrawingConsumed = startSafeDrawingConsumed,
-                ) {
-                    DownloadDetailScreen(
-                        session = session,
-                        downloadId = downloadId,
-                        onBack = { navController.popBackStack() },
-                        bottomContentPadding = bottomBarContentPadding,
-                        onPlayOffline = { record, restart ->
-                            navController.navigate(
-                                Routes.player(
-                                    itemId = record.businessKey.itemId,
-                                    startTicks = 0L,
-                                    mediaSourceId = record.businessKey.mediaSourceId,
-                                    offlineDownloadId = record.downloadId,
-                                    offlineRestartFromBeginning = restart,
-                                ),
-                            )
-                        },
-                    )
-                }
-            }
-        }
-        composable(Routes.Settings) {
-            LoggedInScreenFrame(contentWindowInsets = loggedInContentInsets) {
-                SettingsScreen(
-                    session = session,
-                    onBack = { navController.popBackStack() },
-                    onLogoutComplete = onLogoutComplete,
-                    onOpenDownloads = { navController.navigate(Routes.Downloads) },
-                    modifier = Modifier,
                 )
             }
         }
@@ -288,34 +235,14 @@ internal fun LoggedInNavGraph(
                 DetailScreen(
                     session = session,
                     itemId = itemId,
-                    onBack = { navController.popBackStack() },
-                    onPlayClick = { playItemId, startTicks, mediaSourceId, audioStreamIndex, subtitleSelection ->
-                        navController.navigate(
-                            Routes.player(
-                                itemId = playItemId,
-                                startTicks = startTicks,
-                                mediaSourceId = mediaSourceId,
-                                initialAudioStreamIndex = audioStreamIndex,
-                                initialSubtitleSelection = subtitleSelection,
-                            ),
-                        )
-                    },
+                    onBack = ::back,
+                    onPlayClick = ::playDetail,
                     onItemSelected = { item -> navController.navigateToMediaItem(item) },
                     onPersonSelected = { personId -> navController.navigate(Routes.person(personId)) },
-                    onPlayWithSubtitleIntent = { playItemId, startTicks, mediaSourceId, audioStreamIndex, subtitleIntent ->
-                        navController.navigate(
-                            Routes.player(
-                                itemId = playItemId,
-                                startTicks = startTicks,
-                                mediaSourceId = mediaSourceId,
-                                initialAudioStreamIndex = audioStreamIndex,
-                                initialSubtitleSelection = subtitleIntent,
-                            ),
-                        )
-                    },
-                    onOpenDownloads = { navController.navigate(Routes.Downloads) },
+                    onPlayWithSubtitleIntent = ::playDetail,
+                    onOpenDownloads = guest?.unavailable ?: { navController.navigate(Routes.Downloads) },
                     onPlayOffline = { record ->
-                        navController.navigate(
+                        openPlayer(
                             Routes.player(
                                 itemId = record.businessKey.itemId,
                                 startTicks = 0L,
@@ -344,44 +271,14 @@ internal fun LoggedInNavGraph(
                     entry.arguments
                         ?.read { getStringOrNull(Routes.SeriesIdArgument) }
                         .orEmpty()
-                val graphRoute = Routes.seriesGraph(seriesId)
-                val graphEntry =
-                    remember(navController, graphRoute) {
-                        navController.getBackStackEntry(graphRoute)
-                    }
-                val seriesViewModel: SeriesViewModel =
-                    koinViewModel(
-                        viewModelStoreOwner = graphEntry,
-                        parameters = { parametersOf(session, seriesId) },
-                    )
+                val seriesViewModel = seriesGraphViewModel(navController, session, seriesId)
                 LoggedInScreenFrame(contentWindowInsets = loggedInContentInsets) {
                     SeriesScreen(
                         session = session,
                         seriesId = seriesId,
-                        onBack = { navController.popBackStack() },
-                        onPlayClick = { itemId, startTicks, mediaSourceId, audioStreamIndex, subtitleSelection ->
-                            navController.navigate(
-                                Routes.player(
-                                    itemId = itemId,
-                                    startTicks = startTicks,
-                                    mediaSourceId = mediaSourceId,
-                                    initialAudioStreamIndex = audioStreamIndex,
-                                    initialSubtitleSelection = subtitleSelection,
-                                ),
-                            )
-                        },
-                        onPlayEpisode = { itemId, startTicks, mediaSourceId, audioStreamIndex, subtitleSelection, queue ->
-                            navController.navigate(
-                                Routes.player(
-                                    itemId = itemId,
-                                    startTicks = startTicks,
-                                    mediaSourceId = mediaSourceId,
-                                    initialAudioStreamIndex = audioStreamIndex,
-                                    initialSubtitleSelection = subtitleSelection,
-                                    queue = queue,
-                                ),
-                            )
-                        },
+                        onBack = ::back,
+                        onPlayClick = ::playDetail,
+                        onPlayEpisode = ::playEpisode,
                         onSeasonRouteSelected = { seasonId ->
                             navController.navigate(Routes.season(seriesId, seasonId))
                         },
@@ -409,34 +306,14 @@ internal fun LoggedInNavGraph(
                         ?.read { getStringOrNull(Routes.SeasonIdArgument) }
                         ?.let(Routes::decodeRouteValue)
                         .orEmpty()
-                val graphRoute = Routes.seriesGraph(seriesId)
-                val graphEntry =
-                    remember(navController, graphRoute) {
-                        navController.getBackStackEntry(graphRoute)
-                    }
-                val seriesViewModel: SeriesViewModel =
-                    koinViewModel(
-                        viewModelStoreOwner = graphEntry,
-                        parameters = { parametersOf(session, seriesId) },
-                    )
+                val seriesViewModel = seriesGraphViewModel(navController, session, seriesId)
                 LoggedInScreenFrame(contentWindowInsets = loggedInContentInsets) {
                     AdaptiveSeasonScreen(
                         session = session,
                         seriesId = seriesId,
                         initialSeasonId = seasonId,
-                        onBack = { navController.popBackStack() },
-                        onPlay = { itemId, startTicks, mediaSourceId, audioStreamIndex, subtitleSelection, queue ->
-                            navController.navigate(
-                                Routes.player(
-                                    itemId = itemId,
-                                    startTicks = startTicks,
-                                    mediaSourceId = mediaSourceId,
-                                    initialAudioStreamIndex = audioStreamIndex,
-                                    initialSubtitleSelection = subtitleSelection,
-                                    queue = queue,
-                                ),
-                            )
-                        },
+                        onBack = ::back,
+                        onPlay = ::playEpisode,
                         onSeasonSelected = { seasonId -> seriesViewModel.accept(SeriesIntent.SelectSeason(seasonId)) },
                         onPersonSelected = { personId -> navController.navigate(Routes.person(personId)) },
                         modifier = Modifier,
@@ -466,17 +343,9 @@ internal fun LoggedInNavGraph(
                     session = session,
                     collectionId = collectionId,
                     title = title,
-                    onBack = { navController.popBackStack() },
+                    onBack = ::back,
                     onItemSelected = { item -> navController.navigateToMediaItem(item) },
-                    onPlayItem = { itemId, startTicks ->
-                        navController.navigate(
-                            Routes.player(
-                                itemId = itemId,
-                                startTicks = startTicks,
-                                mediaSourceId = null,
-                            ),
-                        )
-                    },
+                    onPlayItem = ::playItem,
                     onSettingsClick = onSettingsClick,
                     modifier = Modifier,
                 )
@@ -498,17 +367,9 @@ internal fun LoggedInNavGraph(
                 PersonScreen(
                     session = session,
                     personId = personId,
-                    onBack = { navController.popBackStack() },
+                    onBack = ::back,
                     onItemSelected = { item -> navController.navigateToMediaItem(item) },
-                    onPlayItem = { itemId, startTicks ->
-                        navController.navigate(
-                            Routes.player(
-                                itemId = itemId,
-                                startTicks = startTicks,
-                                mediaSourceId = null,
-                            ),
-                        )
-                    },
+                    onPlayItem = ::playItem,
                     onSettingsClick = onSettingsClick,
                     modifier = Modifier,
                 )
@@ -550,17 +411,9 @@ internal fun LoggedInNavGraph(
                     session = session,
                     parentId = parentId.orEmpty(),
                     title = title,
-                    onBack = { navController.popBackStack() },
+                    onBack = ::back,
                     onItemSelected = { item -> navController.navigateToMediaItem(item) },
-                    onPlayItem = { itemId, startTicks ->
-                        navController.navigate(
-                            Routes.player(
-                                itemId = itemId,
-                                startTicks = startTicks,
-                                mediaSourceId = null,
-                            ),
-                        )
-                    },
+                    onPlayItem = ::playItem,
                     onShuffleQueue = {},
                     collectionType = collectionType,
                     initialFilters = initialFilters,
@@ -590,28 +443,10 @@ internal fun LoggedInNavGraph(
                     session = session,
                     parentId = parentId,
                     title = title,
-                    onBack = { navController.popBackStack() },
+                    onBack = ::back,
                     onItemSelected = { item -> navController.navigateToMediaItem(item) },
-                    onPlayItem = { itemId, startTicks ->
-                        navController.navigate(
-                            Routes.player(
-                                itemId = itemId,
-                                startTicks = startTicks,
-                                mediaSourceId = null,
-                            ),
-                        )
-                    },
-                    onShuffleQueue = { itemIds ->
-                        val key = playbackQueueHandoffStore.put(itemIds)
-                        navController.navigate(
-                            Routes.player(
-                                itemId = itemIds.first(),
-                                startTicks = 0L,
-                                mediaSourceId = null,
-                                queueKey = key,
-                            ),
-                        )
-                    },
+                    onPlayItem = ::playItem,
+                    onShuffleQueue = ::shuffleLibrary,
                     collectionType = collectionType,
                     onSettingsClick = onSettingsClick,
                     modifier = Modifier,
@@ -635,20 +470,12 @@ internal fun LoggedInNavGraph(
                 GridScreen(
                     session = session,
                     row = row,
-                    onBack = { navController.popBackStack() },
+                    onBack = ::back,
                     onItemSelected = { item -> navController.navigateToMediaItem(item) },
-                    onPlayItem = { itemId, startTicks ->
-                        navController.navigate(
-                            Routes.player(
-                                itemId = itemId,
-                                startTicks = startTicks,
-                                mediaSourceId = null,
-                            ),
-                        )
-                    },
+                    onPlayItem = ::playItem,
                     onShuffleQueue = { queue ->
                         queue.firstOrNull()?.let { firstItemId ->
-                            navController.navigate(
+                            openPlayer(
                                 Routes.player(
                                     itemId = firstItemId,
                                     startTicks = 0L,
@@ -663,138 +490,30 @@ internal fun LoggedInNavGraph(
                 )
             }
         }
-        composable(
-            Routes.Player,
-            enterTransition = drillDownEnter,
-            exitTransition = drillDownExit,
-            popEnterTransition = { EnterTransition.None },
-            popExitTransition = drillDownPopExit,
-        ) { entry ->
-            val supportsKidsPlayback = LocalPlatformCapabilities.current.supportsKidsPlayback
-            val launchPolicy =
-                remember(entry) {
-                    if (session.isKidsPlaybackEligible && supportsKidsPlayback) {
-                        PlayerLaunchPolicy.KidsSingleAsset
-                    } else {
-                        PlayerLaunchPolicy.Normal
-                    }
-                }
-            val itemId =
-                entry.arguments
-                    ?.read { getStringOrNull(Routes.ItemIdArgument) }
-                    .orEmpty()
-            val startTicks =
-                entry.arguments
-                    ?.read { getStringOrNull(Routes.StartTicksArgument) }
-                    ?.toLongOrNull()
-                    ?: 0L
-            val mediaSourceId =
-                entry.arguments
-                    ?.read { getStringOrNull(Routes.MediaSourceIdArgument) }
-                    ?.takeIf { id -> id.isNotBlank() }
-            val initialAudioStreamIndex =
-                entry.arguments
-                    ?.read { getStringOrNull(Routes.AudioStreamIndexArgument) }
-                    ?.toIntOrNull()
-            val initialSubtitleSelection =
-                entry.arguments
-                    ?.read { getStringOrNull(Routes.SubtitleAssetIdArgument) }
-                    ?.let(Routes::decodeRouteValue)
-                    ?.takeIf(String::isNotBlank)
-                    ?.let(SubtitleSelectionIntent::LocalAsset)
-                    ?: entry.arguments
-                        ?.read { getStringOrNull(Routes.SubtitleStreamIndexArgument) }
-                        ?.toIntOrNull()
-                        .let(SubtitleSelectionIntent::fromWireIndex)
-            val queue =
-                entry.arguments
-                    ?.read { getStringOrNull(Routes.QueueArgument) }
-                    ?.takeIf { value -> value.isNotBlank() }
-                    ?.split(",")
-                    ?.map(Routes::decodeRouteValue)
-                    .orEmpty()
-            val queueKey =
-                entry.arguments
-                    ?.read { getStringOrNull(Routes.QueueKeyArgument) }
-                    ?.let(Routes::decodeRouteValue)
-                    ?.takeIf { value -> value.isNotBlank() }
-            val offlineDownloadId =
-                entry.arguments
-                    ?.read { getStringOrNull(Routes.OfflineDownloadIdArgument) }
-                    ?.let(Routes::offlineDownloadId)
-            val offlineRestartFromBeginning =
-                entry.arguments
-                    ?.read { getStringOrNull(Routes.OfflineRestartArgument) }
-                    ?.toBooleanStrictOrNull() == true
-            val handoffQueue =
-                if (launchPolicy == PlayerLaunchPolicy.KidsSingleAsset) {
-                    emptyList()
-                } else {
-                    remember(entry, queueKey) { playbackQueueHandoffStore.take(queueKey) }
-                }
-            val playbackQueue =
-                if (launchPolicy == PlayerLaunchPolicy.KidsSingleAsset) {
-                    emptyList()
-                } else if (queueKey != null) {
-                    handoffQueue.ifEmpty { listOf(itemId) }
-                } else {
-                    queue
-                }
-            if (launchPolicy == PlayerLaunchPolicy.KidsSingleAsset) {
-                LaunchedEffect(entry) {
-                    if (navController.currentBackStackEntry === entry) {
-                        kidsPlaybackHost.launch(
-                            KidsPlaybackLaunchRequest(
-                                requestId = entry.id,
-                                itemId = itemId,
-                                options =
-                                    PlayerLaunchOptions(
-                                        startPositionTicks = startTicks,
-                                        mediaSourceId = mediaSourceId,
-                                        initialAudioStreamIndex = initialAudioStreamIndex,
-                                        initialSubtitleSelection = initialSubtitleSelection,
-                                        offlineDownloadId = offlineDownloadId,
-                                        offlineRestartFromBeginning = offlineRestartFromBeginning,
-                                        launchPolicy = launchPolicy,
-                                    ),
-                            ),
-                        )
-                        navController.popBackStack()
-                    }
-                }
-            } else if (kidsPlaybackHost.activeSession != null) {
-                // Clear the old owner before a normal PlayerScreen can construct its controller.
-                LaunchedEffect(entry) {
-                    if (navController.currentBackStackEntry === entry) kidsPlaybackHost.close()
-                }
-            } else {
-                PlayerScreen(
-                    session = session,
-                    boundaryEpoch = boundaryEpoch,
-                    itemId = itemId,
-                    startPositionTicks = startTicks,
-                    mediaSourceId = mediaSourceId,
-                    initialAudioStreamIndex = initialAudioStreamIndex,
-                    initialSubtitleSelection = initialSubtitleSelection,
-                    queue = playbackQueue,
-                    offlineDownloadId = offlineDownloadId,
-                    offlineRestartFromBeginning = offlineRestartFromBeginning,
-                    launchPolicy = launchPolicy,
-                    onBack = { navController.popBackStack() },
-                    onOpenPlaybackSettings = {
-                        navController.popBackStack()
-                        navController.navigate(Routes.Settings)
-                    },
-                    onOpenDownloads = {
-                        if (!navController.popBackStack(Routes.Downloads, inclusive = false)) {
-                            navController.popBackStack()
-                            navController.navigate(Routes.Downloads) {
-                                launchSingleTop = true
-                            }
-                        }
-                    },
-                )
-            }
+        if (playback != null) {
+            accountDestinations(
+                navController = navController,
+                session = session,
+                boundaryEpoch = boundaryEpoch,
+                onLogoutComplete = onExit,
+                loggedInContentInsets = loggedInContentInsets,
+                startSafeDrawingConsumed = startSafeDrawingConsumed,
+                bottomBarContentPadding = bottomBarContentPadding,
+                playback = playback,
+            )
         }
     }
+}
+
+@Composable
+private fun seriesGraphViewModel(
+    navController: NavHostController,
+    session: Session,
+    seriesId: String,
+): SeriesViewModel {
+    val graphEntry = remember(navController, seriesId) { navController.getBackStackEntry(Routes.seriesGraph(seriesId)) }
+    return demoViewModel(seriesId, graphEntry) { SeriesViewModel(it, seriesId) } ?: koinViewModel(
+        viewModelStoreOwner = graphEntry,
+        parameters = { parametersOf(session, seriesId) },
+    )
 }

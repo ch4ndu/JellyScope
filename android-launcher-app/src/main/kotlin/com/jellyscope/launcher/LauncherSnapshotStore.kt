@@ -10,12 +10,18 @@ import android.util.AtomicFile
 import com.jellyscope.core.data.local.AccountScopedClearableStore
 import com.jellyscope.core.data.local.AccountStoreCleaner
 import com.jellyscope.core.data.local.AccountWorkLease
+import com.jellyscope.core.data.local.DownloadRemovalStore
+import com.jellyscope.core.data.local.PersistentAccountStoreCleaner
 import com.jellyscope.core.data.local.RefetchableServerCache
 import com.jellyscope.core.data.local.ServerScopedStoreRegistry
 import com.jellyscope.core.data.local.SessionStore
 import com.jellyscope.core.data.local.appendCleanupFailures
 import com.jellyscope.core.data.local.throwIfCleanupFailed
+import com.jellyscope.core.data.repository.SessionRepository
 import com.jellyscope.core.domain.model.AccountIdentity
+import com.jellyscope.core.domain.model.Library
+import com.jellyscope.core.domain.model.SessionState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -108,10 +114,13 @@ internal class LauncherSnapshotStore(
         policy: String,
         allowedLibraries: Set<String>,
         configuration: LauncherConfigurationResult,
+        navigationLibraries: List<Library>,
     ): LauncherRefreshLayout? =
         guarded(lease) {
             if (boundary != target || generation != request || refreshGeneration != request) return@guarded null
             val current = snapshot ?: return@guarded null
+            // Views are authoritative even when a later shelf write needs to be retried.
+            _state.value = _state.value.copy(navigationLibraries = navigationLibraries)
             val changedPolicy = current.policyFingerprint != policy
             val layout =
                 (configuration.layout ?: current.layout)?.validated()?.let { value ->
@@ -246,20 +255,6 @@ internal class LauncherSnapshotStore(
                 false
             }
         } == true
-
-    suspend fun rejectAll(
-        target: LauncherBoundary,
-        lease: AccountWorkLease,
-        request: Long,
-    ) = guarded(lease) {
-        if (boundary == target && generation == request && refreshGeneration == request) {
-            generation += 1
-            refreshGeneration = null
-            snapshot = snapshot?.copy(rows = emptyList())
-            _state.value = _state.value.copy(rows = rows(LauncherRowStatus.Denied), refreshing = false)
-            finishPending(target.account)
-        }
-    }
 
     suspend fun hide() =
         withContext(Dispatchers.IO) {
@@ -568,53 +563,115 @@ internal class LauncherSnapshotStore(
 
 internal class LauncherAccountStoreCleaner(
     private val sessionStore: SessionStore,
+    private val registry: ServerScopedStoreRegistry,
+    private val removals: DownloadRemovalStore,
+    private val persistent: PersistentAccountStoreCleaner,
     private val snapshots: LauncherSnapshotStore,
     private val images: LauncherImages,
 ) : AccountStoreCleaner {
     private val _cleanupPending = MutableStateFlow(false)
+    val isCleanupPending: Boolean get() = _cleanupPending.value || snapshots.cleanupPending.value
     val cleanupPending =
         combine(_cleanupPending, snapshots.cleanupPending) { logoutFailure, cacheFailure ->
             logoutFailure || cacheFailure
         }
 
-    fun markLogoutFailed() {
+    fun markCleanupPending() {
         _cleanupPending.value = true
+    }
+
+    suspend fun checkSignedOutCleanup(sessions: SessionRepository): Unit =
+        withContext(Dispatchers.IO) {
+            registry.withBoundaryMutation {
+                if (sessions.sessionState.value !is SessionState.LoggedOut) return@withBoundaryMutation
+                try {
+                    if (sessionStore.isLogoutPending() || sessionStore.readSession() != null || removals.pending().isNotEmpty()) {
+                        markCleanupPending()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    launcherFailure("account-restore", failure)
+                    markCleanupPending()
+                }
+            }
+        }
+
+    suspend fun retrySignedOutCleanup(sessions: SessionRepository) {
+        sessions.retryPendingRemoval().getOrThrow()
+        if (!isCleanupPending) return
+        withContext(Dispatchers.IO) {
+            registry.withBoundaryMutation {
+                check(!sessionStore.isLogoutPending() && removals.pending().isEmpty())
+                when (sessions.sessionState.value) {
+                    is SessionState.LoggedIn -> _cleanupPending.value = false
+                    is SessionState.LoggedOut -> runtimeCaches.clearServerScoped()
+                    SessionState.Restoring -> Unit
+                }
+            }
+        }
+    }
+
+    // Registry cleanup also runs after the durable logout phase and can independently fail.
+    val runtimeCaches: RefetchableServerCache =
+        object : RefetchableServerCache, AccountScopedClearableStore {
+            override suspend fun clearServerScoped() {
+                clearCaches { it.clearServerScoped() }
+                if (_cleanupPending.value && !sessionStore.isLogoutPending()) _cleanupPending.value = false
+            }
+
+            override suspend fun clearServerScoped(serverId: String) = clearCaches { it.clearServerScoped(serverId) }
+
+            override suspend fun clearAccount(accountIdentity: AccountIdentity) = clearCaches { it.clearAccount(accountIdentity) }
+        }
+
+    private suspend fun clearCaches(clear: suspend (AccountScopedClearableStore) -> Unit) {
+        val failures = mutableListOf<Throwable>()
+        attemptAll(failures, { clear(snapshots) }, { clear(images) })
+        reportCleanupFailures(failures)
     }
 
     override suspend fun clearAll() {
         val failures = mutableListOf<Throwable>()
-        var credentialsCleared = false
-        try {
-            sessionStore.clearSession()
-            credentialsCleared = true
-        } catch (failure: Throwable) {
-            appendCleanupFailures(failures, failure)
+        _cleanupPending.value = true
+        attemptAll(
+            failures,
+            { snapshots.clearServerScoped() },
+            { images.clearServerScoped() },
+            { persistent.clearAll() },
+        )
+        if (failures.isNotEmpty()) {
+            attemptAll(failures, { sessionStore.markLogoutPending() })
         }
-        if (credentialsCleared) {
-            try {
-                sessionStore.clearLogoutPending()
-            } catch (failure: Throwable) {
-                appendCleanupFailures(failures, failure)
-            }
-        }
-        attemptAll(failures, { snapshots.clearServerScoped() }, { images.clearServerScoped() })
         _cleanupPending.value = failures.isNotEmpty()
         throwIfCleanupFailed(failures)
     }
 
     override suspend fun clearServer(serverId: String) {
         val failures = mutableListOf<Throwable>()
-        attemptAll(failures, {
-            sessionStore.clearServerScoped(serverId)
-        }, { snapshots.clearServerScoped(serverId) }, { images.clearServerScoped(serverId) })
-        throwIfCleanupFailed(failures)
+        attemptAll(
+            failures,
+            { persistent.clearServer(serverId) },
+            { snapshots.clearServerScoped(serverId) },
+            { images.clearServerScoped(serverId) },
+        )
+        reportCleanupFailures(failures)
     }
 
     override suspend fun clearAccount(accountIdentity: AccountIdentity) {
         val failures = mutableListOf<Throwable>()
-        attemptAll(failures, {
-            snapshots.clearAccount(accountIdentity)
-        }, { images.clearAccount(accountIdentity) }, { sessionStore.clearAccount(accountIdentity) })
+        attemptAll(
+            failures,
+            { snapshots.clearAccount(accountIdentity) },
+            { images.clearAccount(accountIdentity) },
+            { persistent.clearAccount(accountIdentity) },
+        )
+        reportCleanupFailures(failures)
+    }
+
+    private fun reportCleanupFailures(failures: List<Throwable>) {
+        if (failures.isEmpty()) return
+        markCleanupPending()
         throwIfCleanupFailed(failures)
     }
 

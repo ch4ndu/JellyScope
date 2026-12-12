@@ -28,8 +28,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
-import coil3.SingletonImageLoader
-import coil3.compose.LocalPlatformContext
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.playback.SubtitleSelectionIntent
 import com.jellyscope.ui.component.DetailBodyStyle
@@ -42,6 +40,7 @@ import com.jellyscope.ui.generated.resources.tv_add_favorite
 import com.jellyscope.ui.generated.resources.tv_loading
 import com.jellyscope.ui.generated.resources.tv_overview_fallback
 import com.jellyscope.ui.generated.resources.tv_remove_favorite
+import com.jellyscope.ui.image.mediaImageLoader
 import com.jellyscope.ui.theme.LocalJellyfinPalette
 import org.jetbrains.compose.resources.stringResource
 import com.jellyscope.ui.component.MeasuredAsyncImage as AsyncImage
@@ -54,7 +53,7 @@ internal fun SeriesBackdrop(
     onPosterLoaded: (AmbientImageSource) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val imageLoader = SingletonImageLoader.get(LocalPlatformContext.current)
+    val imageLoader = mediaImageLoader()
     Crossfade(
         targetState = imageUrl,
         animationSpec = tween(durationMillis = 500),

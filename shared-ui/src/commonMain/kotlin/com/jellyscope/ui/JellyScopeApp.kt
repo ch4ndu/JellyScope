@@ -24,7 +24,7 @@ import com.jellyscope.ui.component.SafeAreaContent
 import com.jellyscope.ui.component.dismissKeyboardOnTap
 import com.jellyscope.ui.component.launch.AmbientLaunchScaffold
 import com.jellyscope.ui.component.rememberScopedViewModelStoreOwner
-import com.jellyscope.ui.demo.DemoScreen
+import com.jellyscope.ui.demo.DemoVisitHost
 import com.jellyscope.ui.image.InstallJellyfinImageLoader
 import com.jellyscope.ui.navigation.InitialDetailNavigationEvent
 import com.jellyscope.ui.navigation.LoggedInNavHost
@@ -71,12 +71,14 @@ fun JellyScopeApp(
                     SessionRestoringContent()
                 }
             is SessionState.LoggedOut -> {
-                SideEffect { onDetailNavigationBoundaryChanged(null, null) }
                 var visitingDemo by remember { mutableStateOf(false) }
                 val serverInfo = validatedServerInfo
                 if (visitingDemo) {
-                    SafeAreaContent { DemoScreen(onExit = { visitingDemo = false }) }
+                    DemoVisitHost(onExit = { visitingDemo = false }) { visit, exit ->
+                        LoggedInNavHost(visit = visit, onExit = exit)
+                    }
                 } else {
+                    SideEffect { onDetailNavigationBoundaryChanged(null, null) }
                     val entryOwner = rememberScopedViewModelStoreOwner(Unit)
                     AmbientLaunchScaffold(modifier = Modifier.dismissKeyboardOnTap()) {
                         if (serverInfo == null) {

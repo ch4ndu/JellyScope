@@ -357,14 +357,17 @@ Transfer and storage semantics belong to
 
 ## Watch Next
 
-- Reconcile Fire TV Watch Next by Jellyfin item ID in WorkManager off Main
-  without blocking startup. Handle clicks through `onNewIntent`.
+- TV and the launcher each reconcile their own Watch Next rows by Jellyfin
+  item ID in WorkManager off Main. Schedule sync on eligible foreground entry
+  and playback stop. Target the publishing app's Activity explicitly and
+  [handle clicks on cold and warm entry](tv-ux-behaviors.md#playback-links).
 - On passive sync, stamp only new inserts so unchanged programs keep their
   engagement time and are not promoted as new activity.
 - Persist Home dismissals per Jellyfin account across sync and switches. Clear
   them when erasing that account's data.
-- JellyScope and the current default Android Home app may open poster files.
-  Changing the default changes access.
+- Each installation serves posters under `${applicationId}.watchnext.poster`.
+  Only that installation and the current default Android Home app may open
+  its files. Changing the default changes access.
 
 ## Mandatory mpv playback recovery
 

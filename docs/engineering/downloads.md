@@ -30,8 +30,10 @@ for claims, retry, platform execution and recovery.
   work and keeps artifacts. Only the current account may claim work.
 - Password and Quick Connect project Jellyfin `EnableContentDownloading` into
   the effective `Session` and `StoredSession` permission. Missing policy or stored
-  values default to false. There is no permission sync, and the
-  [parental-rating refresh](kids-viewing.md#kids-account-playback) preserves it.
+  values default to false. The launcher refreshes and saves this permission
+  when it receives the current user's policy during a shelf refresh. The
+  [parental-rating refresh](kids-viewing.md#kids-account-playback) alone
+  preserves the existing download permission.
 
 <a id="why"></a>
 ## Admission, quality, and artifacts

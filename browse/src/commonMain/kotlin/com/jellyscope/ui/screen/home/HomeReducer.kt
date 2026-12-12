@@ -9,6 +9,7 @@ internal sealed interface HomeChange {
         val row: HomeRow,
         val state: RowState,
         val generation: Int,
+        val featured: RowState? = null,
     ) : HomeChange
 }
 
@@ -19,17 +20,20 @@ internal fun reduceHome(
 ): HomeUiState =
     when (change) {
         HomeChange.Reset -> HomeUiState()
-        is HomeChange.RowUpdated ->
-            if (generations[change.row] != change.generation || current.rowState(change.row) == change.state) {
+        is HomeChange.RowUpdated -> {
+            val sameFeatured = change.featured == null || change.featured == current.featured
+            if (generations[change.row] != change.generation || (sameFeatured && current.rowState(change.row) == change.state)) {
                 current
             } else {
                 when (change.row) {
                     HomeRow.ContinueWatching -> current.copy(continueWatching = change.state)
                     HomeRow.NextUp -> current.copy(nextUp = change.state)
-                    HomeRow.RecentlyAdded -> current.copy(recentlyAdded = change.state, featured = change.state.toFeaturedState())
+                    HomeRow.RecentlyAdded ->
+                        current.copy(recentlyAdded = change.state, featured = change.featured ?: change.state.toFeaturedState())
                     HomeRow.Favorites -> current.copy(favorites = change.state)
                 }
             }
+        }
     }
 
 private fun RowState.toFeaturedState(): RowState =
@@ -40,4 +44,4 @@ private fun RowState.toFeaturedState(): RowState =
         RowState.Loading -> RowState.Loading
     }
 
-private const val HOME_FEATURED_ITEM_LIMIT = 5
+internal const val HOME_FEATURED_ITEM_LIMIT = 5

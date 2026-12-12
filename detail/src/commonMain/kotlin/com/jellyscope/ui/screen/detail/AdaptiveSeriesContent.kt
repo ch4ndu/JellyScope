@@ -34,12 +34,14 @@ import com.jellyscope.ui.component.DesktopScrollOrientation
 import com.jellyscope.ui.component.HeroDetailBackButton
 import com.jellyscope.ui.component.MediaCardUi
 import com.jellyscope.ui.component.desktopScrollInput
+import com.jellyscope.ui.component.tmdbCredits
 import com.jellyscope.ui.focus.rememberDeadZoneCenterPivotBringIntoViewSpec
 import com.jellyscope.ui.focus.rememberNoAutoScrollSpec
 import com.jellyscope.ui.focus.rememberScrollIntoViewOnFocusModifier
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.detail_back
 import com.jellyscope.ui.generated.resources.tv_related
+import com.jellyscope.ui.image.LocalDemoPresentation
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
@@ -177,6 +179,7 @@ fun AdaptiveSeriesContent(
             modifier = Modifier.align(Alignment.TopEnd),
         )
         DetailBringIntoViewProvider(noAutoScrollSpec) {
+            val showTmdbCredits = LocalDemoPresentation.current != null
             LazyColumn(
                 state = listState,
                 modifier =
@@ -279,6 +282,7 @@ fun AdaptiveSeriesContent(
                         )
                     }
                 }
+                tmdbCredits(showTmdbCredits, listState)
             }
         }
         if (!dpad) {

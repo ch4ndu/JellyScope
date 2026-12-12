@@ -4,14 +4,16 @@ import SharedTv
 import SwiftUI
 
 struct SeerrView: View {
+    private let demo: DemoVisit?
     @StateObject private var model: SeerrModel
     @Binding private var path: NavigationPath
     @State private var filtersOpen = false
     @Environment(\.tvAppearance) private var appearance
     @Environment(\.scenePhase) private var scenePhase
 
-    init(session: Session, boundaryEpoch: Int64, path: Binding<NavigationPath>) {
-        _model = StateObject(wrappedValue: SeerrModel(session: session, boundaryEpoch: boundaryEpoch))
+    init(session: Session, boundaryEpoch: Int64, demo: DemoVisit? = nil, path: Binding<NavigationPath>) {
+        self.demo = demo
+        _model = StateObject(wrappedValue: SeerrModel(session: session, boundaryEpoch: boundaryEpoch, demo: demo))
         _path = path
     }
 
@@ -23,7 +25,7 @@ struct SeerrView: View {
 
             if !model.state.ownerValid {
                 SeerrMessage(key: "seerr.error.owner_changed")
-            } else if model.state.section == .connection {
+            } else if demo == nil && model.state.section == .connection {
                 Button(SeerrCopy.text("seerr.detail.back")) { model.send(TvSeerrIntentSelectSection(section: .discover)) }
                 SeerrConnectionView(
                     state: model.state.connection,
@@ -44,8 +46,10 @@ struct SeerrView: View {
                         ProgressView(SeerrCopy.text("seerr.connection.checking"))
                     }
                     SeerrMessage(key: model.state.connection.errorKey ?? "seerr.setup.explanation")
-                    Button(SeerrCopy.text("seerr.manage")) {
-                        model.send(TvSeerrIntentSelectSection(section: .connection))
+                    if demo == nil {
+                        Button(SeerrCopy.text("seerr.manage")) {
+                            model.send(TvSeerrIntentSelectSection(section: .connection))
+                        }
                     }
                 }
             } else {
@@ -58,6 +62,7 @@ struct SeerrView: View {
         .background(appearance.background.ignoresSafeArea())
         .foregroundStyle(appearance.primaryText)
         .tint(appearance.accent)
+        .demoTabExit(demo, atRoot: path.isEmpty && model.state.detail == nil && model.state.confirmation == nil && !filtersOpen)
         .sheet(isPresented: Binding(
             get: { model.state.confirmation != nil },
             set: { if !$0 { model.send(TvSeerrIntentBack.shared) } }
@@ -126,7 +131,7 @@ struct SeerrView: View {
                         .background(appearance.background)
                     }
             }
-            if model.state.section != .connection {
+            if demo == nil && model.state.section != .connection {
                 Button { model.send(TvSeerrIntentSelectSection(section: .connection)) } label: {
                     Image(systemName: "gearshape")
                 }
@@ -348,6 +353,23 @@ struct SeerrPosterView: View {
     var isPerson = false
     @Environment(\.tvAppearance) private var appearance
 
+    var body: some View {
+        SeerrArtworkImage(url: url) {
+            Rectangle().fill(appearance.surface)
+                .overlay(Image(systemName: isPerson ? "person.crop.rectangle" : "film").font(.largeTitle).foregroundStyle(appearance.secondaryText))
+        }
+        .frame(width: width, height: width * 1.5)
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: TvDimensions.cardCornerRadius))
+        .accessibilityHidden(true)
+    }
+}
+
+struct SeerrArtworkImage<Placeholder: View>: View {
+    let url: String?
+    @ViewBuilder var placeholder: () -> Placeholder
+    @Environment(\.demoVisit) private var demo
+
     private var trustedURL: URL? {
         guard let url, let value = URL(string: url), value.scheme == "https",
               value.host == "image.tmdb.org", value.user == nil, value.password == nil,
@@ -356,18 +378,13 @@ struct SeerrPosterView: View {
     }
 
     var body: some View {
-        AsyncImage(url: trustedURL) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill()
-            } else {
-                Rectangle().fill(appearance.surface)
-                    .overlay(Image(systemName: isPerson ? "person.crop.rectangle" : "film").font(.largeTitle).foregroundStyle(appearance.secondaryText))
+        if demo != nil {
+            RemoteImage(url: url)
+        } else {
+            AsyncImage(url: trustedURL) { phase in
+                if let image = phase.image { image.resizable().scaledToFill() } else { placeholder() }
             }
         }
-        .frame(width: width, height: width * 1.5)
-        .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: TvDimensions.cardCornerRadius))
-        .accessibilityHidden(true)
     }
 }
 

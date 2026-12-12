@@ -7,13 +7,14 @@ struct PersonView: View {
     let session: Session
     let onPlay: (PlaybackRoute) -> Void
 
+    @Environment(\.demoVisit) private var demo
     @Environment(\.tvAppearance) private var appearance
     @StateObject private var model: PersonModel
 
-    init(session: Session, personId: String, onPlay: @escaping (PlaybackRoute) -> Void) {
+    init(session: Session, personId: String, demo: DemoVisit? = nil, onPlay: @escaping (PlaybackRoute) -> Void) {
         self.session = session
         self.onPlay = onPlay
-        _model = StateObject(wrappedValue: PersonModel(session: session, personId: personId))
+        _model = StateObject(wrappedValue: PersonModel(session: session, personId: personId, demo: demo))
     }
 
     var body: some View {
@@ -33,6 +34,9 @@ struct PersonView: View {
                         onLoadMore: model.loadMoreIfNeeded,
                         onPlay: onPlay
                     )
+                    if demo != nil, model.state.header != nil {
+                        TmdbCredits().padding(.horizontal, TvDimensions.screenInset)
+                    }
                 }
                 .padding(.bottom, TvDimensions.screenBottomInset)
             }

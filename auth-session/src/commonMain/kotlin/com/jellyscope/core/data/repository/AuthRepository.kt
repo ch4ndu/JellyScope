@@ -19,6 +19,7 @@ import com.jellyscope.core.domain.model.QuickConnectLoginUpdate
 import com.jellyscope.core.domain.model.ServerInfo
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.model.SessionState
+import com.jellyscope.core.domain.model.accountIdentity
 import com.jellyscope.core.domain.platform.DeviceInfoProvider
 import com.jellyscope.core.util.DiagnosticOperation
 import com.jellyscope.core.util.DiagnosticTag
@@ -47,6 +48,17 @@ interface AuthRepository {
 
     fun loginWithQuickConnect(serverInfo: ServerInfo): Flow<Result<QuickConnectLoginUpdate>> =
         flowOf(Result.failure(AuthError.QuickConnectUnavailable))
+
+    suspend fun reauthenticate(
+        owner: SessionState.LoggedIn,
+        username: String,
+        password: String,
+    ): Result<Session> = Result.failure(AuthError.AccountNotFound)
+
+    fun reauthenticateWithQuickConnect(
+        owner: SessionState.LoggedIn,
+        server: ServerInfo,
+    ): Flow<Result<QuickConnectLoginUpdate>> = flowOf(Result.failure(AuthError.QuickConnectUnavailable))
 
     suspend fun addAccount(
         serverUrl: String,
@@ -98,20 +110,35 @@ class DefaultAuthRepository(
         serverUrl: String,
         username: String,
         password: String,
+    ): Result<Session> = authenticate(serverUrl, username, password, null)
+
+    override suspend fun reauthenticate(
+        owner: SessionState.LoggedIn,
+        username: String,
+        password: String,
+    ): Result<Session> = authenticate(owner.session.serverUrl, username, password, owner)
+
+    private suspend fun authenticate(
+        serverUrl: String,
+        username: String,
+        password: String,
+        owner: SessionState.LoggedIn?,
     ): Result<Session> {
         val normalizedServerUrl =
             when (val result = ServerUrlNormalizer.normalize(serverUrl)) {
                 is ServerUrlNormalizationResult.Normalized -> result.url
                 is ServerUrlNormalizationResult.Invalid -> return Result.failure(AuthError.InvalidUrl)
             }
-        val authenticationAttempt = sessionTransitionCoordinator.beginAuthenticationAttempt()
+        val ordinaryAttempt = if (owner == null) sessionTransitionCoordinator.beginAuthenticationAttempt() else null
         return runCatchingCancellable {
+            val authenticationAttempt = ordinaryAttempt ?: beginLogin(owner)
             withContext(workDispatcher) {
                 val deviceId = sessionStore.readOrCreateDeviceId(deviceInfoProvider::newDeviceId)
                 val serverInfo =
                     jellyfinApi
                         .getPublicSystemInfo(normalizedServerUrl)
                         .toDomain(serverUrl = normalizedServerUrl)
+                if (owner != null && serverInfo.serverId != owner.session.serverId) throw AuthError.InvalidCredentials
                 val authResult =
                     jellyfinApi.authenticateByName(
                         serverUrl = normalizedServerUrl,
@@ -119,16 +146,56 @@ class DefaultAuthRepository(
                         password = password,
                     )
                 val session = authResult.toSession(serverInfo, deviceId)
-
+                verifyRecoveryOwner(owner, session)
                 sessionRepository.setLoggedIn(session, authenticationAttempt)
                 session
             }
         }.mapError(DiagnosticOperation.AuthLogin)
     }
 
-    override fun loginWithQuickConnect(serverInfo: ServerInfo): Flow<Result<QuickConnectLoginUpdate>> =
+    override fun loginWithQuickConnect(serverInfo: ServerInfo): Flow<Result<QuickConnectLoginUpdate>> = quickConnect(serverInfo, null)
+
+    override fun reauthenticateWithQuickConnect(
+        owner: SessionState.LoggedIn,
+        server: ServerInfo,
+    ): Flow<Result<QuickConnectLoginUpdate>> = quickConnect(server, owner)
+
+    private suspend fun beginLogin(owner: SessionState.LoggedIn?): AuthenticationAttemptToken =
+        if (owner == null) {
+            sessionTransitionCoordinator.beginAuthenticationAttempt()
+        } else {
+            sessionTransitionCoordinator.beginAuthenticationAttempt {
+                verifyRecoveryOwner(owner)
+                val snapshot = withContext(workDispatcher) { sessionStore.readSnapshot() }
+                val saved = snapshot.activeSession?.copy(onlineAccessRejected = owner.session.onlineAccessRejected)
+                if (snapshot.logoutPending || saved != owner.session.toStored()) throw AuthError.AccountNotFound
+            }
+        }
+
+    private fun verifyRecoveryOwner(
+        owner: SessionState.LoggedIn?,
+        authenticated: Session? = null,
+    ) {
+        if (owner == null) return
+        val active = sessionRepository.sessionState.value as? SessionState.LoggedIn
+        if (active == null ||
+            active.boundaryEpoch != owner.boundaryEpoch ||
+            active.session.accountIdentity() != owner.session.accountIdentity()
+        ) {
+            throw AuthError.AccountNotFound
+        }
+        if (authenticated != null && authenticated.accountIdentity() != owner.session.accountIdentity()) throw AuthError.InvalidCredentials
+    }
+
+    private fun quickConnect(
+        serverInfo: ServerInfo,
+        owner: SessionState.LoggedIn?,
+    ): Flow<Result<QuickConnectLoginUpdate>> =
         flow {
-            val authenticationAttempt = sessionTransitionCoordinator.beginAuthenticationAttempt()
+            val authenticationAttempt = beginLogin(owner)
+            if (owner != null && (serverInfo.serverId != owner.session.serverId || serverInfo.serverUrl != owner.session.serverUrl)) {
+                throw AuthError.InvalidCredentials
+            }
             val deviceId = sessionStore.readOrCreateDeviceId(deviceInfoProvider::newDeviceId)
             val initiated = jellyfinApi.initiateQuickConnect(serverInfo.serverUrl)
             val code =
@@ -155,6 +222,7 @@ class DefaultAuthRepository(
                     secret = code.secret,
                 )
             val session = authResult.toSession(serverInfo, deviceId)
+            verifyRecoveryOwner(owner, session)
             sessionRepository.setLoggedIn(session, authenticationAttempt)
             emit(Result.success(QuickConnectLoginUpdate.Success(session)))
         }.flowOn(workDispatcher).catch { throwable ->

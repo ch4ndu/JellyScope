@@ -1,10 +1,13 @@
 # JellyScope Launcher
 
-JellyScope Launcher is a separate Android TV Home app for opening installed apps
-and browsing Jellyfin media. It fetches media directly from Jellyfin; the optional
-server plugin controls row layout. Playback opens the separate JellyScope TV app.
+JellyScope Launcher lets you open installed apps, browse Jellyfin, request
+titles from Seerr and play media directly from Android TV Home. You can use it
+without installing JellyScope TV. Each app has its own accounts and
+[downloads](../user/downloads.md). The optional Jellyfin plugin controls
+the custom shelves on the **Jellyfin** tab.
 
-Technical contracts: [engineering](../engineering/launcher.md) and [plugin reference](../engineering/launcher-plugin.md).
+See [launcher engineering](../engineering/launcher.md) and the
+[plugin reference](../engineering/launcher-plugin.md) for technical details.
 
 ## Requirements and current status
 
@@ -19,59 +22,62 @@ Optional [Home-button helper setup](home-button-helper.md) covers firmware that 
 
 ## Screens and everyday use
 
-| View | Purpose |
+Use Left and Right to move along the header. Press Down to enter the selected
+screen. The three grouped controls on the right are **Discover**, **Requests**
+and **JellyScope Settings**. The separate gear opens Android system settings.
+
+| Destination | What opens |
 | --- | --- |
-| Home | Apps first; default media rows are Play Next, Up Next and Favorites |
-| Jellyfin | Media only; default Recently Added, or a connection prompt when signed out |
-| Jellyfin account panel | Try or exit the demo, manage the connection and change Launcher preferences |
-| Sign-in dialog | Server URL, username and password |
+| Home | Installed apps first, followed by the usual JellyScope TV shelves when connected |
+| Jellyfin | Custom shelves in server order or the seven built-in shelves listed below |
+| A library | Its TV browsing screen, including Recommended and Library where available |
+| Search, Favorites or Discover | Search your server, open favorite items or explore your library |
+| Requests | Browse Seerr, search for titles and check My Requests |
+| Downloads | Manage transfers and play local copies saved by this launcher |
+| JellyScope Settings | Sign in, manage accounts and change playback and launcher preferences |
 
-Focus a tab or press Center to select it; Left/Right traverses tabs and icons,
-and Down enters content. Tab changes return ribbons to their beginning. The
-Jellyfin icon opens account controls; the gear opens Android **System settings**.
-Back leaves a subsection; Close returns to its invoking control.
+**Open or move an app.** Select an app to launch it. Long-press for Open or
+Move. Use Left and Right to reorder it, then Select or Back to finish. The
+launcher saves each move. New or reinstalled apps appear at the end.
 
-Disable cinematic previews in **Jellyfin account → Launcher preferences → Show
-cinematic hero**. Media refreshes on entry, manually and when Android permits
-background work; [engineering](../engineering/launcher.md#android-launcher-queries-and-artwork)
-owns refresh/caching behavior.
+**Connect to Jellyfin.** The launcher starts on Home without requiring sign-in.
+Use **JellyScope Settings → Sign in** to return to Home after connecting,
+or **Jellyfin → Connect to server** to open your custom shelves. Enter your
+server address and use a password or Quick Connect. Back closes the keyboard
+first. With the keyboard closed, Back cancels sign-in.
 
-**Apps** automatically lists every launchable app. Long-press for Open or **Move**;
-Left/Right reorders inline, and Select or Back finishes with each step saved.
-App order survives sign-out. New or reinstalled apps appear at the end after
-returning to the launcher or choosing Refresh.
+**Browse Jellyfin shelves.** The default shelves are Play Next, Up Next,
+Recently Added, Recently Added Movies, Recently Added Series, Recently Added
+Episodes and Favorites.
 
-Open **Jellyfin → Connect to server**, enter the server URL and credentials, then
-choose **Sign in**. HTTPS is preferred; HTTP is unencrypted. Success and Cancel
-both return to Jellyfin. Login opened from Settings cancels back to Settings.
-Select a field to open the keyboard; Back hides it before cancelling.
-The launcher does not save your password. Its sign-in is separate from the
-JellyScope TV app.
+**Browse and play.** Select a title to see its details. Choose Play or Resume
+there. When signed in, open a season and press OK on an episode to play
+it. Back returns to that episode. See [playback controls](../user/playback.md)
+for player, queue and track options.
 
-**Try the Launcher demo.** Open the **Jellyfin account** icon and choose **Try demo**.
-Home shows your installed apps plus sample Play Next, Up Next and Favorites shelves.
-Open the Jellyfin tab for Recently Added. Catalog browsing and artwork credits work
-without a server, a plugin or a TV app installation.
+**Request a title.** Open **Requests** and connect to your Seerr server.
+You can do this before signing in to Jellyfin. With an active Jellyfin account,
+Requests uses its linked connection and restrictions. Scroll down to load more
+posters. Select a movie or choose seasons of a show, review the request and
+confirm it. Check **My Requests** for updates. [Seerr guide](../user/seerr.md)
 
-Select a sample title to open its preview in JellyScope TV. Back from the first
-detail or **Close preview** returns to Launcher. The TV app keeps its own sign-in
-or demo visit. Open **Jellyfin account → Exit demo** to return to your Launcher
-library or its connection screen. Restarting the Launcher process also ends the visit.
+**Try the demo.** Open **JellyScope Settings**. If signed out, choose
+**Try demo**. If signed in, choose **Launcher preferences → Try demo**.
+If Jellyfin rejected your sign-in, the same panel is labeled
+**Sign-in and launcher preferences**.
+Browse the [sample library](../user/getting-started.md#try-the-demo) and try
+Requests. Apps stay first on Home. Choose **Exit demo** to finish.
 
-For your own library, install/update JellyScope TV and sign into the **same server and user in both
-apps**. Selecting a series opens its seasons/episodes; other media opens Details.
-Choose Resume there to continue from the saved position, or restart explicitly.
-An older TV app shows update guidance instead of starting playback. Back from the initial Details/Series screen returns to the launcher; nested
-screens unwind first.
-Missing apps or mismatched accounts need setup and a fresh selection.
+**Choose the default Home app.** Open **JellyScope Settings**. If signed in,
+open **Launcher preferences** to reach the account panel. From that panel,
+choose **Launcher preferences → Choose default Home app** to check the current
+status. **Open Android Home settings** opens the system selector when available.
+Some firmware, including Fire TV variants, may prevent changing the Home app.
 
-**Choose default Home app** opens a dialog showing current status. Choose
-**Open Android Home settings** to open Android's selector when firmware permits it.
-Device Home selects Home and Apps. Back from Jellyfin content first returns
-to its tab, then Home. At Home, Back stays in the launcher when Android reports it as the default
-Home app; otherwise Back exits it. Some firmware,
-including Fire TV variants, may not allow replacement Home. System settings is
-always a separate action.
+**Home and Back.** When the launcher receives Home, focus returns to Apps.
+Back from Jellyfin shelves returns to the tab, then Home. Below Apps on Home,
+Back focuses Apps. From Apps, Back exits unless Android reports the launcher
+as the default Home app.
 
 ## Build and install the launcher
 
@@ -102,9 +108,10 @@ use its layouts. The updated launcher also works with the previous plugin.
    If absent or failed, inspect server startup logs, version and file permissions.
    `meta.json` is not packaged; 12.4 loader behavior remains unqualified.
    Copying the DLL does not prove loading. Never force incompatible plugins Active.
-5. Save a small layout, then use **Refresh library** in Jellyfin account. Confirm
-   **Current server configuration** and the expected rows. Also check a restricted
-   user's library visibility before deploying broadly.
+5. Save a small layout, then open **JellyScope Settings → Launcher preferences →
+   Refresh library**. Under **Connection details**, confirm the status reads
+   **Layout: Current server configuration**. Check the rows on the Jellyfin
+   tab and verify a restricted user's library access before deploying broadly.
 
 Jellyfin documents its [manual plugin directory/restart procedure](https://jellyfin.org/docs/general/server/plugins/#manual).
 For stale version/status after replacement, inspect `meta.json` and startup logs.
@@ -120,20 +127,20 @@ retain its last-good layout after removal rather than immediately showing defaul
 
 Open **Dashboard → Plugins → JellyScope Launcher** as an administrator. One layout
 is shared by all launcher users/devices; inaccessible library rows are omitted per
-user. Changes take effect after **Save** and launcher **Refresh**.
+user. Changes take effect after **Save** and **Refresh library** in the launcher.
 
 | Control | Available customization |
 | --- | --- |
-| Add row / Remove | 0–12 rows total across both tabs, including hidden rows |
+| Add row / Remove | 0–12 custom rows, including hidden rows |
 | Title | 1–80 characters; control characters/line separators are rejected |
 | Visible | Show/hide a row without deleting its configuration |
-| Tab | Dashboard Essentials means Home; Jellyfin means Jellyfin |
+| Tab | The launcher shows rows from both dashboard tabs together under Jellyfin |
 | Query | Play Next, Up Next, Recently Added, Recently Added/Released Movies/Episodes/Series, Favorites or Newest items in library |
 | Library | All available libraries or one accessible library; Library and Released queries require one |
 | Aspect | Landscape, Poster or Square artwork |
 | Limit | 1–20 cards per row |
-| Up / Down | Order rows; each tab preserves their relative order |
-| Playback app | JellyScope only; other players are not supported |
+| Up / Down | Set the order of the custom shelves |
+| Playback app | The launcher uses its built-in JellyScope player |
 
 **Play Next** uses resumable media; **Up Next** excludes resumable episodes.
 Recently Added uses server addition dates; Recently Released uses the selected
@@ -146,21 +153,25 @@ New rows start on Jellyfin with Recently Added, landscape artwork and limit 20.
 Changing Query preserves an explicitly selected Tab. **Refresh libraries** updates
 choices while preserving the draft; **Reload saved layout** discards draft edits.
 Save failures preserve the draft. Unavailable libraries remain selectable as
-unavailable entries until replaced or removed. Saving zero rows intentionally
-removes media rows; it does not remove Apps or the Jellyfin empty-state actions.
+unavailable entries until replaced or removed. Saving zero rows clears the custom shelves. Home keeps Apps and the standard TV shelves.
 
 The plugin cannot change app order, tab names/count, login, system settings,
 wallpaper/theme, custom filters or links, or per-device/per-user layouts.
 
 ## Offline use and troubleshooting
 
-- Missing/invalid/unavailable plugin configuration uses a validated saved layout,
-  or defaults if none exists. Check the layout status in Jellyfin account → Connection details.
-- Cached media may remain visible offline with a stale indicator; it is not
-  downloaded video. Empty successful results replace old cards.
-- A signed-in empty Jellyfin tab offers Refresh/Settings, not another login prompt.
-  Check row visibility, tab assignment, library access and available media.
-- **Retry sign out** finishes a failed sign-out; app order is retained. If cached
-  rows disappear after a storage or refresh failure, retry Refresh.
+- If the plugin is missing or returns an invalid layout, the launcher uses
+  the last valid layout or its defaults. Check **JellyScope Settings →
+  Launcher preferences → Connection details**.
+- Open **Downloads** to play completed downloads offline, including after a
+  restart. Posters on cached shelves can remain visible without a local video.
+- If Jellyfin rejects your sign-in, completed downloads stay available.
+  Open **JellyScope Settings → Sign-in and launcher preferences → Sign in**
+  and reconnect with the same server and account.
+- Before deleting downloads during sign-out, the launcher shows how many
+  downloads will be removed and their size. Cancel to keep them. If cleanup
+  fails, choose **Retry sign out**. Your app order stays the same.
+- For an empty Jellyfin tab, check row visibility, library access and
+  available media, then choose **Refresh library**.
 - Recheck permissions when rows disappear. Offline data cannot discover new remote
   access restrictions until a server check succeeds.

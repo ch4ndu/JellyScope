@@ -21,8 +21,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import coil3.ImageLoader
-import coil3.SingletonImageLoader
-import coil3.compose.LocalPlatformContext
+import com.jellyscope.ui.image.mediaImageLoader
 import com.jellyscope.ui.screen.detail.DetailDimens
 import com.jellyscope.ui.screen.detail.detailBackdropHorizontalFade
 import com.jellyscope.ui.screen.detail.detailBackdropVerticalFade
@@ -35,7 +34,7 @@ fun DetailHeroBackdrop(
     onImageLoaded: (AmbientImageSource) -> Unit,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
-    imageLoader: ImageLoader = SingletonImageLoader.get(LocalPlatformContext.current),
+    imageLoader: ImageLoader = mediaImageLoader(),
 ) {
     Crossfade(
         targetState = artworkUrl,

@@ -23,15 +23,18 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.jellyscope.core.data.repository.SessionRepository
 import com.jellyscope.core.domain.model.DownloadPlatformWorkIdentity
 import com.jellyscope.core.domain.model.DownloadPlatformWorkKind
 import com.jellyscope.core.domain.model.DownloadState
+import com.jellyscope.core.domain.model.SessionState
 import com.jellyscope.core.util.DiagnosticTag
 import com.jellyscope.core.util.diagnosticLogger
 import com.jellyscope.core.util.formatSafeFailureDiagnostic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -54,6 +57,7 @@ internal class AndroidDownloadScheduler(
     private val driver: DownloadExecutionDriver,
     private val queueCoordinator: DownloadQueueCoordinator,
     private val recovery: DownloadExecutionRecovery,
+    private val sessionRepository: SessionRepository,
     private val scope: CoroutineScope,
 ) : DownloadExecutionHost,
     DownloadLifecycleHost {
@@ -63,7 +67,7 @@ internal class AndroidDownloadScheduler(
     override fun start() {
         if (!started.compareAndSet(false, true)) return
         scope.launch(Dispatchers.Default) {
-            recovery.recoverBeforeFirstWake(this@AndroidDownloadScheduler)
+            recoverAfterSessionRestore()
         }
     }
 
@@ -72,10 +76,16 @@ internal class AndroidDownloadScheduler(
     override suspend fun wakeFromPassiveEvent(): Result<Unit> = wakeFromUserAction()
 
     override suspend fun wakeFromUserAction(): Result<Unit> =
-        recovery.recoverBeforeFirstWake(this).fold(
+        recoverAfterSessionRestore().fold(
             onSuccess = { wake() },
             onFailure = { failure -> Result.failure(failure) },
         )
+
+    private suspend fun recoverAfterSessionRestore(): Result<Unit> {
+        // Session restoration can take the registry lock during cleanup. Wait before entering recovery.
+        sessionRepository.sessionState.first { state -> state !is SessionState.Restoring }
+        return recovery.recoverBeforeFirstWake(this)
+    }
 
     override suspend fun wake(): Result<Unit> =
         if (!driver.hasRunnableWork()) {
@@ -233,6 +243,8 @@ internal class AndroidDownloadScheduler(
         if (identity.kind != expectedKind) {
             return Result.failure(IllegalStateException("Platform work identity does not match the SDK path."))
         }
+        val recoveryResult = recoverAfterSessionRestore()
+        if (recoveryResult.isFailure) return recoveryResult
         downloadSchedulerLogger.i { "stage=download-execute event=started kind=${identity.kind.name}" }
         var result = driver.execute(identity)
         // Keep one accepted native execution host while the common queue has

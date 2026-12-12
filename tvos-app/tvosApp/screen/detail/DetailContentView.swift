@@ -9,6 +9,7 @@ struct DetailContentView: View {
     let content: TvItemDetailContent
     let onPlay: (PlaybackRoute) -> Void
 
+    @Environment(\.demoVisit) private var demo
     @Environment(\.tvAppearance) private var appearance
 
     var body: some View {
@@ -27,6 +28,9 @@ struct DetailContentView: View {
                 if model.state.relatedLoading {
                     ProgressView()
                         .padding(.horizontal, TvDimensions.screenInset)
+                }
+                if demo != nil {
+                    TmdbCredits().padding(.horizontal, TvDimensions.screenInset)
                 }
             }
             .padding(.bottom, TvDimensions.screenBottomInset)

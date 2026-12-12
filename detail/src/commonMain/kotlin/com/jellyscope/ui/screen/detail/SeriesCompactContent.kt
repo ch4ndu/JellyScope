@@ -37,6 +37,7 @@ import com.jellyscope.ui.component.SecondaryActionButton
 import com.jellyscope.ui.component.appNavigationBarContentPadding
 import com.jellyscope.ui.component.desktopScrollInput
 import com.jellyscope.ui.component.heroDetailTopPadding
+import com.jellyscope.ui.component.tmdbCredits
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.detail_critic_rating
 import com.jellyscope.ui.generated.resources.detail_favorite
@@ -49,6 +50,7 @@ import com.jellyscope.ui.generated.resources.detail_related
 import com.jellyscope.ui.generated.resources.detail_unfavorite
 import com.jellyscope.ui.generated.resources.detail_unfavorite_cd
 import com.jellyscope.ui.generated.resources.series_seasons
+import com.jellyscope.ui.image.LocalDemoPresentation
 import com.jellyscope.ui.theme.Dimensions
 import org.jetbrains.compose.resources.stringResource
 
@@ -72,6 +74,7 @@ fun SeriesBodyCompact(
 ) {
     val listState = rememberLazyListState()
 
+    val showTmdbCredits = LocalDemoPresentation.current != null
     LazyColumn(
         state = listState,
         modifier =
@@ -148,6 +151,7 @@ fun SeriesBodyCompact(
                 )
             }
         }
+        tmdbCredits(showTmdbCredits, listState)
     }
 }
 

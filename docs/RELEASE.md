@@ -1,6 +1,6 @@
 # Releasing JellyScope
 
-Release credentials stay local. Android `assembleRelease` uses release signing
+Release credentials stay local. Android mobile and TV `assembleRelease` use release signing
 only when `~/Private/Keystores/keystore.properties` is complete; otherwise it
 uses the CI-compatible debug fallback. The maintained release script requires
 Android release signing plus macOS signing and notarization credentials.
@@ -359,6 +359,11 @@ commit. Both applications use the `com.udnahc.jellyscope` application ID for
 one Google Play listing and share
 `jellyscope.versionName`. `jellyscope.versionCode` is the mobile code; TV uses
 the next code. Advance the property by two for the next coordinated release.
+
+The [launcher](BUILD.md#android-launcher) has its own application ID.
+`scripts/verify.sh` checks its minified APK alongside mobile and TV for
+shared resources and native libraries. The launcher remains debug-signed
+and is excluded from the release artifacts collected for distribution.
 
 ### Automated gate and artifacts
 

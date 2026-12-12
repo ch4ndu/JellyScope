@@ -12,7 +12,6 @@ import androidx.compose.ui.unit.IntSize
 import coil3.Extras
 import coil3.ImageLoader
 import coil3.PlatformContext
-import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
@@ -21,6 +20,8 @@ import coil3.request.ImageRequest
 import coil3.size.Dimension
 import coil3.size.Size
 import coil3.size.SizeResolver
+import com.jellyscope.ui.image.LocalDemoPresentation
+import com.jellyscope.ui.image.mediaImageLoader
 import kotlin.math.roundToInt
 
 val LocalImageDecodeScale = staticCompositionLocalOf { 1f }
@@ -47,20 +48,38 @@ fun MeasuredAsyncImage(
     contentScale: ContentScale = ContentScale.Fit,
     onSuccess: ((AsyncImagePainter.State.Success) -> Unit)? = null,
     filterQuality: FilterQuality = FilterQuality.Low,
-    imageLoader: ImageLoader = SingletonImageLoader.get(LocalPlatformContext.current),
+    imageLoader: ImageLoader = mediaImageLoader(),
 ) {
     val scale = LocalImageDecodeScale.current
     val context = LocalPlatformContext.current
     val constraints = rememberConstraintsSizeResolver()
-    val reduced = scale < 1f && model != null
+    val guest = LocalDemoPresentation.current
+    val art = remember(guest, model) { guest?.visit?.artwork(((model as? ImageRequest)?.data ?: model) as? String) }
+    // Start public requests from just the approved URL and size. Models may carry account headers or cache keys.
+    val source =
+        if (guest == null) {
+            model
+        } else {
+            remember(art, model, context) {
+                art?.let { artwork ->
+                    val targetSize = (model as? ImageRequest)?.defined?.sizeResolver
+                    ImageRequest
+                        .Builder(context)
+                        .data(artwork.imageUrl)
+                        .apply { if (targetSize != null) size(targetSize) }
+                        .build()
+                }
+            }
+        }
+    val reduced = scale < 1f && source != null
     val request =
-        remember(model, scale, context, constraints) {
-            if (scale < 1f && model != null) reducedImageRequest(model, scale, constraints, context) else model
+        remember(source, scale, context, constraints) {
+            if (scale < 1f && source != null) reducedImageRequest(source, scale, constraints, context) else source
         }
     AsyncImage(
         model = request,
         contentDescription = contentDescription,
-        imageLoader = imageLoader,
+        imageLoader = guest?.imageLoader ?: imageLoader,
         modifier = if (reduced) modifier.then(constraints) else modifier,
         alignment = alignment,
         contentScale = contentScale,

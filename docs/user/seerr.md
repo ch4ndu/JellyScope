@@ -11,11 +11,16 @@ with every older Jellyseerr deployment. The existing
 [platform support limits](platforms.md) still apply, including the Apple TV
 preview's status.
 
-To try the flow before connecting a server, choose **Try demo** at server setup
-and open **Requests**. Browse or search, open a movie or select eligible seasons
-of a show, then review and confirm. **Demo request saved** adds the selection
-to **My Requests** for this visit. The demo uses a dated catalog and handles
-the entire request on your device.
+To try the flow without a server, [start a demo](getting-started.md#try-the-demo)
+and open **Requests**. The sample catalog includes titles outside the demo
+library. Browse or search, open a movie or select eligible seasons
+of a show, then review and confirm. Open **My Requests** to see the result.
+Demo requests stay on your device for that visit.
+
+In [JellyScope Launcher](../launcher/README.md#screens-and-everyday-use), open
+**Requests** in the top bar. You can connect before signing in to Jellyfin.
+This standalone connection stays separate from each Jellyfin account's Seerr
+connection. After signing in to Jellyfin, check the account shown in **Requests**.
 
 ## Connect your account
 
@@ -26,9 +31,9 @@ its administrator.
 
 Choose an authentication method offered by that server:
 
-- **Jellyfin:** sign in with your Jellyfin username and password. The linked
-  Jellyfin user must match the currently selected account where Seerr provides
-  that identity.
+- **Jellyfin:** sign in with your Jellyfin username and password. If you have
+  an active Jellyfin account, the linked user must match that account when
+  Seerr provides the identity.
 - **Local account:** sign in with your Seerr email address and password. This
   explicitly links that Seerr account to the currently selected Jellyfin account.
 - **Quick Connect:** start the flow, approve the displayed code through the
@@ -36,8 +41,8 @@ Choose an authentication method offered by that server:
   no longer want to connect; an expired code requires a new attempt.
 
 Check the connected user's name before requesting. Passwords and Quick Connect
-secrets are not saved. JellyScope saves the verified session for this Jellyfin
-account; switching accounts does not transfer it. Returning to an account
+secrets are not saved. For linked connections, JellyScope saves the verified
+session per Jellyfin account. Returning to an account
 restores and verifies its saved connection.
 
 Use HTTPS when available. Seerr protection that requires Secure cookies needs
@@ -119,6 +124,8 @@ describe the request; unavailable, processing, partly available and available
 describe the media. These are separate states.
 
 Use **View in library** to open a matching title in the current Jellyfin account.
+In the launcher, the Jellyfin user linked to Seerr must match the signed-in
+user. Details and playback open inside the launcher.
 In Android TV and shared screens, this action uses the sole available quality
 or offers a choice when both copies exist, independently of request permission
 and the selected request quality. JellyScope verifies access, media type and provider identity before opening the
@@ -128,8 +135,8 @@ If no accessible match is found, remain on Requests and refresh later.
 
 Back closes request confirmation or external title detail before leaving the
 Requests flow. Returning from a Jellyfin library screen retains the external
-detail and its browsing context. Android TV uses its drawer for top-level
-navigation; the native Apple TV preview has a separate Requests tab.
+detail and its browsing context. JellyScope TV uses its drawer for top-level
+navigation. The launcher and Apple TV preview use a Requests tab.
 
 ## Recover or disconnect
 

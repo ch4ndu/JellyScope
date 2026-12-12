@@ -21,6 +21,7 @@ import com.jellyscope.core.domain.model.SeerrServiceInfo
 import com.jellyscope.core.util.DiagnosticTag
 import com.jellyscope.core.util.diagnosticLogger
 import com.jellyscope.core.util.formatSafeFailureDiagnostic
+import com.jellyscope.core.util.safeDiagnosticType
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.DefaultRequest
 import io.ktor.client.plugins.HttpRedirect
@@ -32,10 +33,12 @@ import io.ktor.client.request.header
 import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.URLBuilder
 import io.ktor.http.Url
+import io.ktor.http.content.OutgoingContent
 import io.ktor.http.decodeURLQueryComponent
 import io.ktor.http.encodedPath
 import io.ktor.http.parseServerSetCookieHeader
@@ -281,8 +284,7 @@ class SeerrApi(
                                 require(token.all { character -> character.code in 33..126 })
                                 header("X-XSRF-TOKEN", token)
                             }
-                            header(HttpHeaders.ContentType, "application/json")
-                            setBody(body.toString())
+                            setBody(SeerrPostBody(requireNotNull(body)))
                         }
                     }.execute { response ->
                         status = response.status.value
@@ -359,8 +361,17 @@ class SeerrApi(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Throwable) {
+            val stage =
+                when {
+                    path == "status" -> "seerr-status"
+                    path == "settings/public" -> "seerr-settings"
+                    path == "auth/me" -> "seerr-verify-user"
+                    login -> "seerr-login"
+                    else -> "seerr-transport"
+                }
             logger.w {
-                formatSafeFailureDiagnostic("seerr-transport", "exchange-failed", failure) +
+                formatSafeFailureDiagnostic(stage, "exchange-failed", failure) +
+                    failure.cause?.let { " causeType=${it.safeDiagnosticType()}" }.orEmpty() +
                     " reason=NetworkUnavailable"
             }
             SeerrApiResponse(
@@ -370,6 +381,17 @@ class SeerrApi(
             )
         }
     }
+}
+
+// The OkHttp engine can recover an idle connection for a read. Its channel-backed POST bodies are one-shot.
+private class SeerrPostBody(
+    body: JsonObject,
+) : OutgoingContent.ReadChannelContent() {
+    private val bytes = body.toString().encodeToByteArray()
+    override val contentType = ContentType.Application.Json
+    override val contentLength = bytes.size.toLong()
+
+    override fun readFrom() = ByteReadChannel(bytes)
 }
 
 @HiddenFromObjC

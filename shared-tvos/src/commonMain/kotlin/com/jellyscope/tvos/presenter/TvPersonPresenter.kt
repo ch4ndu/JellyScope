@@ -28,6 +28,7 @@ class TvPersonPresenter(
     private val getPersonItemsPage: GetPersonItemsPageUseCase,
     private val imageUrlBuilder: JellyfinImageUrlBuilder,
     dispatchers: TvosDispatchers,
+    private val visitFavoriteIds: StateFlow<Set<String>>? = null,
 ) : TvPresenter(dispatchers) {
     private val _state = MutableStateFlow(TvPersonState())
     val state: StateFlow<TvPersonState> = _state.asStateFlow()
@@ -54,7 +55,17 @@ class TvPersonPresenter(
     fun watchState(onChange: (TvPersonState) -> Unit): WatchHandle = state.watchIn(scope, onChange)
 
     private fun load() {
-        if (loaded) return
+        if (loaded) {
+            visitFavoriteIds?.value?.let { ids ->
+                _state.update { current ->
+                    current.copy(
+                        movies = current.movies.withVisitFavorites(ids),
+                        shows = current.shows.withVisitFavorites(ids),
+                    )
+                }
+            }
+            return
+        }
         loaded = true
         loadHeader()
         loadFirstPage()

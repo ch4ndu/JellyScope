@@ -4,6 +4,7 @@ package com.jellyscope.ui.screen.detail
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jellyscope.core.demo.DemoSession
 import com.jellyscope.core.domain.action.DeleteLocalSubtitleAction
 import com.jellyscope.core.domain.action.EnqueueDownloadAction
 import com.jellyscope.core.domain.action.EnqueueFixedDownloadAction
@@ -119,9 +120,9 @@ class DetailViewModel(
     private val itemId: String,
     private val getItemDetailUseCase: GetItemDetailUseCase,
     private val getRelatedItemsUseCase: GetRelatedItemsUseCase,
-    private val observePlaybackStopSettlementUseCase: ObservePlaybackStopSettlementUseCase,
+    private val observePlaybackStopSettlementUseCase: ObservePlaybackStopSettlementUseCase?,
     private val setItemFavoriteAction: SetItemFavoriteAction,
-    private val setItemPlayedAction: SetItemPlayedAction,
+    private val setItemPlayedAction: SetItemPlayedAction?,
     private val imageUrlBuilder: JellyfinImageUrlBuilder,
     private val playbackSelectionMemory: PlaybackSelectionMemory,
     private val getPlaybackLaunchContextUseCase: GetPlaybackLaunchContextUseCase,
@@ -138,7 +139,29 @@ class DetailViewModel(
     private val previewFixedDownloadUseCase: PreviewFixedDownloadUseCase? = null,
     private val enqueueFixedDownloadAction: EnqueueFixedDownloadAction? = null,
     private val fixedDownloadCapability: FixedDownloadCapability? = null,
+    private val catalogTmdbUrl: String? = null,
 ) : ViewModel() {
+    constructor(visit: DemoSession, itemId: String) :
+        this(
+            session = visit.presentationSession,
+            itemId = itemId,
+            getItemDetailUseCase = GetItemDetailUseCase(visit.media),
+            getRelatedItemsUseCase = GetRelatedItemsUseCase(visit.media),
+            observePlaybackStopSettlementUseCase = null,
+            setItemFavoriteAction = SetItemFavoriteAction(visit.media),
+            setItemPlayedAction = null,
+            imageUrlBuilder = JellyfinImageUrlBuilder(),
+            playbackSelectionMemory = PlaybackSelectionMemory(),
+            getPlaybackLaunchContextUseCase = GetPlaybackLaunchContextUseCase(),
+            catalogTmdbUrl =
+                visit
+                    .detail(itemId)
+                    ?.sourceLinks
+                    ?.firstOrNull()
+                    ?.url
+                    ?.takeIf { it.startsWith("https://www.themoviedb.org/") },
+        )
+
     private val _state = MutableStateFlow<DetailUiState>(DetailUiState.Loading)
     val state: StateFlow<DetailUiState> = _state.asStateFlow()
     private val _downloadState = MutableStateFlow<DetailDownloadState>(DetailDownloadState.Idle)
@@ -552,6 +575,7 @@ class DetailViewModel(
     }
 
     private fun observePlaybackStopSettlements() {
+        if (observePlaybackStopSettlementUseCase == null) return
         viewModelScope.launch {
             observePlaybackStopSettlementUseCase(
                 SettlementKey(session.serverId, session.userId, itemId),
@@ -589,6 +613,7 @@ class DetailViewModel(
     }
 
     private fun toggleWatched() {
+        if (setItemPlayedAction == null) return
         val content = _state.value as? DetailUiState.Content ?: return
         val previous = content.detail
         if (previous.watchedToggleInFlight) return
@@ -962,7 +987,7 @@ class DetailViewModel(
             criticRatingText = criticRatingText(criticRating),
             imdbUrl = imdbId?.let { id -> "https://www.imdb.com/title/$id/" },
             tmdbUrl =
-                tmdbId?.let { id ->
+                catalogTmdbUrl ?: tmdbId?.let { id ->
                     tmdbItemType?.let { itemType -> "https://www.themoviedb.org/$itemType/$id" }
                 },
             tagline = taglines.firstOrNull()?.takeIf { line -> line.isNotBlank() },

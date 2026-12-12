@@ -4,6 +4,7 @@ package com.jellyscope.ui.screen.find
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jellyscope.core.demo.DemoSession
 import com.jellyscope.core.domain.action.AddRecentSearchAction
 import com.jellyscope.core.domain.action.ClearRecentSearchesAction
 import com.jellyscope.core.domain.model.FindQuery
@@ -48,6 +49,14 @@ class FindViewModel(
     private val clearRecentSearchesAction: ClearRecentSearchesAction? = null,
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
+    constructor(visit: DemoSession) :
+        this(
+            visit.presentationSession,
+            SearchLibraryUseCase(visit.media),
+            FindPersonsUseCase(visit.media),
+            JellyfinImageUrlBuilder(),
+        )
+
     private val _state = MutableStateFlow(FindUiState())
     val state: StateFlow<FindUiState> = _state.asStateFlow()
 

@@ -4,6 +4,7 @@ package com.jellyscope.ui.screen.collection
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jellyscope.core.demo.DemoSession
 import com.jellyscope.core.domain.model.DEFAULT_DISCOVERY_PAGE_SIZE
 import com.jellyscope.core.domain.model.JellyfinImageUrlBuilder
 import com.jellyscope.core.domain.model.Session
@@ -26,6 +27,14 @@ class CollectionViewModel(
     private val imageUrlBuilder: JellyfinImageUrlBuilder,
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
+    constructor(visit: DemoSession, collectionId: String) :
+        this(
+            visit.presentationSession,
+            collectionId,
+            GetCollectionItemsUseCase(visit.media),
+            JellyfinImageUrlBuilder(),
+        )
+
     private val _state = MutableStateFlow(CollectionUiState(collectionId = collectionId))
     val state: StateFlow<CollectionUiState> = _state.asStateFlow()
     private val paginator = Paginator(viewModelScope, workDispatcher, ::loadPageLocked)

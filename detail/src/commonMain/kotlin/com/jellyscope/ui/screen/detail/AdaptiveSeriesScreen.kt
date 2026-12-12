@@ -17,6 +17,8 @@ import com.jellyscope.core.domain.playback.SubtitleSelectionIntent
 import com.jellyscope.ui.component.AdaptiveCenteredSpinner
 import com.jellyscope.ui.component.MediaCardUi
 import com.jellyscope.ui.component.OnResumeEffect
+import com.jellyscope.ui.image.LocalDemoPresentation
+import com.jellyscope.ui.image.demoViewModel
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
@@ -33,11 +35,12 @@ fun AdaptiveSeriesScreen(
     modifier: Modifier = Modifier,
     onPlayRelatedDirect: ((MediaCardUi) -> Unit)? = null,
     viewModel: SeriesViewModel =
-        koinViewModel(
+        demoViewModel(seriesId) { SeriesViewModel(it, seriesId) } ?: koinViewModel(
             parameters = { parametersOf(session, seriesId) },
         ),
     ambientColorExtractor: AmbientColorExtractor = koinInject(),
 ) {
+    val guest = LocalDemoPresentation.current
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     when (val seriesState = state) {
@@ -53,7 +56,7 @@ fun AdaptiveSeriesScreen(
                 session = session,
                 content = seriesState.content,
                 onBack = onBack,
-                onPlay = onPlay,
+                onPlay = if (guest == null) onPlay else { _, _, _, _, _, _ -> guest.unavailable() },
                 onSeasonSelected = { seasonId ->
                     viewModel.accept(SeriesIntent.SelectSeason(seasonId))
                     onSeasonSelected(seasonId)
@@ -68,7 +71,7 @@ fun AdaptiveSeriesScreen(
                 onRelatedItemSelected = onRelatedItemSelected,
                 onPersonSelected = onPersonSelected,
                 modifier = modifier,
-                onPlayRelatedDirect = onPlayRelatedDirect,
+                onPlayRelatedDirect = if (guest == null) onPlayRelatedDirect else { _ -> guest.unavailable() },
                 ambientColorExtractor = ambientColorExtractor,
             )
     }
@@ -85,11 +88,12 @@ fun AdaptiveSeasonScreen(
     onPersonSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: SeriesViewModel =
-        koinViewModel(
+        demoViewModel(seriesId) { SeriesViewModel(it, seriesId) } ?: koinViewModel(
             parameters = { parametersOf(session, seriesId) },
         ),
     ambientColorExtractor: AmbientColorExtractor = koinInject(),
 ) {
+    val guest = LocalDemoPresentation.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val selectedSeasonId = (state as? SeriesUiState.Content)?.content?.selectedSeasonId
     var desiredSeasonId by rememberSaveable(seriesId, initialSeasonId) { mutableStateOf(initialSeasonId) }
@@ -125,29 +129,41 @@ fun AdaptiveSeasonScreen(
                 content = seriesState.content,
                 focusedEpisodeId = viewModel.focusedEpisodeId,
                 onBack = onBack,
-                onPlayEpisode = { episode, audioStreamIndex, subtitleSelection ->
-                    onPlay(
-                        episode.itemId,
-                        episode.playAction.startPositionTicks,
-                        episode.playAction.mediaSourceId,
-                        audioStreamIndex,
-                        subtitleSelection,
-                        seriesState.content.episodeQueueFrom(episode.itemId),
-                    )
-                },
-                onRestartEpisode = { episode, audioStreamIndex, subtitleSelection ->
-                    episode.restartAction?.let { restart ->
-                        onPlay(
-                            episode.itemId,
-                            restart.startPositionTicks,
-                            restart.mediaSourceId,
-                            audioStreamIndex,
-                            subtitleSelection,
-                            seriesState.content.episodeQueueFrom(episode.itemId),
-                        )
-                    }
-                },
-                onToggleWatched = { viewModel.accept(SeriesIntent.ToggleFocusedEpisodeWatched) },
+                onPlayEpisode =
+                    if (guest != null) {
+                        { _, _, _ -> guest.unavailable() }
+                    } else {
+                        { episode, audioStreamIndex, subtitleSelection ->
+                            onPlay(
+                                episode.itemId,
+                                episode.playAction.startPositionTicks,
+                                episode.playAction.mediaSourceId,
+                                audioStreamIndex,
+                                subtitleSelection,
+                                seriesState.content.episodeQueueFrom(episode.itemId),
+                            )
+                        }
+                    },
+                onRestartEpisode =
+                    if (guest !=
+                        null
+                    ) {
+                        { _, _, _ -> guest.unavailable() }
+                    } else {
+                        { episode, audioStreamIndex, subtitleSelection ->
+                            episode.restartAction?.let { restart ->
+                                onPlay(
+                                    episode.itemId,
+                                    restart.startPositionTicks,
+                                    restart.mediaSourceId,
+                                    audioStreamIndex,
+                                    subtitleSelection,
+                                    seriesState.content.episodeQueueFrom(episode.itemId),
+                                )
+                            }
+                        }
+                    },
+                onToggleWatched = guest?.unavailable ?: { viewModel.accept(SeriesIntent.ToggleFocusedEpisodeWatched) },
                 onToggleFavorite = { viewModel.accept(SeriesIntent.ToggleFocusedEpisodeFavorite) },
                 onSeasonSelected = { seasonId ->
                     desiredSeasonId = seasonId

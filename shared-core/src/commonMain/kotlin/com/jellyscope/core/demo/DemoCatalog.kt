@@ -2,6 +2,7 @@
 
 package com.jellyscope.core.demo
 
+import com.jellyscope.core.domain.model.SeerrAvailability
 import com.jellyscope.core.domain.model.SeerrCatalog
 import com.jellyscope.core.domain.model.SeerrQuality
 import kotlinx.datetime.DateTimeUnit
@@ -40,10 +41,16 @@ internal class CatalogEntry(
     val canPlay: Boolean = false,
     val canFavorite: Boolean = false,
     val libraryId: String? = null,
-    val available: Boolean = false,
     val requestSeasons: List<DemoSeason>? = null,
+    val year: Int? = null,
+    val genres: List<String> = emptyList(),
+    val releaseDate: String? = null,
+    val runtimeSeconds: Int? = null,
+    val episodeNumber: Int? = null,
+    val availability: SeerrAvailability = SeerrAvailability.Unknown,
 ) {
     val searchKey = card.title.demoSearchKey()
+    val available get() = availability == SeerrAvailability.Available
 }
 
 /** Parse once. Each image, content record and route retains its own identity across all shelves. */
@@ -51,9 +58,11 @@ internal class DemoCatalog(
     json: String,
 ) {
     val entries: Map<String, CatalogEntry>
+    val artwork: Map<String, DemoArtwork>
     val sections: Map<DemoSection, List<CatalogShelf>>
     val searchShelves: List<CatalogShelf>
     val initialFavorites: List<String>
+    val addedOrder: Map<String, Int>
     val requestInfo: DemoRequestInfo
     val requestOrder: Map<SeerrCatalog, List<String>>
     val pageSize: Int
@@ -65,10 +74,19 @@ internal class DemoCatalog(
         val root = Json.parseToJsonElement(json).jsonObject
         val regular = root.obj("regular")
         val seerr = root.obj("seerr")
-        val assets = root.obj("artwork").mapValues { (id, value) -> value.jsonObject.artwork(id) }
+        val attribution = root["artwork_attribution"]?.jsonObject.orEmpty()
+        artwork = root.obj("artwork").mapValues { (id, value) -> JsonObject(attribution + value.jsonObject).artwork(id) }
         val user = regular.obj("user_state")
         initialFavorites = user.strings("favorites")
-        val reader = DemoEntryReader(assets, user)
+        addedOrder =
+            if ("recently_added_order" in
+                user
+            ) {
+                user.strings("recently_added_order").withIndex().associate { it.value to it.index }
+            } else {
+                emptyMap()
+            }
+        val reader = DemoEntryReader(artwork, user)
         val discover = regular.obj("discover")
         val facets = reader.facets(discover)
         regular.objects("titles").forEach { reader.libraryTitle(it, facets) }
@@ -99,7 +117,7 @@ internal class DemoCatalog(
                             "tv-shows" -> DemoSection.TvShows
                             else -> error("Unknown demo library")
                         }
-                    val all = library.shelf("title_ids", library.text("name"))
+                    val all = library.shelf("title_ids", library.text("name"), shuffle = true)
                     put(section, listOf(all) + library.obj("recommendations").shelves())
                 }
                 put(DemoSection.Discover, facets + listOf(suggestions, CatalogShelf("upcoming", "Demo schedule", schedule)))
@@ -127,11 +145,14 @@ internal class DemoCatalog(
             )
         val discovery = seerr.obj("discover")
         pageSize = discovery.integer("demo_page_size").also { require(it > 0) }
+
+        // Discover filters each server page in the UI. Lead with shuffled requestable titles so the first page is useful.
+        fun discoverOrder(field: String) = discovery.requestIds(field).shuffled().sortedBy { entries.getValue(it).available }
         requestOrder =
             mapOf(
-                SeerrCatalog.Trending to discovery.requestIds("trending_ids"),
-                SeerrCatalog.Movies to discovery.requestIds("movies_ids"),
-                SeerrCatalog.Tv to discovery.requestIds("tv_ids"),
+                SeerrCatalog.Trending to discoverOrder("trending_ids"),
+                SeerrCatalog.Movies to discoverOrder("movies_ids"),
+                SeerrCatalog.Tv to discoverOrder("tv_ids"),
                 SeerrCatalog.Search to seerr.obj("search").requestIds("ids"),
             )
         initialRequests =
@@ -178,12 +199,17 @@ internal fun JsonObject.requestIds(key: String): List<String> = strings(key).map
 internal fun JsonObject.shelf(
     key: String,
     title: String,
-): CatalogShelf = CatalogShelf(key, title, strings(key).map { CatalogLink(it) })
+    shuffle: Boolean = false,
+): CatalogShelf {
+    val ids = strings(key)
+    val ordered = if (shuffle) ids.shuffled() else ids
+    return CatalogShelf(key, title, ordered.map { CatalogLink(it) })
+}
 
 private fun JsonObject.shelves(): List<CatalogShelf> =
     keys.map { key ->
         val title = key.split('_').joinToString(" ") { it.replaceFirstChar(Char::uppercase) }
-        shelf(key, title)
+        shelf(key, title, shuffle = key == "featured" || key == "recently_added" || key == "movie_recommendations")
     }
 
 private fun JsonObject.artwork(id: String): DemoArtwork =

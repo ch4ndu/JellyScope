@@ -42,8 +42,19 @@ android {
     }
 
     sourceSets {
-        getByName("main").assets.srcDir(rootProject.file("ui-foundation/src/commonMain/composeResources/files/demo"))
+        getByName("main") {
+            assets.srcDir(rootProject.file("ui-foundation/src/commonMain/composeResources/files/demo"))
+            assets.srcDir(rootProject.file("scripts/android-mpv-bundle"))
+            assets.srcDir(
+                rootProject.layout.buildDirectory
+                    .dir("generated/android-release-license-assets")
+                    .get()
+                    .asFile,
+            )
+        }
     }
+
+    packaging.jniLibs.pickFirsts += "**/libc++_shared.so"
 
     buildTypes {
         release {
@@ -65,7 +76,23 @@ android {
     }
 }
 
+tasks.named("preBuild").configure {
+    dependsOn(rootProject.tasks.named("prepareAndroidReleaseLicenseAssets"))
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(rootProject.tasks.named("verifyAndroidBinaryLicenseMetadataReadiness"))
+}
+
 dependencies {
+    // Keep the audited mpv libc++ ahead of transitive native runtimes.
+    implementation(project(":android-libmpv"))
+    implementation(project(":shared-core"))
+    implementation(project(":shared-ui"))
+    implementation(project(":android-tv-ui"))
+    implementation(libs.koin.compose.viewmodel)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.ui)
+    implementation(libs.media3.ffmpeg.decoder)
     implementation(project(":ui-focus-scroll"))
     implementation(project(":android-hero-ui"))
     coreLibraryDesugaring(libs.desugar.jdk.libs)

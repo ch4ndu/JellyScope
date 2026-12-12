@@ -9,8 +9,9 @@ final class PersonModel: ObservableObject {
     private let presenter: TvPersonPresenter
     private var handle: WatchHandle?
 
-    init(session: Session, personId: String) {
-        let presenter = TvosEntry.shared.personPresenter(session: session, personId: personId)
+    init(session: Session, personId: String, demo: DemoVisit? = nil) {
+        let presenter = demo?.presenters.personPresenter(personId: personId)
+            ?? TvosEntry.shared.personPresenter(session: session, personId: personId)
         self.presenter = presenter
         self.state = presenter.state.value as! TvPersonState
         self.handle = presenter.watchState { [weak self] state in

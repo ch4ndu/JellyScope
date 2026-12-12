@@ -5,6 +5,7 @@ package com.jellyscope.launcher
 import android.os.SystemClock
 import android.util.Log
 import com.jellyscope.core.data.local.AccountWorkLease
+import com.jellyscope.core.data.local.BoundaryMutation
 import com.jellyscope.core.data.local.ServerScopedStoreRegistry
 import com.jellyscope.core.data.remote.AuthenticatedRequestContext
 import com.jellyscope.core.data.remote.BaseItemDto
@@ -12,11 +13,15 @@ import com.jellyscope.core.data.remote.ItemFilter
 import com.jellyscope.core.data.remote.ItemsQuery
 import com.jellyscope.core.data.remote.JellyfinApi
 import com.jellyscope.core.data.remote.JellyfinApiException
+import com.jellyscope.core.data.repository.ParentalRatingUpdateResult
+import com.jellyscope.core.data.repository.SessionBoundaryParticipant
 import com.jellyscope.core.data.repository.SessionRepository
 import com.jellyscope.core.domain.model.MediaItem
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.model.SessionState
 import com.jellyscope.core.domain.model.accountIdentity
+import com.jellyscope.core.domain.model.isUserLibrary
+import com.jellyscope.core.domain.model.toDomainLibrary
 import com.jellyscope.core.domain.model.toDomainMediaItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -27,15 +32,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -54,14 +58,21 @@ internal class LauncherMediaRepository(
     private val snapshots: LauncherSnapshotStore,
     private val images: LauncherImages,
     private val configurations: LauncherConfigurationRepository,
+    private val downloads: SessionBoundaryParticipant,
     private val scope: CoroutineScope,
 ) {
     val state = snapshots.state
-    private val invalid = Channel<LauncherBoundary>(Channel.BUFFERED)
-    val invalidSessions = invalid.receiveAsFlow()
+    private val rejected = MutableStateFlow<LauncherBoundary?>(null)
+    val rejectedSession = rejected.asStateFlow()
+
+    // Read and written only under the registry's mutation gate.
+    private var cleanedRejection: LauncherBoundary? = null
+
+    fun isRejected(owner: SessionState.LoggedIn): Boolean =
+        owner.session.onlineAccessRejected || rejected.value == LauncherBoundary(owner.session.accountIdentity(), owner.boundaryEpoch)
 
     // Coordination stays on Main; IO returns per-run outcomes instead of mutating these fields.
-    private var active: Pair<Session, LauncherBoundary>? = null
+    private var active: LauncherBoundary? = null
     private val ready = MutableStateFlow<Pair<LauncherBoundary, LauncherRefreshOutcome>?>(null)
     private var flight: RefreshFlight? = null
     private var lastSuccessElapsed = 0L
@@ -69,6 +80,12 @@ internal class LauncherMediaRepository(
     init {
         scope.launch {
             sessions.sessionState.collectLatest { sessionState ->
+                val loggedIn = sessionState as? SessionState.LoggedIn
+                val boundary = loggedIn?.let { LauncherBoundary(it.session.accountIdentity(), it.boundaryEpoch) }
+                if (loggedIn != null && boundary != null && active == boundary) {
+                    if (!isRejected(loggedIn)) refresh(manual = true)
+                    return@collectLatest
+                }
                 active = null
                 ready.value = null
                 val previous = flight
@@ -84,32 +101,39 @@ internal class LauncherMediaRepository(
                 )
                 previous?.job?.cancelAndJoin()
                 lastSuccessElapsed = 0L
-                val loggedIn = sessionState as? SessionState.LoggedIn
-                val boundary = loggedIn?.let { LauncherBoundary(it.session.accountIdentity(), it.boundaryEpoch) }
+                if (boundary != rejected.value) rejected.value = null
                 try {
-                    registry.withBoundaryMutation { snapshots.hide() }
+                    registry.withBoundaryMutation {
+                        if (cleanedRejection != boundary) cleanedRejection = null
+                        snapshots.hide()
+                    }
                     if (loggedIn != null && boundary != null) {
                         val session = loggedIn.session
                         val lease = registry.acquireWorkLease(boundary.account, boundary.epoch)
-                        if (lease == null ||
-                            snapshots.activate(
-                                boundary,
-                                launcherHash("${launcherAccountKey(boundary.account)}:${session.serverUrl}"),
-                                lease,
-                            ) == null
-                        ) {
+                        if (lease == null) {
+                            ready.value = boundary to LauncherRefreshOutcome.BoundaryChanged
+                            return@collectLatest
+                        }
+                        if (session.onlineAccessRejected) {
+                            val outcome = finishRejection(session, boundary, lease)
+                            if (outcome == LauncherRefreshOutcome.Invalid || outcome == LauncherRefreshOutcome.Retry) active = boundary
+                            ready.value = boundary to outcome
+                            return@collectLatest
+                        }
+                        val source = launcherHash("${launcherAccountKey(boundary.account)}:${session.serverUrl}")
+                        if (snapshots.activate(boundary, source, lease) == null) {
                             ready.value = boundary to LauncherRefreshOutcome.BoundaryChanged
                             return@collectLatest
                         }
                         prepareImages(session, boundary, lease, reset = false)
-                        active = session to boundary
+                        active = boundary
                         ready.value = boundary to LauncherRefreshOutcome.Success
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
                     launcherFailure("media-activate", failure)
-                    if (boundary != null) ready.value = boundary to LauncherRefreshOutcome.NoSession
+                    if (boundary != null) ready.value = boundary to LauncherRefreshOutcome.Retry
                 }
             }
         }
@@ -148,11 +172,19 @@ internal class LauncherMediaRepository(
                     }
                 }.filterNotNull().first()
             } ?: return LauncherRefreshOutcome.Retry
-        if (available != LauncherRefreshOutcome.Success) return available
         while (true) {
-            val current =
-                active?.takeIf { it.second == expected && currentBoundary() == expected }
-                    ?: return boundaryOutcome()
+            val current = sessions.sessionState.value as? SessionState.LoggedIn ?: return boundaryOutcome()
+            if (LauncherBoundary(current.session.accountIdentity(), current.boundaryEpoch) != expected) {
+                return boundaryOutcome()
+            }
+            if (isRejected(current)) {
+                val lease = registry.acquireWorkLease(expected.account, expected.epoch) ?: return boundaryOutcome()
+                val outcome = finishRejection(current.session, expected, lease)
+                if (outcome == LauncherRefreshOutcome.Invalid && currentBoundary() == expected) ready.value = expected to outcome
+                return outcome
+            }
+            if (available != LauncherRefreshOutcome.Success) return available
+            if (active != expected) return boundaryOutcome()
             val previous = flight
             if (previous != null && !previous.job.isActive) {
                 previous.job.join()
@@ -161,7 +193,7 @@ internal class LauncherMediaRepository(
             if (previous == null && !fresh && lastSuccessElapsed != 0L && SystemClock.elapsedRealtime() - lastSuccessElapsed < 30_000L) {
                 return LauncherRefreshOutcome.Success
             }
-            val run = previous ?: startRefresh(current.first, expected, foreground)
+            val run = previous ?: startRefresh(current.session, expected, foreground)
             run.foregroundAttached = run.foregroundAttached || foreground
             if (followUp && previous != null) run.followUpRequested = true
             if (foreground) return run.completion.await()
@@ -239,7 +271,12 @@ internal class LauncherMediaRepository(
                 }
             }
         }
-        if (currentBoundary() != boundary || active?.second != boundary || registry.withGuardedLease(lease) { true } != true) {
+        val current = sessions.sessionState.value as? SessionState.LoggedIn ?: return boundaryOutcome()
+        if (current.boundaryEpoch != boundary.epoch || current.session.accountIdentity() != boundary.account) return boundaryOutcome()
+        if (isRejected(current)) {
+            return if (outcome == LauncherRefreshOutcome.Invalid) outcome else LauncherRefreshOutcome.Retry
+        }
+        if (active != boundary || registry.withGuardedLease(lease) { true } != true) {
             return boundaryOutcome()
         }
         if (outcome == LauncherRefreshOutcome.Success) {
@@ -270,34 +307,57 @@ internal class LauncherMediaRepository(
         val context = session.requestContext()
         val releasedCutoff = Clock.System.now()
         val configuration = configurations.fetch(session)
-        val policy =
+        val user =
             try {
-                val user = api.getCurrentUser(context)
-                if (user.id != session.userId) throw JellyfinApiException.Unauthorized
-                val views =
-                    api
-                        .getUserViews(context)
-                        .items
-                        .mapNotNull { it.id?.let(::canonicalLauncherLibraryId) }
-                        .distinct()
-                        .sorted()
-                launcherHash("${user.policy?.maxParentalRating}:${views.joinToString { "${it.length}:$it" }}") to views.toSet()
+                api.getCurrentUser(context).also { if (it.id != session.userId) throw JellyfinApiException.Unauthorized }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 if (failure.isDenied()) {
-                    snapshots.rejectAll(boundary, lease, request)
-                    invalidateArtwork(boundary, lease)
-                    if (confirmInvalid(session, boundary, lease, request)) return LauncherRefreshOutcome.Invalid
-                } else {
-                    snapshots.failRefresh(boundary, lease, request, configuration)
+                    val rejection = confirmRejection(session, boundary, lease)
+                    if (rejection != null) return rejection
                 }
+                snapshots.failRefresh(boundary, lease, request, configuration)
                 launcherFailure("policy-refresh", failure)
                 return LauncherRefreshOutcome.Retry
             }
+        val userPolicy = user.policy
+        if (userPolicy != null &&
+            (
+                userPolicy.enableContentDownloading != session.enableContentDownloading ||
+                    userPolicy.maxParentalRating != session.maxParentalRating
+            )
+        ) {
+            val update =
+                sessions.updateUserPolicy(
+                    session,
+                    boundary.epoch,
+                    userPolicy.maxParentalRating,
+                    userPolicy.enableContentDownloading,
+                )
+            if (update == ParentalRatingUpdateResult.Rejected) return LauncherRefreshOutcome.Retry
+        }
+        val views =
+            try {
+                api.getUserViews(context).items
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!failure.isDenied()) {
+                    snapshots.failRefresh(boundary, lease, request, configuration)
+                    launcherFailure("library-refresh", failure)
+                    return LauncherRefreshOutcome.Retry
+                }
+                val rejection = confirmRejection(session, boundary, lease)
+                if (rejection != null) return rejection
+                emptyList()
+            }
+        val navigationLibraries = views.mapNotNull { it.toDomainLibrary() }.filter { it.collectionType.isUserLibrary }
+        val libraryIds = views.mapNotNull { it.id?.let(::canonicalLauncherLibraryId) }.distinct().sorted()
+        val policy = launcherHash("${user.policy?.maxParentalRating}:${libraryIds.joinToString { "${it.length}:$it" }}")
         val layout =
             try {
-                snapshots.adoptLayout(boundary, lease, request, policy.first, policy.second, configuration)
+                snapshots.adoptLayout(boundary, lease, request, policy, libraryIds.toSet(), configuration, navigationLibraries)
                     ?: return LauncherRefreshOutcome.BoundaryChanged
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -398,10 +458,8 @@ internal class LauncherMediaRepository(
                                     } catch (cleanupFailure: Exception) {
                                         launcherFailure("denied-row-cleanup", cleanupFailure)
                                     }
-                                    prepareImages(session, boundary, lease, reset = true)
-                                    if (failure is JellyfinApiException.Unauthorized && confirmInvalid(session, boundary, lease, request)) {
-                                        return@withPermit LauncherRefreshOutcome.Invalid
-                                    }
+                                    val rejection = confirmRejection(session, boundary, lease)
+                                    if (rejection != null) return@withPermit rejection
                                 } else {
                                     snapshots.commit(boundary, lease, row, null, LauncherRowStatus.Failed)
                                 }
@@ -430,26 +488,78 @@ internal class LauncherMediaRepository(
         }
     }
 
-    private suspend fun confirmInvalid(
+    private suspend fun confirmRejection(
         session: Session,
         boundary: LauncherBoundary,
         lease: AccountWorkLease,
-        request: Long,
-    ): Boolean {
-        try {
-            val user = api.getCurrentUser(session.requestContext())
-            if (user.id != session.userId) throw JellyfinApiException.Unauthorized
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            if (failure.isDenied()) {
-                snapshots.rejectAll(boundary, lease, request)
-                invalidateArtwork(boundary, lease)
-                Log.i("Launcher", "stage=media-refresh event=rejected reason=invalid-session")
-                return registry.withGuardedLease(lease) { invalid.trySend(boundary).isSuccess } == true
+    ): LauncherRefreshOutcome? {
+        val current = sessions.sessionState.value as? SessionState.LoggedIn ?: return boundaryOutcome()
+        if (LauncherBoundary(current.session.accountIdentity(), current.boundaryEpoch) != boundary) return boundaryOutcome()
+        if (!isRejected(current)) {
+            try {
+                if (api.getCurrentUser(session.requestContext()).id == session.userId) return null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!failure.isDenied()) return null
             }
         }
-        return false
+        return finishRejection(session, boundary, lease)
+    }
+
+    private suspend fun finishRejection(
+        session: Session,
+        boundary: LauncherBoundary,
+        lease: AccountWorkLease,
+    ): LauncherRefreshOutcome =
+        withContext(NonCancellable) {
+            registry.withBoundaryMutation {
+                val current = sessions.sessionState.value as? SessionState.LoggedIn ?: return@withBoundaryMutation boundaryOutcome()
+                if (LauncherBoundary(current.session.accountIdentity(), current.boundaryEpoch) != boundary ||
+                    current.session.serverUrl != session.serverUrl ||
+                    current.session.accessToken != session.accessToken
+                ) {
+                    return@withBoundaryMutation boundaryOutcome()
+                }
+                if (current.session.onlineAccessRejected && cleanedRejection == boundary) {
+                    return@withBoundaryMutation LauncherRefreshOutcome.Invalid
+                }
+                if (!isCurrentLease(lease)) {
+                    return@withBoundaryMutation if (isRejected(current)) LauncherRefreshOutcome.Retry else boundaryOutcome()
+                }
+                rejected.value = boundary
+                val persisted =
+                    current.session.onlineAccessRejected ||
+                        try {
+                            sessions.rejectActiveSession(session, lease, this).also {
+                                if (it) Log.i("Launcher", "stage=media-refresh event=rejected reason=invalid-session")
+                            }
+                        } catch (failure: Exception) {
+                            launcherFailure("denied-session-persist", failure)
+                            false
+                        }
+                if (cleanedRejection != boundary && clearRejectedRuntime(boundary)) cleanedRejection = boundary
+                if (persisted && cleanedRejection == boundary) LauncherRefreshOutcome.Invalid else LauncherRefreshOutcome.Retry
+            }
+        }
+
+    private suspend fun BoundaryMutation.clearRejectedRuntime(boundary: LauncherBoundary): Boolean {
+        var cleared = true
+        try {
+            downloads.beforeAccountSwitch(boundary.account, this).getOrThrow()
+        } catch (failure: Exception) {
+            launcherFailure("denied-transfer-checkpoint", failure)
+            cleared = false
+        }
+        try {
+            clearAccount(boundary.account)
+        } catch (failure: Exception) {
+            launcherFailure("denied-cache-cleanup", failure)
+            cleared = false
+        } finally {
+            installRestoredAccount(boundary.account, boundary.epoch)
+        }
+        return cleared
     }
 
     private suspend fun invalidateArtwork(
@@ -503,6 +613,7 @@ internal class LauncherMediaRepository(
         return LauncherCard(
             id = item.id,
             title = item.name.take(300),
+            mediaKind = item.kind.name,
             progress = progress,
             primaryTag = primary,
             backdropTag = backdrop,

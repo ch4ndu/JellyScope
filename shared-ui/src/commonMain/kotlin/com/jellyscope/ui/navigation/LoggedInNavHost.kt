@@ -35,9 +35,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.navigation
 import androidx.navigation.compose.rememberNavController
+import com.jellyscope.core.demo.DemoSession
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.model.accountIdentity
 import com.jellyscope.core.domain.usecase.ObserveImageQualityUseCase
@@ -49,7 +50,9 @@ import com.jellyscope.ui.adaptive.tileScaleFor
 import com.jellyscope.ui.component.LocalImageDecodeScale
 import com.jellyscope.ui.component.dismissKeyboardOnTap
 import com.jellyscope.ui.component.rememberScopedViewModelStoreOwner
+import com.jellyscope.ui.demo.DemoPresentationHost
 import com.jellyscope.ui.generated.resources.Res
+import com.jellyscope.ui.generated.resources.demo_exit
 import com.jellyscope.ui.generated.resources.library_tab_cd
 import com.jellyscope.ui.generated.resources.library_tab_label
 import com.jellyscope.ui.generated.resources.nav_discover
@@ -62,6 +65,8 @@ import com.jellyscope.ui.generated.resources.nav_home
 import com.jellyscope.ui.generated.resources.nav_home_cd
 import com.jellyscope.ui.generated.resources.nav_requests
 import com.jellyscope.ui.generated.resources.nav_requests_cd
+import com.jellyscope.ui.image.LocalDemoPresentation
+import com.jellyscope.ui.image.demoViewModel
 import com.jellyscope.ui.screen.seerr.SeerrViewModel
 import com.jellyscope.ui.theme.Dimensions
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -85,6 +90,7 @@ enum class TopLevelNavIcon {
     Library,
     Find,
     Downloads,
+    ExitDemo,
 }
 
 val TopLevelNavItems =
@@ -132,6 +138,8 @@ internal fun topLevelNavItems(enableContentDownloading: Boolean): List<TopLevelN
         item.icon != TopLevelNavIcon.Downloads || enableContentDownloading
     }
 
+private val exitDemoItem = TopLevelNavItem("exit-demo", Res.string.demo_exit, Res.string.demo_exit, TopLevelNavIcon.ExitDemo)
+
 @Composable
 fun LoggedInNavHost(
     session: Session,
@@ -142,6 +150,65 @@ fun LoggedInNavHost(
     initialDetailItemId: String? = null,
     initialDetailEvent: InitialDetailNavigationEvent? = null,
     onInitialDetailEventConsumed: (Long) -> Unit = {},
+) {
+    val navController = rememberNavController()
+    val playback = remember(session.serverId, session.userId, boundaryEpoch) { AccountPlaybackState() }
+    DisposableEffect(playback) { onDispose { playback.close() } }
+    LoggedInShell(
+        navController = navController,
+        session = session,
+        boundaryEpoch = boundaryEpoch,
+        onExit = onLogoutComplete,
+        playback = playback,
+        modifier = modifier,
+    ) {
+        LaunchedEffect(initialDetailEvent, session.accountIdentity(), boundaryEpoch) {
+            val event = initialDetailEvent ?: return@LaunchedEffect
+            if (event.isEligibleFor(session.accountIdentity(), boundaryEpoch)) {
+                navController.navigate(Routes.detail(event.itemId))
+            }
+            onInitialDetailEventConsumed(event.eventId)
+        }
+        LaunchedEffect(initialDetailItemId, initialPlaybackItemId, session.accountIdentity(), boundaryEpoch) {
+            if (initialDetailEvent != null) return@LaunchedEffect
+            resolveInitialLoggedInRoute(
+                initialDetailItemId = initialDetailItemId,
+                initialPlaybackItemId = initialPlaybackItemId,
+            )?.let(navController::navigate)
+        }
+    }
+}
+
+@Composable
+internal fun LoggedInNavHost(
+    visit: DemoSession,
+    onExit: () -> Unit,
+) {
+    val navController = rememberNavController()
+    DemoPresentationHost(
+        visit = visit,
+        onOpenEpisode = { itemId -> navController.navigate(Routes.detail(itemId)) },
+        onExitDemo = onExit,
+    ) {
+        LoggedInShell(
+            navController = navController,
+            session = visit.presentationSession,
+            boundaryEpoch = visit.seerrOwner.boundaryEpoch,
+            onExit = onExit,
+            playback = null,
+        )
+    }
+}
+
+@Composable
+private fun LoggedInShell(
+    navController: NavHostController,
+    session: Session,
+    boundaryEpoch: Long,
+    onExit: () -> Unit,
+    playback: AccountPlaybackState?,
+    modifier: Modifier = Modifier,
+    incomingLinkEffects: @Composable () -> Unit = {},
 ) {
     val observeTileSizeUseCase = koinInject<ObserveTileSizeUseCase>()
     val observeImageQualityUseCase = koinInject<ObserveImageQualityUseCase>()
@@ -155,55 +222,32 @@ fun LoggedInNavHost(
             LocalImageDecodeScale provides imageQuality.decodeScale,
         ) {
             LoggedInNavHostContent(
+                navController = navController,
                 session = session,
                 boundaryEpoch = boundaryEpoch,
-                onLogoutComplete = onLogoutComplete,
-                initialPlaybackItemId = initialPlaybackItemId,
-                initialDetailItemId = initialDetailItemId,
-                initialDetailEvent = initialDetailEvent,
-                onInitialDetailEventConsumed = onInitialDetailEventConsumed,
+                onExit = onExit,
+                playback = playback,
             )
+            incomingLinkEffects()
         }
     }
 }
 
 @Composable
 private fun LoggedInNavHostContent(
+    navController: NavHostController,
     session: Session,
     boundaryEpoch: Long,
-    onLogoutComplete: () -> Unit,
-    initialPlaybackItemId: String?,
-    initialDetailItemId: String?,
-    initialDetailEvent: InitialDetailNavigationEvent?,
-    onInitialDetailEventConsumed: (Long) -> Unit,
+    onExit: () -> Unit,
+    playback: AccountPlaybackState?,
 ) {
-    val navController = rememberNavController()
-    val kidsPlaybackHost = remember(session.serverId, session.userId, boundaryEpoch) { KidsPlaybackHostState() }
-    DisposableEffect(kidsPlaybackHost) {
-        onDispose { kidsPlaybackHost.close() }
-    }
-    val kidsExpanded = kidsPlaybackHost.activeSession?.expanded == true
-    val focusManager = LocalFocusManager.current
-    LaunchedEffect(kidsExpanded) {
-        if (kidsExpanded) focusManager.clearFocus(force = true)
-    }
-    LaunchedEffect(initialDetailEvent, session.accountIdentity(), boundaryEpoch) {
-        val event = initialDetailEvent ?: return@LaunchedEffect
-        if (event.isEligibleFor(session.accountIdentity(), boundaryEpoch)) {
-            navController.navigate(Routes.detail(event.itemId))
+    val guest = LocalDemoPresentation.current
+    val kidsExpanded = playback?.kids?.activeSession?.expanded == true
+    if (kidsExpanded) {
+        val focusManager = LocalFocusManager.current
+        LaunchedEffect(Unit) {
+            focusManager.clearFocus(force = true)
         }
-        onInitialDetailEventConsumed(event.eventId)
-    }
-    LaunchedEffect(initialDetailItemId, initialPlaybackItemId, session.accountIdentity(), boundaryEpoch) {
-        if (initialDetailEvent != null) return@LaunchedEffect
-        resolveInitialLoggedInRoute(
-            initialDetailItemId = initialDetailItemId,
-            initialPlaybackItemId = initialPlaybackItemId,
-        )?.let(navController::navigate)
-    }
-    val playbackQueueHandoffStore = remember(session.serverId, session.userId, boundaryEpoch) { PlaybackQueueHandoffStore() }
-    DisposableEffect(playbackQueueHandoffStore) {
-        onDispose { playbackQueueHandoffStore.clear() }
     }
     val currentRoute =
         navController
@@ -212,9 +256,12 @@ private fun LoggedInNavHostContent(
             ?.destination
             ?.route
     val visibleTopLevelNavItems =
-        remember(session.enableContentDownloading) {
-            topLevelNavItems(session.enableContentDownloading)
+        remember(session.enableContentDownloading, guest) {
+            if (guest == null) topLevelNavItems(session.enableContentDownloading) else topLevelNavItems(false) + exitDemoItem
         }
+    val onItemSelected: (TopLevelNavItem) -> Unit = { item ->
+        if (item.icon == TopLevelNavIcon.ExitDemo) onExit() else navController.navigateTopLevel(item.route)
+    }
     val topLevelRoutes = remember(visibleTopLevelNavItems) { visibleTopLevelNavItems.mapTo(HashSet()) { item -> item.route } }
     val windowWidthTier = LocalWindowWidthTier.current
     val seerrOwner = rememberScopedViewModelStoreOwner(session.accountIdentity() to boundaryEpoch)
@@ -223,8 +270,8 @@ private fun LoggedInNavHostContent(
     }
     // Requests resolves synchronously even before the restored route reaches the shell collector.
     val requestsViewModel: @Composable () -> SeerrViewModel = {
-        val resolved =
-            koinViewModel<SeerrViewModel>(
+        val resolved: SeerrViewModel =
+            demoViewModel(viewModelStoreOwner = seerrOwner) { SeerrViewModel(it) } ?: koinViewModel(
                 viewModelStoreOwner = seerrOwner,
                 parameters = { parametersOf(session, boundaryEpoch) },
             )
@@ -274,11 +321,10 @@ private fun LoggedInNavHostContent(
         } else {
             Dimensions.zero
         }
-    val onSettingsClick = {
-        navController.navigate(Routes.Settings) {
-            launchSingleTop = true
+    val onSettingsClick: () -> Unit =
+        guest?.unavailable ?: {
+            navController.navigate(Routes.Settings) { launchSingleTop = true }
         }
-    }
 
     Box(modifier = Modifier.fillMaxSize().dismissKeyboardOnTap()) {
         Box(
@@ -303,7 +349,7 @@ private fun LoggedInNavHostContent(
                             selectedRoute = selectedTopLevelRoute(currentRoute),
                             expanded = adaptiveNavRailExpanded,
                             onExpandedChange = { expanded -> adaptiveNavRailExpanded = expanded },
-                            onItemSelected = { item -> navController.navigateTopLevel(item.route) },
+                            onItemSelected = onItemSelected,
                         )
                     }
                 },
@@ -313,20 +359,19 @@ private fun LoggedInNavHostContent(
                     requestsViewModel = requestsViewModel,
                     session = session,
                     boundaryEpoch = boundaryEpoch,
-                    onLogoutComplete = onLogoutComplete,
+                    onExit = onExit,
                     onSettingsClick = onSettingsClick,
                     loggedInContentInsets = loggedInContentInsets,
                     startSafeDrawingConsumed = showAdaptiveRail,
                     bottomBarContentPadding = bottomBarContentPadding,
-                    playbackQueueHandoffStore = playbackQueueHandoffStore,
-                    kidsPlaybackHost = kidsPlaybackHost,
+                    playback = playback,
                 )
             }
             if (showBottomBar) {
                 LoggedInBottomBar(
                     currentRoute = currentRoute,
                     items = visibleTopLevelNavItems,
-                    onItemSelected = { item -> navController.navigateTopLevel(item.route) },
+                    onItemSelected = onItemSelected,
                     modifier =
                         Modifier
                             .align(Alignment.BottomCenter)
@@ -334,17 +379,19 @@ private fun LoggedInNavHostContent(
                 )
             }
         }
-        KidsPlaybackHost(
-            state = kidsPlaybackHost,
-            session = session,
-            boundaryEpoch = boundaryEpoch,
-            railWidth = currentRailWidth,
-            bottomPadding = bottomBarContentPadding,
-            onOpenPlaybackSettings = onSettingsClick,
-            onOpenDownloads = {
-                navController.navigate(Routes.Downloads) { launchSingleTop = true }
-            },
-        )
+        if (playback != null) {
+            KidsPlaybackHost(
+                state = playback.kids,
+                session = session,
+                boundaryEpoch = boundaryEpoch,
+                railWidth = currentRailWidth,
+                bottomPadding = bottomBarContentPadding,
+                onOpenPlaybackSettings = onSettingsClick,
+                onOpenDownloads = {
+                    navController.navigate(Routes.Downloads) { launchSingleTop = true }
+                },
+            )
+        }
     }
 }
 

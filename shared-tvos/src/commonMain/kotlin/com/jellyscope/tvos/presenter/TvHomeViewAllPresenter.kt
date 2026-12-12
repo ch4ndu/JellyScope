@@ -8,10 +8,13 @@ import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.usecase.GetRibbonItemsUseCase
 import com.jellyscope.tvos.bridge.WatchHandle
 import com.jellyscope.tvos.bridge.watchIn
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -22,12 +25,21 @@ class TvHomeViewAllPresenter(
     private val getRibbonItems: GetRibbonItemsUseCase,
     private val imageUrlBuilder: JellyfinImageUrlBuilder,
     private val dispatchers: TvosDispatchers,
+    visitFavoriteIds: StateFlow<Set<String>>? = null,
 ) : TvPresenter(dispatchers) {
     private val _state = MutableStateFlow(TvHomeViewAllState(row = row))
     val state: StateFlow<TvHomeViewAllState> = _state.asStateFlow()
 
     private var loadJob: Job? = null
     private var generation = 0
+
+    init {
+        if (row == TvHomeRowKind.Favorites && visitFavoriteIds != null) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                visitFavoriteIds.drop(1).collect { refresh() }
+            }
+        }
+    }
 
     private fun reduce(change: TvHomeViewAllChange) {
         _state.update { current -> reduceTvHomeViewAll(current, change) }

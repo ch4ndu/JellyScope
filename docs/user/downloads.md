@@ -6,10 +6,14 @@
 
 Downloads are available on Android, iPhone, iPad, macOS, and the Apple TV
 preview when the account has **Content downloading** permission. Without it,
-the destination and item actions are hidden.
+new downloads are unavailable and the Downloads destination is normally hidden.
 
-JellyScope does not continuously refresh that permission in a signed-in
-session. If permission is granted later, open Settings, choose
+[JellyScope Launcher](../launcher/README.md#offline-use-and-troubleshooting)
+keeps **Downloads** available for completed copies saved by the current account,
+even if permission is revoked or Jellyfin asks you to sign in again. To refresh
+permission, open **JellyScope Settings → Launcher preferences → Refresh library**.
+
+In the other apps, if permission is granted later, open Settings, choose
 **Add account**, and authenticate the same server account again. This replaces
 the stored session for that account and preserves its downloads. Do not use
 **Remove account**, **Sign out**, or Android TV **Logout** merely to

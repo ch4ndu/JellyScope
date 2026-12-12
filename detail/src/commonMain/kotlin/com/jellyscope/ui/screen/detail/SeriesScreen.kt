@@ -22,6 +22,8 @@ import com.jellyscope.ui.component.HeroDetailBackButton
 import com.jellyscope.ui.component.MediaCardUi
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.detail_back
+import com.jellyscope.ui.image.LocalDemoPresentation
+import com.jellyscope.ui.image.demoViewModel
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
@@ -49,11 +51,12 @@ fun SeriesScreen(
     onPersonSelected: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: SeriesViewModel =
-        koinViewModel(
+        demoViewModel(seriesId) { SeriesViewModel(it, seriesId) } ?: koinViewModel(
             parameters = { parametersOf(session, seriesId) },
         ),
     ambientColorExtractor: AmbientColorExtractor = koinInject(),
 ) {
+    val guest = LocalDemoPresentation.current
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     SeriesContent(
@@ -69,7 +72,7 @@ fun SeriesScreen(
         },
         onEpisodeFocused = { itemId -> viewModel.accept(SeriesIntent.FocusEpisode(itemId)) },
         onToggleSeriesFavorite = { viewModel.accept(SeriesIntent.ToggleFavorite) },
-        onToggleEpisodeWatched = { viewModel.accept(SeriesIntent.ToggleFocusedEpisodeWatched) },
+        onToggleEpisodeWatched = guest?.unavailable ?: { viewModel.accept(SeriesIntent.ToggleFocusedEpisodeWatched) },
         onToggleEpisodeFavorite = { viewModel.accept(SeriesIntent.ToggleFocusedEpisodeFavorite) },
         onSelectEpisodeMediaVersion = {
             itemId,
@@ -77,8 +80,8 @@ fun SeriesScreen(
             ->
             viewModel.accept(SeriesIntent.SelectEpisodeMediaVersion(itemId, mediaSourceId))
         },
-        onPlayClick = onPlayClick,
-        onPlayEpisode = onPlayEpisode,
+        onPlayClick = if (guest == null) onPlayClick else { _, _, _, _, _ -> guest.unavailable() },
+        onPlayEpisode = if (guest == null) onPlayEpisode else { _, _, _, _, _, _ -> guest.unavailable() },
         onItemSelected = onItemSelected,
         onPersonSelected = onPersonSelected,
         ambientColorExtractor = ambientColorExtractor,

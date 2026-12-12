@@ -9,6 +9,7 @@ import com.jellyscope.core.domain.action.AuthError
 import com.jellyscope.core.domain.action.LoginAction
 import com.jellyscope.core.domain.model.ServerInfo
 import com.jellyscope.core.domain.model.SessionState
+import com.jellyscope.core.domain.model.accountIdentity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +25,7 @@ class LoginViewModel(
     initialPassword: String,
     private val loginAction: LoginAction,
     private val workDispatcher: CoroutineDispatcher = platformIoDispatcher(),
+    private val recoveryOwner: SessionState.LoggedIn? = null,
 ) : ViewModel() {
     private val _state =
         MutableStateFlow(
@@ -50,7 +52,7 @@ class LoginViewModel(
         quickConnect: QuickConnectViewModel,
         sessionState: StateFlow<SessionState>,
     ) {
-        if (!_state.value.isSubmitting && sessionState.value is SessionState.LoggedOut) {
+        if (!_state.value.isSubmitting && canAuthenticate(sessionState.value)) {
             quickConnect.accept(QuickConnectIntent.Start)
         }
     }
@@ -61,7 +63,7 @@ class LoginViewModel(
     ) {
         val current = _state.value
         if (current.isSubmitting ||
-            sessionState.value !is SessionState.LoggedOut ||
+            !canAuthenticate(sessionState.value) ||
             quickConnect.state.value == QuickConnectUiState.Success
         ) {
             return
@@ -74,14 +76,14 @@ class LoginViewModel(
                 try {
                     // The poll may have entered the repository's commit before cancellation.
                     polling?.join()
-                    if (sessionState.value !is SessionState.LoggedOut) return@launch
+                    if (!canAuthenticate(sessionState.value)) return@launch
 
                     withContext(workDispatcher) {
-                        loginAction(
-                            current.serverInfo.serverUrl,
-                            current.username,
-                            current.password,
-                        )
+                        if (recoveryOwner == null) {
+                            loginAction(current.serverInfo.serverUrl, current.username, current.password)
+                        } else {
+                            loginAction(recoveryOwner, current.username, current.password)
+                        }
                     }
                 } catch (cancellation: CancellationException) {
                     reduce(LoginChange.SubmitCancelled)
@@ -95,6 +97,13 @@ class LoginViewModel(
                 },
             )
         }
+    }
+
+    private fun canAuthenticate(state: SessionState): Boolean {
+        if (recoveryOwner == null) return state is SessionState.LoggedOut
+        return state is SessionState.LoggedIn &&
+            state.boundaryEpoch == recoveryOwner.boundaryEpoch &&
+            state.session.accountIdentity() == recoveryOwner.session.accountIdentity()
     }
 
     override fun onCleared() {

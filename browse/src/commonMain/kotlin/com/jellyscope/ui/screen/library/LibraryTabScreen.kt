@@ -58,6 +58,9 @@ import com.jellyscope.ui.generated.resources.library_picker_cd
 import com.jellyscope.ui.generated.resources.library_shuffle_empty
 import com.jellyscope.ui.generated.resources.library_shuffle_unavailable
 import com.jellyscope.ui.generated.resources.library_tab_label
+import com.jellyscope.ui.image.LocalDemoPresentation
+import com.jellyscope.ui.image.browsePlayAction
+import com.jellyscope.ui.image.demoViewModel
 import com.jellyscope.ui.theme.Dimensions
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
@@ -72,7 +75,7 @@ fun LibraryTabScreen(
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier,
     bottomContentPadding: Dp = Dimensions.zero,
-    viewModel: LibraryTabViewModel = koinViewModel(parameters = { parametersOf(session) }),
+    viewModel: LibraryTabViewModel = demoViewModel { LibraryTabViewModel(it) } ?: koinViewModel(parameters = { parametersOf(session) }),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
@@ -82,7 +85,7 @@ fun LibraryTabScreen(
         onRetry = { viewModel.accept(LibraryTabIntent.Retry) },
         onLibrarySelected = { libraryId -> viewModel.accept(LibraryTabIntent.SelectLibrary(libraryId)) },
         onItemSelected = onItemSelected,
-        onPlayItem = onPlayItem,
+        onPlayItem = browsePlayAction(onPlayItem),
         onShuffleQueue = onShuffleQueue,
         onSettingsClick = onSettingsClick,
         modifier = modifier,
@@ -284,7 +287,7 @@ private fun LibraryTabHub(
     bottomContentPadding: Dp,
     modifier: Modifier = Modifier,
     hubViewModel: LibraryHubViewModel =
-        koinViewModel(
+        demoViewModel(library.id) { LibraryHubViewModel(it, library.id, library.collectionType) } ?: koinViewModel(
             key = "library-hub-${library.id}-${session.serverId}-${session.userId}",
             parameters = { parametersOf(session, library.id, library.collectionType) },
         ),
@@ -367,7 +370,7 @@ private fun LibraryGridInnerView(
     topBarContent: @Composable (@Composable RowScope.() -> Unit) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: LibraryBrowseViewModel =
-        koinViewModel(
+        demoViewModel(library.id) { LibraryBrowseViewModel(it, library.id, library.collectionType) } ?: koinViewModel(
             key = "library-tab-${library.id}-${session.serverId}-${session.userId}",
             parameters = { parametersOf(session, library.id, library.collectionType) },
         ),
@@ -398,7 +401,7 @@ private fun LibraryGridInnerView(
         onLoadMore = { viewModel.accept(LibraryBrowseIntent.LoadMore) },
         onSetSort = { sortBy, sortOrder -> viewModel.accept(LibraryBrowseIntent.SetSort(sortBy, sortOrder)) },
         onSetFilters = { viewModel.accept(LibraryBrowseIntent.SetFilters(it)) },
-        onShuffleAll = { viewModel.accept(LibraryBrowseIntent.ShuffleAll) },
+        onShuffleAll = LocalDemoPresentation.current?.unavailable ?: { viewModel.accept(LibraryBrowseIntent.ShuffleAll) },
         onItemSelected = onItemSelected,
         onPlayItem = onPlayItem,
         controlsResetKey = controlsResetKey,

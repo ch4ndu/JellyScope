@@ -39,6 +39,8 @@ import com.jellyscope.ui.generated.resources.home_recently_added
 import com.jellyscope.ui.generated.resources.home_refresh_button
 import com.jellyscope.ui.generated.resources.home_resume
 import com.jellyscope.ui.generated.resources.home_title
+import com.jellyscope.ui.image.browsePlayAction
+import com.jellyscope.ui.image.demoViewModel
 import com.jellyscope.ui.theme.Dimensions
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
@@ -54,7 +56,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     bottomContentPadding: Dp = Dimensions.zero,
     viewModel: HomeViewModel =
-        koinViewModel(
+        demoViewModel { HomeViewModel(it) } ?: koinViewModel(
             parameters = { parametersOf(session) },
         ),
 ) {
@@ -68,7 +70,7 @@ fun HomeScreen(
         onRetry = { value -> viewModel.accept(HomeIntent.Retry(value)) },
         onItemSelected = onItemSelected,
         onViewAllSelected = onViewAllSelected,
-        onPlayItem = onPlayItem,
+        onPlayItem = browsePlayAction(onPlayItem),
         onSettingsClick = onSettingsClick,
         modifier = modifier,
         bottomContentPadding = bottomContentPadding,

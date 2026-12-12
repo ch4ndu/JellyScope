@@ -13,6 +13,7 @@ struct SeriesDetailView: View {
     @ObservedObject var model: ItemDetailModel
     let onPlay: (PlaybackRoute) -> Void
 
+    @Environment(\.demoVisit) private var demo
     @Environment(\.tvAppearance) private var appearance
     @FocusState private var focusedTarget: SeriesDetailFocusTarget?
 
@@ -52,6 +53,9 @@ struct SeriesDetailView: View {
                 }
 
                 DetailRelatedView(groups: model.state.relatedGroups, onPlay: onPlay)
+                if demo != nil, model.state.content != nil {
+                    TmdbCredits().padding(.horizontal, TvDimensions.screenInset)
+                }
             }
             .padding(.bottom, TvDimensions.screenBottomInset)
         }

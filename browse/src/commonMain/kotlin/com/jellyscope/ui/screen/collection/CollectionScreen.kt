@@ -39,6 +39,8 @@ import com.jellyscope.ui.generated.resources.collection_error
 import com.jellyscope.ui.generated.resources.collection_loading
 import com.jellyscope.ui.generated.resources.collection_title
 import com.jellyscope.ui.generated.resources.collection_total_count
+import com.jellyscope.ui.image.browsePlayAction
+import com.jellyscope.ui.image.demoViewModel
 import com.jellyscope.ui.theme.Dimensions
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
@@ -56,7 +58,7 @@ fun CollectionScreen(
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: CollectionViewModel =
-        koinViewModel(
+        demoViewModel(collectionId) { CollectionViewModel(it, collectionId) } ?: koinViewModel(
             parameters = { parametersOf(session, collectionId) },
         ),
 ) {
@@ -70,7 +72,7 @@ fun CollectionScreen(
         onRetry = { viewModel.accept(CollectionIntent.Retry) },
         onLoadMore = { viewModel.accept(CollectionIntent.LoadMore) },
         onItemSelected = onItemSelected,
-        onPlayItem = onPlayItem,
+        onPlayItem = browsePlayAction(onPlayItem),
         onSettingsClick = onSettingsClick,
         modifier = modifier,
     )

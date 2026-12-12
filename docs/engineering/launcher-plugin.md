@@ -39,7 +39,7 @@ The launcher owns account-scoped last-good caching.
 | --- | --- |
 | `schemaVersion` | Integer `3`; launcher also accepts legacy `1` and `2` |
 | `revision` | 64 hexadecimal characters; server SHA-256 of canonical content |
-| `playbackPreference` | `jellyscope`; explicit matching-account handoff to the JellyScope TV app |
+| `playbackPreference` | `jellyscope` selects the launcher's built-in JellyScope player |
 | `rows` | Ordered array of 0–12 rows with unique IDs |
 | Row `id` | `[a-z0-9][a-z0-9_-]{0,63}` |
 | Row `title` | 1–80 characters, without controls or line separators |
@@ -50,19 +50,21 @@ The launcher owns account-scoped last-good caching.
 | Row `libraryId` | Required nullable field; otherwise 32 lowercase hex GUID, Jellyfin N format |
 | Row `limit` | Integer 1–20 |
 
-The dashboard label **Essentials** and wire value `essentials` map to the launcher
-**Home** tab. The wire value is unchanged for compatibility.
+The dashboard keeps **Essentials** (`essentials`) and **Jellyfin** (`jellyfin`)
+for compatibility. The launcher displays eligible rows from both together on
+**Jellyfin** in configuration order. **Home** starts with installed apps and
+uses the standard TV shelves.
 
 All listed fields except `tab` are required. Unknown additional fields are ignored, but an
 unknown schema, query, aspect or playback preference rejects the complete layout.
 `library` and all three Released queries require a library ID; other queries may optionally be scoped to one.
 No arbitrary URL, intent, script, filter program, credential or user override is
-accepted. Fresh defaults are Play Next, Up Next and Favorites on Home, and Recently
-Added on Jellyfin. Apps always stays local on Home. The server may assign
-any media row to either tab; the 12-row limit applies across both. Existing
-stored titles are preserved, including older Continue Watching/Next Up labels.
+accepted. The defaults are Play Next, Up Next, Recently Added, three separate
+Recently Added rows for movies, series and episodes, and Favorites.
+The 12-row limit applies across both dashboard tabs. Existing stored
+titles are preserved, including older Continue Watching/Next Up labels.
 
-Absent/null placement maps Resume, Next Up and Favorites to Home, and
+Absent/null placement maps Resume, Next Up and Favorites to Essentials, and
 Latest/Library and the typed Added/Released queries to Jellyfin. Canonical responses emit explicit placement. The optional tab field remains readable in legacy schema-1 configurations and
 snapshots. Explicit unknown placement
 is invalid. Moving a row changes the canonical revision but not its media-query

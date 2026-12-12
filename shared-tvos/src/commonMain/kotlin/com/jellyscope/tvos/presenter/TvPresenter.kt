@@ -4,8 +4,12 @@ package com.jellyscope.tvos.presenter
 
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 /**
  * Dispatcher pair for tvOS presenters: [main] hosts state collection and Swift
@@ -27,6 +31,13 @@ abstract class TvPresenter internal constructor(
 ) {
     protected val scope = CoroutineScope(SupervisorJob() + dispatchers.main)
     protected val workDispatcher: CoroutineDispatcher = dispatchers.work
+
+    internal fun closeWhenVisitEnds(isOpen: StateFlow<Boolean>) {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            isOpen.first { open -> !open }
+            close()
+        }
+    }
 
     open fun close() {
         scope.cancel()

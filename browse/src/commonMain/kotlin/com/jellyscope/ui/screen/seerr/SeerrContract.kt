@@ -14,6 +14,7 @@ import com.jellyscope.core.domain.model.SeerrLoginMethod
 import com.jellyscope.core.domain.model.SeerrMediaCard
 import com.jellyscope.core.domain.model.SeerrMediaKey
 import com.jellyscope.core.domain.model.SeerrMediaType
+import com.jellyscope.core.domain.model.SeerrOwner
 import com.jellyscope.core.domain.model.SeerrPerson
 import com.jellyscope.core.domain.model.SeerrPublicationToken
 import com.jellyscope.core.domain.model.SeerrQuality
@@ -107,7 +108,20 @@ data class SeerrConnectionUi(
     val quickConnect: SeerrQuickConnect? = null,
     val error: SeerrError? = null,
     val credentialRevision: Long = 0,
-)
+    val managementAvailable: Boolean = true,
+    val token: SeerrPublicationToken? = null,
+    val allowEmptyJellyfinPassword: Boolean = false,
+    val retryRestore: Boolean = false,
+) {
+    val canDisconnect: Boolean get() =
+        connection.phase == SeerrConnectionPhase.Connected || connection.phase == SeerrConnectionPhase.VerificationRequired
+
+    fun canLogin(
+        identifier: String,
+        password: String,
+    ): Boolean =
+        !busy && identifier.isNotBlank() && (password.isNotEmpty() || (method == SeerrLoginMethod.Jellyfin && allowEmptyJellyfinPassword))
+}
 
 @Immutable
 data class SeerrSeasonUi(
@@ -164,6 +178,7 @@ data class SeerrDetailUi(
     val qualityPickerVisible: Boolean = false,
     val requestQualities: List<SeerrQuality> = emptyList(),
     val focusRevision: Long = 0,
+    val hasLibrary: Boolean = true,
 ) {
     val selectedSeasonNumbers: List<Int> = selectedSeasons.sorted()
     val submitting: Boolean get() = mutation is SeerrMutation.Submitting
@@ -184,6 +199,7 @@ data class SeerrDetailUi(
     val libraryQualities: List<SeerrQuality>
         get() =
             buildList {
+                if (!hasLibrary) return@buildList
                 val media = detail?.media ?: return@buildList
                 if (media.standardAvailability.isLibraryCopy()) add(SeerrQuality.Standard)
                 if (media.fourKAvailability.isLibraryCopy()) add(SeerrQuality.FourK)
@@ -233,6 +249,12 @@ data class SeerrUiState(
     val person: SeerrPersonUi? = null,
 ) {
     val connected: Boolean get() = connection.connection.phase == SeerrConnectionPhase.Connected
+
+    fun artworkScope(owner: SeerrOwner): String {
+        val generation = connection.token?.connectionGeneration?.takeIf { connected }
+        return "${owner.account.accountId}:${owner.boundaryEpoch}:${generation ?: "setup"}"
+    }
+
     val feed: SeerrFeedUi
         get() =
             when (section) {
@@ -354,29 +376,31 @@ sealed interface SeerrIntent {
 
     data object OpenLibrary : SeerrIntent
 
+    sealed interface ConnectionManagement : SeerrIntent
+
     data class UrlChanged(
         val text: String,
-    ) : SeerrIntent
+    ) : ConnectionManagement
 
     data class SelectLogin(
         val method: SeerrLoginMethod,
-    ) : SeerrIntent
+    ) : ConnectionManagement
 
-    data object ValidateService : SeerrIntent
+    data object ValidateService : ConnectionManagement
 
     // Credentials are event-local, never stored in StateFlow or saved instance state.
     class Login(
         val identifier: String,
         val password: String,
-    ) : SeerrIntent
+    ) : ConnectionManagement
 
-    data object BeginQuickConnect : SeerrIntent
+    data object BeginQuickConnect : ConnectionManagement
 
-    data object CancelAuthentication : SeerrIntent
+    data object CancelAuthentication : ConnectionManagement
 
-    data object RestoreConnection : SeerrIntent
+    data object RestoreConnection : ConnectionManagement
 
-    data object Disconnect : SeerrIntent
+    data object Disconnect : ConnectionManagement
 
     data object Resumed : SeerrIntent
 
@@ -455,6 +479,14 @@ internal fun SeerrUiState.visibleRows(rows: List<SeerrRow>): List<SeerrRow> =
     } else {
         rows
     }
+
+/** Keep the loaded page, selected row and scroll position when a visit-local confirmation changes a card. */
+internal fun SeerrFeedUi.withMedia(media: SeerrMediaCard): SeerrFeedUi {
+    if (rawRows.none { it.media.key == media.key && it.media != media }) return this
+
+    fun List<SeerrRow>.updated() = map { if (it.media.key == media.key) it.copy(media = media) else it }
+    return copy(rows = rows.updated(), rawRows = rawRows.updated())
+}
 
 internal fun SeerrUiState.completeFeedPage(
     operation: SeerrFeedOperation,

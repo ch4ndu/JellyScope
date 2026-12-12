@@ -10,8 +10,9 @@ final class HomeViewAllModel: ObservableObject {
     private var handle: WatchHandle?
     private var hasAppeared = false
 
-    init(session: Session, row: TvHomeRowKind) {
-        let presenter = TvosEntry.shared.homeViewAllPresenter(session: session, row: row)
+    init(session: Session, row: TvHomeRowKind, demo: DemoVisit? = nil) {
+        let presenter = demo?.presenters.homeViewAllPresenter(row: row)
+            ?? TvosEntry.shared.homeViewAllPresenter(session: session, row: row)
         self.presenter = presenter
         self.state = presenter.state.value as! TvHomeViewAllState
         self.handle = presenter.watchState { [weak self] state in

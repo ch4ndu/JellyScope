@@ -8,25 +8,27 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.jellyscope.tv.ui.TvSafeAreaContent
-import com.jellyscope.ui.demo.DemoScreen
+import com.jellyscope.ui.demo.DemoPreviewHost
 import com.jellyscope.ui.theme.JellyScopeTheme
 
 /** A guest detail in the caller's task, independent of the TV app's main Activity and session. */
 class GuestDetailActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val titleId = guestDetailId(intent.action, intent.dataString)
-        if (titleId == null) {
+        if (intent.action != Intent.ACTION_VIEW) {
             tvPlaybackLinkLogger.i { "stage=demo-detail event=rejected reason=invalid-link" }
             finish()
             return
         }
+        val titleId = guestDetailId(intent.action, intent.dataString)
         tvPlaybackLinkLogger.i { "stage=demo-detail event=received" }
         enableEdgeToEdge()
         setContent {
             JellyScopeTheme {
                 TvSafeAreaContent {
-                    DemoScreen(onExit = ::finish, dpad = true, previewTitleId = titleId)
+                    DemoPreviewHost(titleId = titleId, onClose = ::finish, dpad = true) { visit, item, close ->
+                        TvLoggedInApp(TvAppEntry.Demo(visit, onExit = close, previewItem = item))
+                    }
                 }
             }
         }

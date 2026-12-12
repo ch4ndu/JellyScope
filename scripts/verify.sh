@@ -30,12 +30,13 @@ echo "==> Running ktlint, shared tests, phone and TV unit tests, and Android rel
     :android-app:testDebugUnitTest :android-tv-app:testDebugUnitTest \
     :android-app:assembleRelease :android-tv-app:assembleRelease :android-launcher-app:assembleRelease
 
-echo "==> Checking Compose resources are packaged in both release APKs"
+echo "==> Checking shared Compose resources in the mobile, TV and launcher release APKs"
 # Note: grep must drain the pipe (no -q) or unzip dies of SIGPIPE and
 # pipefail reports a false failure.
 for apk in \
     android-app/build/outputs/apk/release/android-app-release.apk \
-    android-tv-app/build/outputs/apk/release/android-tv-app-release.apk; do
+    android-tv-app/build/outputs/apk/release/android-tv-app-release.apk \
+    android-launcher-app/build/outputs/apk/release/android-launcher-app-release.apk; do
     apk_listing=$(unzip -l "$apk")
     if ! echo "$apk_listing" \
         | grep "assets/composeResources/com.jellyscope.ui.generated.resources/values/strings.commonMain.cvr" \

@@ -44,11 +44,14 @@ import com.jellyscope.ui.component.HeroDetailBackButton
 import com.jellyscope.ui.component.MediaCardUi
 import com.jellyscope.ui.component.OnResumeEffect
 import com.jellyscope.ui.component.desktopScrollInput
+import com.jellyscope.ui.component.tmdbCredits
 import com.jellyscope.ui.focus.rememberDeadZoneCenterPivotBringIntoViewSpec
 import com.jellyscope.ui.focus.rememberNoAutoScrollSpec
 import com.jellyscope.ui.focus.rememberScrollIntoViewOnFocusModifier
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.detail_back
+import com.jellyscope.ui.image.LocalDemoPresentation
+import com.jellyscope.ui.image.demoViewModel
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
@@ -69,11 +72,12 @@ fun AdaptiveDetailScreen(
     onOpenDownloads: () -> Unit = {},
     onPlayOffline: (DownloadRecord) -> Unit = {},
     viewModel: DetailViewModel =
-        koinViewModel(
+        demoViewModel(itemId) { DetailViewModel(it, itemId) } ?: koinViewModel(
             parameters = { parametersOf(session, itemId) },
         ),
     ambientColorExtractor: AmbientColorExtractor = koinInject(),
 ) {
+    val guest = LocalDemoPresentation.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val downloadEntryState by viewModel.downloadEntryState.collectAsStateWithLifecycle()
     var searchVisible by remember { mutableStateOf(false) }
@@ -151,7 +155,9 @@ fun AdaptiveDetailScreen(
                     onBack = onBack,
                     onPlay = { playItemId, ticks, sourceId, audioIndex, subtitleSelection ->
                         val localId = selectedLocalAssetId
-                        if (localId != null && onPlayWithSubtitleIntent != null) {
+                        if (guest != null) {
+                            guest.unavailable()
+                        } else if (localId != null && onPlayWithSubtitleIntent != null) {
                             onPlayWithSubtitleIntent(
                                 playItemId,
                                 ticks,
@@ -163,7 +169,7 @@ fun AdaptiveDetailScreen(
                             onPlay(playItemId, ticks, sourceId, audioIndex, subtitleSelection)
                         }
                     },
-                    onToggleWatched = { viewModel.accept(DetailIntent.ToggleWatched) },
+                    onToggleWatched = guest?.unavailable ?: { viewModel.accept(DetailIntent.ToggleWatched) },
                     onToggleFavorite = { viewModel.accept(DetailIntent.ToggleFavorite) },
                     onSelectMediaVersion = { mediaSourceId -> viewModel.accept(DetailIntent.SelectMediaVersion(mediaSourceId)) },
                     subtitleActions = subtitleActions,
@@ -182,7 +188,7 @@ fun AdaptiveDetailScreen(
                     },
                     onRelatedItemSelected = onRelatedItemSelected,
                     onPersonSelected = onPersonSelected,
-                    onPlayRelatedDirect = onPlayRelatedDirect,
+                    onPlayRelatedDirect = if (guest == null) onPlayRelatedDirect else { _ -> guest.unavailable() },
                     ambientColorExtractor = ambientColorExtractor,
                 )
         }
@@ -422,6 +428,7 @@ fun AdaptiveDetailContent(
             modifier = Modifier.align(Alignment.TopEnd),
         )
         DetailBringIntoViewProvider(noAutoScrollSpec) {
+            val showTmdbCredits = LocalDemoPresentation.current != null
             LazyColumn(
                 state = listState,
                 modifier =
@@ -554,6 +561,7 @@ fun AdaptiveDetailContent(
                         )
                     }
                 }
+                tmdbCredits(showTmdbCredits, listState)
             }
         }
         if (!dpad) {

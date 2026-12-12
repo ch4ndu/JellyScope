@@ -32,6 +32,7 @@ data class StoredSession(
     val deviceId: String,
     val enableContentDownloading: Boolean = false,
     val maxParentalRating: Int? = null,
+    val onlineAccessRejected: Boolean = false,
 )
 
 internal data class CommittedSessionSnapshot(
@@ -71,6 +72,9 @@ class SessionStore(
 ) : ServerScopedClearableStore {
     private val mutex = Mutex()
 
+    // Changing the active credentials also commits the envelope, so only one rejection can be pending.
+    private var pendingRejection: StoredSession? = null
+
     internal suspend fun readSnapshot(): CommittedSessionSnapshot =
         mutex.withLock {
             readSnapshotLocked()
@@ -82,7 +86,10 @@ class SessionStore(
 
     suspend fun readActiveAccountId(): String? = readSnapshot().activeAccountId
 
-    internal suspend fun writeSession(session: StoredSession): CommittedSessionSnapshot =
+    internal suspend fun writeSession(
+        session: StoredSession,
+        freshLogin: Boolean = true,
+    ): CommittedSessionSnapshot =
         mutex.withLock {
             val current = readSnapshotLocked()
             val accountId = session.accountId()
@@ -99,7 +106,25 @@ class SessionStore(
                     activeAccountId = accountId,
                     logoutPending = false,
                 ),
+                authenticatedAccountId = accountId.takeIf { freshLogin },
             ).snapshot
+        }
+
+    internal suspend fun rejectActiveSession(expected: StoredSession): CommittedSessionSnapshot? =
+        mutex.withLock {
+            val current =
+                try {
+                    readSnapshotLocked()
+                } catch (failure: Throwable) {
+                    // The repository already validated these credentials under the boundary gate.
+                    pendingRejection = expected
+                    throw failure
+                }
+            if (current.logoutPending || current.activeAccountId != expected.accountId()) return@withLock null
+            if (current.activeSession == expected.copy(onlineAccessRejected = true)) return@withLock current
+            if (current.activeSession != expected) return@withLock null
+            pendingRejection = expected
+            commitSnapshotLocked(current).snapshot
         }
 
     suspend fun clearSession() {
@@ -340,24 +365,49 @@ class SessionStore(
         }
 
     private suspend fun commitSnapshotLocked(
-        snapshot: CommittedSessionSnapshot,
+        proposed: CommittedSessionSnapshot,
         additionalLegacyAccountIds: List<String> = emptyList(),
+        authenticatedAccountId: String? = null,
     ): SnapshotCommit {
+        val denied = pendingRejection
+        val committed =
+            if (denied == null || denied.accountId() == authenticatedAccountId) {
+                proposed
+            } else {
+                snapshot(
+                    sessions =
+                        proposed.sessions.map { saved ->
+                            if (saved.serverId == denied.serverId &&
+                                saved.userId == denied.userId &&
+                                saved.serverUrl == denied.serverUrl &&
+                                saved.accessToken == denied.accessToken &&
+                                saved.deviceId == denied.deviceId
+                            ) {
+                                saved.copy(onlineAccessRejected = true)
+                            } else {
+                                saved
+                            }
+                        },
+                    activeAccountId = proposed.activeAccountId,
+                    logoutPending = proposed.logoutPending,
+                )
+            }
         val envelope =
             StoredSessionEnvelope(
                 version = SESSION_ENVELOPE_VERSION,
                 era = SESSION_ENVELOPE_ERA,
-                sessions = snapshot.sessions,
-                activeAccountId = snapshot.activeAccountId,
-                logoutPending = snapshot.logoutPending,
+                sessions = committed.sessions,
+                activeAccountId = committed.activeAccountId,
+                logoutPending = committed.logoutPending,
             )
         secureStore.write(SESSION_ENVELOPE_KEY, json.encodeToString(envelope))
+        pendingRejection = null
         val cleanupFailures =
             cleanupLegacyAliasesBestEffort(
-                additionalLegacyAccountIds + snapshot.sessions.map(StoredSession::accountId),
+                additionalLegacyAccountIds + committed.sessions.map(StoredSession::accountId),
             )
         return SnapshotCommit(
-            snapshot = snapshot,
+            snapshot = committed,
             cleanupFailures = cleanupFailures,
         )
     }

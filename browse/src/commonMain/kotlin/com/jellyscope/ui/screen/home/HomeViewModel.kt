@@ -4,6 +4,7 @@ package com.jellyscope.ui.screen.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jellyscope.core.demo.DemoSession
 import com.jellyscope.core.domain.model.JellyfinImageUrlBuilder
 import com.jellyscope.core.domain.model.MediaItem
 import com.jellyscope.core.domain.model.Session
@@ -11,7 +12,6 @@ import com.jellyscope.core.domain.usecase.GetContinueWatchingUseCase
 import com.jellyscope.core.domain.usecase.GetFavoritesUseCase
 import com.jellyscope.core.domain.usecase.GetNextUpUseCase
 import com.jellyscope.core.domain.usecase.GetRecentlyAddedUseCase
-import com.jellyscope.ui.component.MediaCardUi
 import com.jellyscope.ui.component.toMediaCardUi
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -32,7 +32,19 @@ class HomeViewModel(
     private val getFavoritesUseCase: GetFavoritesUseCase,
     private val imageUrlBuilder: JellyfinImageUrlBuilder,
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val visit: DemoSession? = null,
 ) : ViewModel() {
+    constructor(visit: DemoSession) :
+        this(
+            visit.presentationSession,
+            GetContinueWatchingUseCase(visit.media),
+            GetNextUpUseCase(visit.media),
+            GetRecentlyAddedUseCase(visit.media),
+            GetFavoritesUseCase(visit.media),
+            JellyfinImageUrlBuilder(),
+            visit = visit,
+        )
+
     private val _state = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
     private val rowGenerations = HomeRow.entries.associateWith { 0 }.toMutableMap()
@@ -109,11 +121,13 @@ class HomeViewModel(
         loader().fold(
             onSuccess = { items ->
                 // A1: project DTO->UI off the main thread (matches Grid/Library/etc.).
-                val rowState =
+                val change =
                     withContext(workDispatcher) {
-                        items.map { item -> item.toMediaCardUi(session, imageUrlBuilder) }.toRowState()
+                        val featured =
+                            if (row == HomeRow.RecentlyAdded) visit?.featuredItems(HOME_FEATURED_ITEM_LIMIT)?.toRowState() else null
+                        HomeChange.RowUpdated(row, items.toRowState(), generation, featured)
                     }
-                updateRow(row, rowState, generation)
+                reduce(change)
             },
             onFailure = {
                 if (!keepContentOnError) {
@@ -141,10 +155,10 @@ class HomeViewModel(
         _state.update { current -> reduceHome(current, change, rowGenerations) }
     }
 
-    private fun List<MediaCardUi>.toRowState(): RowState =
+    private fun List<MediaItem>.toRowState(): RowState =
         if (isEmpty()) {
             RowState.Empty
         } else {
-            RowState.Content(this)
+            RowState.Content(map { it.toMediaCardUi(session, imageUrlBuilder) })
         }
 }

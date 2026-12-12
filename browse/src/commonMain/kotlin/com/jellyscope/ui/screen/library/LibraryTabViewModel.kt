@@ -4,6 +4,7 @@ package com.jellyscope.ui.screen.library
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jellyscope.core.demo.DemoSession
 import com.jellyscope.core.domain.action.SetLastLibraryIdAction
 import com.jellyscope.core.domain.model.Library
 import com.jellyscope.core.domain.model.Session
@@ -27,6 +28,14 @@ class LibraryTabViewModel(
     private val setLastLibraryIdAction: SetLastLibraryIdAction,
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
+    constructor(visit: DemoSession) :
+        this(
+            visit.presentationSession,
+            GetUserLibrariesUseCase(visit.media),
+            GetLastLibraryIdUseCase(visit.browsePreferences.views),
+            SetLastLibraryIdAction(visit.browsePreferences.views),
+        )
+
     private val accountKey = "${session.serverId}:${session.userId}"
     private val pendingLibrarySelections = Channel<String>(capacity = Channel.CONFLATED)
     private val _state = MutableStateFlow<LibraryTabUiState>(LibraryTabUiState.Loading)

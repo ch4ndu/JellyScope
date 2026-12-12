@@ -25,16 +25,21 @@
 `AccountIdentity` in [SecureStore](#store-and-restore-credentials). Never persist
 passwords or Quick Connect secrets. API admission belongs to [Seerr requests](api-and-caching.md#seerr-requests).
 
-`DefaultSeerrRepository` registers runtime state at the account boundary.
+`SeerrServiceRepository` registers runtime state at the account boundary.
 Switching retires the in-memory connection. Returning restores only the saved
 connection for that account and verifies it with Seerr. Disconnect invalidates
 its generation, deletes the record and signs out remotely on a best-effort basis.
 Retired responses cannot restore cookies.
 
-`PersistentAccountStoreCleaner` takes the Seerr store explicitly for cold
-cleanup. Remove a single record on account removal and every record on full
-logout. Secondary cleanup failure keeps `logoutPending` for retry even if the
-primary envelope already cleared.
+`PersistentAccountStoreCleaner` takes the linked Seerr store explicitly for
+cold cleanup. Remove one record on account removal and all linked records
+on full logout. Secondary cleanup failure keeps `logoutPending` for retry
+even if the primary envelope already cleared.
+
+The launcher keeps its standalone Seerr record in a separate secure store
+under `launcher_standalone_seerr`. Only the signed-out launcher can use it.
+Changing Jellyfin sessions retires the active connection and invalidates
+pending results. Never copy standalone credentials into a Jellyfin account.
 
 <a id="why"></a>
 <a id="persistence-and-transfer-recovery"></a>
@@ -70,6 +75,13 @@ for transfer checkpoints and artifact recovery.
   one import of legacy session/account/active/pending keys. Commit the envelope
   before best-effort alias cleanup. A valid empty envelope is a logout tombstone.
   Malformed, incomplete and unsupported envelopes fail closed without alias fallback.
+- Only the launcher marks a saved sign-in as rejected. Store the flag on the
+  affected account in the existing session envelope. A missing flag defaults
+  to false. Restore it before admitting online work and preserve it across
+  account switches. If saving fails, keep the rejection in memory and retry
+  on the next envelope write for the same credentials. Successful sign-in
+  replaces the rejected credentials.
+  Rejection never authorizes logout or file removal.
 
 ### Clear an account or recover logout
 

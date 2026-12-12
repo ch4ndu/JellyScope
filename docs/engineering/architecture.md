@@ -196,6 +196,7 @@ lower contracts. Lower modules never depend on the app aggregate.
 | `ui-foundation` | One shared resource/theme/component owner, input/focus contracts and selection memory |
 | `settings-account`, `browse`, `playback`, `detail`, `auth`, `downloads` | Cohesive presentation features over foundation/core |
 | `shared-ui` | App composition, navigation, DI and generated configuration |
+| `android-tv-ui` | Android TV media screens, route history, D-pad focus and player controls. The application supplies the account or demo visit. |
 | Android/desktop/iOS shells, `shared-tvos`/`tvos-app` | Platform lifecycle, input, packaging; native tvOS presentation/SwiftUI |
 
 Share code in the highest valid source set (`commonMain`, `appleMain`, `iosMain`,
@@ -204,7 +205,8 @@ common code cannot own behavior. Group by cohesive ownership; the roughly
 500-line review trigger does not justify splitting cohesive state or adding wrappers.
 
 `storage` owns Room generation and committed schemas. `auth-session` sits above
-storage/transport without native players; launcher can consume it independently.
+storage and transport without native players. The [launcher and TV apps](launcher.md#component-ownership)
+share `android-tv-ui` and initialize playback independently.
 App composition owns singleton construction, cleanup membership, configured
 HTTP-client lifetimes and native startup. Internal engine test seams remain with
 their client factories; test-only upward dependencies do not permit production cycles.

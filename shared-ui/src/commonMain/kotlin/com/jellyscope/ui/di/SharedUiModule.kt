@@ -3,10 +3,12 @@
 package com.jellyscope.ui.di
 
 import com.jellyscope.core.data.local.ServerScopedStoreRegistry
+import com.jellyscope.core.domain.action.QuickConnectLoginAction
 import com.jellyscope.core.domain.model.DownloadId
 import com.jellyscope.core.domain.model.LibraryCollectionType
 import com.jellyscope.core.domain.model.ServerInfo
 import com.jellyscope.core.domain.model.Session
+import com.jellyscope.core.domain.model.SessionState
 import com.jellyscope.core.domain.playback.DeviceProfileProvider
 import com.jellyscope.core.domain.playback.PlayerController
 import com.jellyscope.ui.AppInfo
@@ -60,18 +62,21 @@ val sharedUiModule =
                 discoverServersUseCase = get(),
             )
         }
-        viewModel { (serverInfo: ServerInfo, initialUsername: String, initialPassword: String) ->
+        viewModel { parameters ->
+            val (serverInfo: ServerInfo, initialUsername: String, initialPassword: String) = parameters
             LoginViewModel(
                 serverInfo = serverInfo,
                 initialUsername = initialUsername,
                 initialPassword = initialPassword,
                 loginAction = get(),
+                recoveryOwner = parameters.getOrNull<SessionState.LoggedIn>(),
             )
         }
-        viewModel { (serverInfo: ServerInfo) ->
+        viewModel { parameters ->
+            val owner = parameters.getOrNull<SessionState.LoggedIn>()
             QuickConnectViewModel(
-                serverInfo = serverInfo,
-                quickConnectLoginAction = get(),
+                serverInfo = parameters.get(),
+                quickConnectLoginAction = if (owner == null) get() else QuickConnectLoginAction(get(), owner),
             )
         }
         viewModel {

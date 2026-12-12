@@ -96,7 +96,7 @@ next playback.
 | Desktop keyboard, Escape | Exit fullscreen first; otherwise go back |
 | Android TV remote, dedicated media keys | Play/pause and transport control in the player |
 | Android TV browse tile, Play / Play-Pause | Resume or play a movie or episode directly |
-| Android TV browse tile, Select | Open the title's detail page |
+| Android TV browse tile, Select | Open details. On a signed-in season screen, selecting an episode starts playback |
 
 The Apple TV preview uses native SwiftUI controls, AVKit online playback, and
 VLC offline playback. The Android TV key mappings in this table do not describe

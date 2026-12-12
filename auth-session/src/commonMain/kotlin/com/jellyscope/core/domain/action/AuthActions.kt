@@ -6,6 +6,7 @@ import com.jellyscope.core.data.repository.AuthRepository
 import com.jellyscope.core.data.repository.SessionRepository
 import com.jellyscope.core.domain.model.ServerInfo
 import com.jellyscope.core.domain.model.Session
+import com.jellyscope.core.domain.model.SessionState
 
 class ValidateServerAction(
     private val authRepository: AuthRepository,
@@ -25,12 +26,24 @@ class LoginAction(
         username = username,
         password = password,
     )
+
+    suspend operator fun invoke(
+        owner: SessionState.LoggedIn,
+        username: String,
+        password: String,
+    ) = authRepository.reauthenticate(owner, username, password)
 }
 
 class QuickConnectLoginAction(
     private val authRepository: AuthRepository,
+    private val owner: SessionState.LoggedIn? = null,
 ) {
-    operator fun invoke(serverInfo: ServerInfo) = authRepository.loginWithQuickConnect(serverInfo)
+    operator fun invoke(serverInfo: ServerInfo) =
+        if (owner == null) {
+            authRepository.loginWithQuickConnect(serverInfo)
+        } else {
+            authRepository.reauthenticateWithQuickConnect(owner, serverInfo)
+        }
 }
 
 class AddAccountAction(

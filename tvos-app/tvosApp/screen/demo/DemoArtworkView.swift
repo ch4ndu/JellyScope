@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import Foundation
 import ImageIO
 import SharedTv
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -21,6 +21,7 @@ final class DemoArtworkLoader {
         }
     }
 
+    private let visit: DemoSession
     private let transport: URLSession
     private let images = NSCache<NSURL, UIImage>()
     private let maxActive = 4
@@ -29,7 +30,8 @@ final class DemoArtworkLoader {
     private var active = 0
     private var closed = false
 
-    init() {
+    init(visit: DemoSession) {
+        self.visit = visit
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.urlCredentialStorage = nil
@@ -42,9 +44,10 @@ final class DemoArtworkLoader {
         images.countLimit = 100
     }
 
-    func image(for artwork: DemoArtwork) async -> UIImage? {
-        guard !closed, !Task.isCancelled, let url = URL(string: artwork.imageUrl), url.scheme == "https",
-              url.host != nil, url.user == nil, url.password == nil else { return nil }
+    func image(for reference: String) async -> UIImage? {
+        // The catalog resolver admits only this visit's exact TMDB CDN renditions.
+        guard !closed, !Task.isCancelled, let artwork = visit.artwork(reference: reference),
+              let url = URL(string: artwork.imageUrl) else { return nil }
         let consumer = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -131,51 +134,12 @@ final class DemoArtworkLoader {
     }
 }
 
-// Publishers can serve the catalog rendition through a CDN.
 private final class DemoArtworkRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession, task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        guard let url = request.url, url.scheme == "https", url.host != nil,
-              url.user == nil, url.password == nil else {
-            completionHandler(nil)
-            return
-        }
-        completionHandler(request)
-    }
-}
-
-struct DemoArtworkView: View {
-    let artwork: DemoArtwork?
-    let label: String
-    let fallback: String
-    let width: CGFloat
-    let height: CGFloat
-    @EnvironmentObject private var visit: DemoVisit
-    @Environment(\.tvAppearance) private var appearance
-    @State private var loaded: (url: String, image: UIImage)?
-
-    var body: some View {
-        ZStack {
-            appearance.surface
-            if let loaded, loaded.url == artwork?.imageUrl {
-                Image(uiImage: loaded.image).resizable().scaledToFit()
-            } else {
-                Text(fallback)
-                    .font(.headline)
-                    .multilineTextAlignment(.center)
-                    .padding()
-            }
-        }
-        .frame(width: width, height: height)
-        .accessibilityLabel([fallback, label, artwork?.title].compactMap { $0 }.joined(separator: ", "))
-        .task(id: artwork?.imageUrl) {
-            loaded = nil
-            guard let artwork, let image = await visit.artwork.image(for: artwork), !Task.isCancelled else { return }
-            loaded = (artwork.imageUrl, image)
-        }
-        .onDisappear { loaded = nil }
+        completionHandler(nil)
     }
 }

@@ -89,11 +89,13 @@ internal class DemoEntryReader(
                 overview = title.text("overview"),
                 metadata =
                     listOfNotNull(
-                        title.text("studio"),
+                        title.optionalText("studio"),
                         title.strings("genres").joinToString(" · "),
+                        title.optionalText("release_date"),
                         title.optionalText("duration_edition"),
                     ),
                 backdrop = art(images, "backdrop_art_id"),
+                backdropLabel = images.optionalText("backdrop_label") ?: card.artworkLabel,
                 shelves = shelves,
                 sourceLinks =
                     listOfNotNull(
@@ -102,6 +104,10 @@ internal class DemoEntryReader(
                     ),
                 canPlay = true,
                 canFavorite = true,
+                year = title.optionalText("year")?.toIntOrNull(),
+                genres = title.strings("genres"),
+                releaseDate = title.optionalText("release_date"),
+                runtimeSeconds = title.optionalText("duration_seconds")?.toIntOrNull(),
             ),
         )
     }
@@ -110,7 +116,16 @@ internal class DemoEntryReader(
         val seriesId = episode.text("series_id")
         val series = entries.getValue(seriesId)
         val number = episode.integer("episode_number")
-        val numberLabel = if (episode.text("number_basis") == "publisher") "Episode $number" else "Demo sequence $number"
+        val numberLabel =
+            if ((episode.optionalText("number_basis") ?: "publisher") ==
+                "publisher"
+            ) {
+                "Episode $number"
+            } else {
+                "Demo sequence $number"
+            }
+        val airDate = episode.optionalText("air_date")
+        val genres = if ("genres" in episode) episode.strings("genres") else series.genres
         val card =
             libraryCard(
                 episode.text("id"),
@@ -118,21 +133,26 @@ internal class DemoEntryReader(
                 episode.text("title"),
                 listOfNotNull(series.card.title, numberLabel, episode.duration()).joinToString(" · "),
                 art(episode, "art_id"),
-                episode.text("art_label"),
+                episode.optionalText("art_label") ?: "Episode still",
             )
         add(
             CatalogEntry(
                 card = card,
-                overview = episode.text("overview"),
+                overview = episode.optionalText("overview").orEmpty(),
                 metadata =
                     listOfNotNull(
-                        episode.optionalText("listing_date")?.let { "Published on NASA+ · $it" } ?: episode.optionalText("year"),
-                        episode.strings("genres").joinToString(" · "),
+                        airDate ?: episode.optionalText("listing_date")?.let { "Published on NASA+ · $it" } ?: episode.optionalText("year"),
+                        genres.joinToString(" · "),
                     ),
                 shelves = listOf(CatalogShelf("series", "Series", listOf(CatalogLink(seriesId)))),
                 sourceLinks = listOf(episode.sourceLink()),
                 canPlay = true,
                 canFavorite = true,
+                year = (airDate?.take(4) ?: episode.optionalText("year"))?.toIntOrNull(),
+                genres = genres,
+                releaseDate = airDate ?: episode.optionalText("listing_date"),
+                runtimeSeconds = episode.optionalText("duration_seconds")?.toIntOrNull(),
+                episodeNumber = number,
             ),
         )
     }
@@ -165,7 +185,8 @@ internal class DemoEntryReader(
         val images = title.obj("images")
         val label = images.text("label")
         val release = title["release"]?.jsonObject
-        val available = title.text("standard_availability") == SeerrAvailability.Available.name
+        val availability = SeerrAvailability.valueOf(title.text("standard_availability"))
+        val available = availability == SeerrAvailability.Available
         val subtitle =
             listOfNotNull(
                 kind.name,
@@ -185,14 +206,15 @@ internal class DemoEntryReader(
             title.objects("seasons").map { season ->
                 val missing = season.text("standard_availability") == SeerrAvailability.Unknown.name
                 val count = season.integer("numbered_episode_count")
+                val number = season.integer("number")
                 DemoSeason(
-                    number = season.integer("number"),
+                    number = number,
                     title = season.text("title"),
                     episodeCount = count,
                     countBasis = season.optionalText("count_basis"),
                     artwork = art(season, "art_id"),
                     artworkLabel = label,
-                    eligible = missing && count > 0,
+                    eligible = number > 0 && missing && count > 0,
                     status = if (missing) "Missing" else season.text("standard_availability"),
                 )
             }
@@ -214,11 +236,14 @@ internal class DemoEntryReader(
                 overview = title.text("overview"),
                 metadata = listOfNotNull(release?.releaseDescription(), title.strings("genres").joinToString(" · ")),
                 backdrop = art(images, "backdrop_art_id"),
+                backdropLabel = images.optionalText("backdrop_label") ?: label,
                 shelves = shelves,
                 sourceLinks = sources,
                 libraryId = title.optionalText("library_id"),
-                available = available,
                 requestSeasons = seasons,
+                year = title.optionalText("year")?.toIntOrNull(),
+                genres = title.strings("genres"),
+                availability = availability,
             ),
         )
     }
@@ -275,5 +300,5 @@ private fun JsonObject.releaseDescription(): String {
             "season premiere" -> "season ${integer("season")} premiere"
             else -> kind
         }
-    return "${text("date")} · ${text("territory")} $description"
+    return "${text("date")} · ${listOfNotNull(optionalText("territory"), description).joinToString(" ")}"
 }

@@ -9,8 +9,9 @@ import com.jellyscope.core.data.local.PreviousRunFailureStore
 import com.jellyscope.core.data.local.ServerScopedStoreRegistry
 import com.jellyscope.core.data.remote.ClientInfo
 import com.jellyscope.core.di.androidCoreModule
-import com.jellyscope.core.di.coreModule
+import com.jellyscope.core.di.coreModuleWithDeferredLocalSubtitleSync
 import com.jellyscope.core.di.downloadsModule
+import com.jellyscope.core.di.startLocalSubtitleSync
 import com.jellyscope.core.domain.platform.NativeDiagnosticLogSource
 import com.jellyscope.core.domain.playback.DeviceProfileProvider
 import com.jellyscope.core.domain.playback.PlaybackHealthGuidancePolicy
@@ -22,8 +23,6 @@ import com.jellyscope.core.util.configureApplicationLogWriters
 import com.jellyscope.core.util.consumePreviousRunFailure
 import com.jellyscope.core.util.installPreviousRunFailureHandler
 import com.jellyscope.core.util.reportLatestAndroidProcessExit
-import com.jellyscope.tv.watchnext.WatchNextAccountCacheClearableStore
-import com.jellyscope.tv.watchnext.WatchNextDismissalStore
 import com.jellyscope.tv.watchnext.WatchNextScheduler
 import com.jellyscope.ui.AppInfo
 import com.jellyscope.ui.di.sharedUiModule
@@ -33,11 +32,12 @@ import kotlinx.coroutines.launch
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
-import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
-import kotlin.concurrent.thread
+import java.util.concurrent.atomic.AtomicBoolean
 
 class TvApplication : Application() {
+    private val signedInWorkStarted = AtomicBoolean(false)
+
     override fun onCreate() {
         super.onCreate()
 
@@ -51,13 +51,12 @@ class TvApplication : Application() {
                 ),
                 tvAppModule,
                 downloadsModule,
-                coreModule,
+                coreModuleWithDeferredLocalSubtitleSync(),
                 androidPlaybackModule(this@TvApplication),
                 sharedUiModule,
             )
         }
         val koin = GlobalContext.get()
-        koin.get<DownloadLifecycleHost>().start()
         val applicationScope = koin.get<CoroutineScope>()
         val preferenceStore = koin.get<LogCollectionPreferenceStore>()
         val nativeDiagnosticLogSource = koin.get<NativeDiagnosticLogSource>()
@@ -67,7 +66,6 @@ class TvApplication : Application() {
             applicationScope = applicationScope,
             isDebugBuild = BuildConfig.DEBUG,
         )
-        applicationScope.launch { AndroidLibVlcFontCache.warmUp(this@TvApplication) }
         if (!preferenceStore.enabled.value) {
             applicationScope.launch {
                 runCatching { nativeDiagnosticLogSource.clear() }
@@ -90,19 +88,18 @@ class TvApplication : Application() {
 
         runCatching {
             val registry = koin.get<ServerScopedStoreRegistry>()
-            registry.register(WatchNextAccountCacheClearableStore(this@TvApplication))
-            registry.register(WatchNextDismissalStore(this@TvApplication))
+            koin.get<WatchNextScheduler>().registerStores(registry)
         }
-        runCatching {
-            WatchNextScheduler.schedulePeriodic(this@TvApplication)
-        }
+    }
 
-        // Warm the expensive singles OFF the main thread so neither cold
-        // start nor first playback pays for them there: the Ktor/OkHttp
-        // client build and the MediaCodecList enumeration behind the device
-        // decoding profile are both slow on Fire TV hardware. Koin single
-        // resolution is thread-safe, so racing MainActivity is harmless.
-        thread(name = "startup-prewarm") {
+    internal fun startSignedInForegroundWork() {
+        if (!signedInWorkStarted.compareAndSet(false, true)) return
+        val koin = GlobalContext.get()
+        val applicationScope = koin.get<CoroutineScope>()
+        applicationScope.launch { koin.startLocalSubtitleSync() }
+        applicationScope.launch { koin.get<DownloadLifecycleHost>().start() }
+        applicationScope.launch { AndroidLibVlcFontCache.warmUp(this@TvApplication) }
+        applicationScope.launch {
             runCatching { koin.get<HttpClient>() }
             runCatching { koin.get<DeviceProfileProvider>().capabilities() }
         }
@@ -111,23 +108,9 @@ class TvApplication : Application() {
 
 internal val tvAppModule =
     module {
+        includes(tvUiPreferencesModule)
+        single { WatchNextScheduler(androidContext(), MainActivity::class.java) }
         single { ClientInfo(versionName = BuildConfig.VERSION_NAME) }
         single { AppInfo(versionName = get<ClientInfo>().versionName) }
         single { PlaybackHealthGuidancePolicy.Actionable }
-        single<TvUiPreferencesStore> {
-            SharedPreferencesTvUiPreferencesStore(androidContext())
-        }
-        single<ObserveTvFocusedCardZoomUseCase> { ObserveTvFocusedCardZoomUseCase { get<TvUiPreferencesStore>().focusedCardZoomEnabled } }
-        single<ObserveTvLibraryGridHeroUseCase> { ObserveTvLibraryGridHeroUseCase { get<TvUiPreferencesStore>().showLibraryGridHero } }
-        single<SetTvFocusedCardZoomAction> {
-            SetTvFocusedCardZoomAction { enabled ->
-                get<TvUiPreferencesStore>().setFocusedCardZoomEnabled(enabled)
-            }
-        }
-        single<SetTvLibraryGridHeroAction> {
-            SetTvLibraryGridHeroAction { enabled ->
-                get<TvUiPreferencesStore>().setShowLibraryGridHero(enabled)
-            }
-        }
-        viewModel { TvSettingsPreferencesViewModel(get(), get(), get(), get()) }
     }

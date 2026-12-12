@@ -4,6 +4,7 @@ package com.jellyscope.ui.screen.person
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jellyscope.core.demo.DemoSession
 import com.jellyscope.core.domain.model.DEFAULT_DISCOVERY_PAGE_SIZE
 import com.jellyscope.core.domain.model.JellyfinImageType
 import com.jellyscope.core.domain.model.JellyfinImageUrlBuilder
@@ -32,6 +33,16 @@ class PersonViewModel(
     private val getPersonItemsPageUseCase: GetPersonItemsPageUseCase? = null,
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
+    constructor(visit: DemoSession, personId: String) :
+        this(
+            visit.presentationSession,
+            personId,
+            GetPersonItemsUseCase(visit.media),
+            JellyfinImageUrlBuilder(),
+            GetPersonUseCase(visit.media),
+            GetPersonItemsPageUseCase(visit.media),
+        )
+
     private val _state = MutableStateFlow<PersonUiState>(PersonUiState.Loading)
     val state: StateFlow<PersonUiState> = _state.asStateFlow()
     private val paginator = Paginator(viewModelScope, workDispatcher, ::loadPageLocked)

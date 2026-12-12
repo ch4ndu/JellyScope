@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
@@ -204,6 +205,7 @@ internal fun TopLevelNavIconGlyph(
                 TopLevelNavIcon.Library -> Icons.Filled.VideoLibrary
                 TopLevelNavIcon.Find -> Icons.Filled.Search
                 TopLevelNavIcon.Downloads -> Icons.Filled.Download
+                TopLevelNavIcon.ExitDemo -> Icons.Filled.Close
             },
         contentDescription = contentDescription,
         modifier = modifier,

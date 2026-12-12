@@ -14,22 +14,25 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.withResumed
 import com.jellyscope.core.domain.model.ServerInfo
 import com.jellyscope.core.domain.model.SessionState
 import com.jellyscope.core.domain.model.accountIdentity
@@ -44,50 +47,41 @@ import com.jellyscope.tv.ui.TvLoginScreen
 import com.jellyscope.tv.ui.TvRouteScope
 import com.jellyscope.tv.ui.TvSafeAreaContent
 import com.jellyscope.tv.ui.TvServerEntryScreen
-import com.jellyscope.tv.ui.TvSettingsDetailDialog
-import com.jellyscope.tv.watchnext.EXTRA_ACCOUNT_PAYLOAD
-import com.jellyscope.tv.watchnext.EXTRA_ITEM_ID
 import com.jellyscope.tv.watchnext.WatchNextScheduler
 import com.jellyscope.ui.adaptive.LocalTileScale
 import com.jellyscope.ui.adaptive.tvTileScaleFor
 import com.jellyscope.ui.component.LocalImageDecodeScale
 import com.jellyscope.ui.component.launch.AmbientLaunchScaffold
-import com.jellyscope.ui.demo.DemoScreen
+import com.jellyscope.ui.demo.DemoVisitHost
 import com.jellyscope.ui.image.InstallJellyfinImageLoader
 import com.jellyscope.ui.platform.LocalDownloadNotificationPermissionRequester
 import com.jellyscope.ui.screen.detail.DetailInteractionMode
 import com.jellyscope.ui.screen.detail.LocalDetailFocusZoomEnabled
 import com.jellyscope.ui.screen.detail.LocalDetailInteractionMode
 import com.jellyscope.ui.theme.JellyScopeTheme
+import com.jellyscope.ui.theme.LocalAppBackgroundBrush
 import com.jellyscope.ui.theme.toAppColorTheme
 import org.koin.android.ext.android.get
 import org.koin.compose.koinInject
 import com.jellyscope.ui.component.AdaptiveSpinner as TvSpinner
 
 class MainActivity : ComponentActivity() {
-    private var pendingPlaybackLink by mutableStateOf<TvPlaybackLink?>(null)
-    private var deliveryGeneration by mutableLongStateOf(0L)
-    private var ordinaryLaunch by mutableStateOf(false)
+    private val delivery = TvPlaybackLinkDelivery(this)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingPlaybackLink = intent.mediaLink()
-        deliveryGeneration = savedInstanceState?.getLong(STATE_DELIVERY_GENERATION) ?: 0L
-        // Restore an earlier warm-launch signal; null consumed data never creates one here.
-        ordinaryLaunch = savedInstanceState?.getBoolean(STATE_ORDINARY_LAUNCH) == true && pendingPlaybackLink == null
+        delivery.restore(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(TRANSPARENT, TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(TRANSPARENT, TRANSPARENT),
         )
 
-        // Only lightweight startup state is resolved for the first frame; the
-        // HTTP client and store registry resolve lazily in the LoggedIn branch
-        // so cold start never builds them on the main thread.
+        // Resolve the UI preferences and session state needed to choose the entry screen.
         val observeSessionStateUseCase = get<ObserveSessionStateUseCase>()
         val observeAppThemeUseCase = get<ObserveAppThemeUseCase>()
         val observeTileSizeUseCase = get<ObserveTileSizeUseCase>()
         val observeImageQualityUseCase = get<ObserveImageQualityUseCase>()
-        val tvUiPreferencesStore = get<TvUiPreferencesStore>()
+        val focusedCardZoom = get<ObserveTvFocusedCardZoomUseCase>().invoke()
 
         setContent {
             val notificationPermissionLauncher =
@@ -126,7 +120,7 @@ class MainActivity : ComponentActivity() {
             val appTheme by observeAppThemeUseCase().collectAsStateWithLifecycle()
             val tileSize by observeTileSizeUseCase().collectAsStateWithLifecycle()
             val imageQuality by observeImageQualityUseCase().collectAsStateWithLifecycle()
-            val focusZoomEnabled by tvUiPreferencesStore.focusedCardZoomEnabled.collectAsStateWithLifecycle()
+            val focusZoomEnabled by focusedCardZoom.collectAsStateWithLifecycle()
 
             JellyScopeTheme(theme = appTheme.toAppColorTheme()) {
                 CompositionLocalProvider(
@@ -135,37 +129,11 @@ class MainActivity : ComponentActivity() {
                     LocalTvFocusZoomEnabled provides focusZoomEnabled,
                     LocalDetailFocusZoomEnabled provides focusZoomEnabled,
                     LocalDetailInteractionMode provides DetailInteractionMode.Dpad,
-                    LocalDownloadNotificationPermissionRequester provides requestDownloadNotificationPermission,
                 ) {
                     TvApp(
                         observeSessionStateUseCase = observeSessionStateUseCase,
-                        pendingPlaybackLink = pendingPlaybackLink,
-                        deliveryGeneration = deliveryGeneration,
-                        ordinaryLaunch = ordinaryLaunch,
-                        onPlaybackLinkHandled = { handled ->
-                            // A newer intent may arrive before Compose updates the running effect.
-                            if (pendingPlaybackLink !== handled) {
-                                false
-                            } else {
-                                pendingPlaybackLink = null
-                                // A consumed launch must not replay after Activity recreation.
-                                setIntent(
-                                    Intent(intent).apply {
-                                        data = null
-                                        removeExtra(EXTRA_ACCOUNT_PAYLOAD)
-                                        removeExtra(EXTRA_ITEM_ID)
-                                    },
-                                )
-                                true
-                            }
-                        },
-                        onExternalEntryFinished = { expectedGeneration ->
-                            if (deliveryGeneration == expectedGeneration && pendingPlaybackLink == null) {
-                                tvPlaybackLinkLogger.i { "stage=media-entry event=finished" }
-                                this@MainActivity.finish()
-                            }
-                        },
-                        onPlaybackStopped = { WatchNextScheduler.enqueueImmediate(this@MainActivity) },
+                        delivery = delivery,
+                        requestDownloadNotificationPermission = requestDownloadNotificationPermission,
                     )
                 }
             }
@@ -173,164 +141,125 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putLong(STATE_DELIVERY_GENERATION, deliveryGeneration)
-        outState.putBoolean(STATE_ORDINARY_LAUNCH, ordinaryLaunch)
+        delivery.save(outState)
         super.onSaveInstanceState(outState)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        deliveryGeneration += 1L
-        pendingPlaybackLink = intent.mediaLink()
-        // Invalid or unrelated URI deliveries are ordinary launches too. Recreation is not.
-        ordinaryLaunch = pendingPlaybackLink == null
+        delivery.receive(intent)
     }
 }
 
-private const val STATE_DELIVERY_GENERATION = "tv.media.deliveryGeneration"
-private const val STATE_ORDINARY_LAUNCH = "tv.media.ordinaryLaunch"
-
+internal val tvPlaybackLinkLogger = diagnosticLogger(DiagnosticTag.TvPlaybackLink)
 private val downloadNotificationPermissionLogger = diagnosticLogger(DiagnosticTag.DownloadNotificationPermission)
 
 @Composable
 private fun TvApp(
     observeSessionStateUseCase: ObserveSessionStateUseCase,
-    pendingPlaybackLink: TvPlaybackLink?,
-    deliveryGeneration: Long,
-    ordinaryLaunch: Boolean,
-    onPlaybackLinkHandled: (TvPlaybackLink) -> Boolean,
-    onExternalEntryFinished: (Long) -> Unit,
-    onPlaybackStopped: () -> Unit,
+    delivery: TvPlaybackLinkDelivery,
+    requestDownloadNotificationPermission: () -> Unit,
 ) {
     val sessionStates = observeSessionStateUseCase()
-    val sessionState by sessionStates.collectAsStateWithLifecycle()
-    // A notice belongs only to this full session state, including logout and epoch transitions.
-    var playbackRejection by remember(sessionState) { mutableStateOf<TvPlaybackLinkRejection?>(null) }
-
-    when (val state = sessionState) {
-        SessionState.Restoring -> {
-            TvSafeAreaContent {
-                TvSpinner(modifier = Modifier.align(Alignment.Center))
-            }
-        }
-        is SessionState.LoggedOut -> {
-            var validatedServerInfo by remember { mutableStateOf<ServerInfo?>(null) }
-            var visitingDemo by remember { mutableStateOf(false) }
-            var returnedFromDemo by remember { mutableStateOf(false) }
-            LaunchedEffect(pendingPlaybackLink, state) {
-                if (pendingPlaybackLink != null &&
-                    observeSessionStateUseCase().value == state &&
-                    onPlaybackLinkHandled(pendingPlaybackLink)
-                ) {
-                    tvPlaybackLinkLogger.i { "stage=playback-link event=rejected reason=logged-out" }
-                    playbackRejection = TvPlaybackLinkRejection.LoginRequired
-                }
-            }
-            if (visitingDemo) {
+    val sessionState = sessionStates.collectAsStateWithLifecycle().value
+    var visitingDemo by remember(sessionState is SessionState.LoggedOut) { mutableStateOf(false) }
+    val watchNext = koinInject<WatchNextScheduler>()
+    TvMediaEntry(
+        delivery = delivery,
+        sessions = sessionStates,
+        state = sessionState,
+        visitingDemo = visitingDemo,
+        onPlaybackStopped = { watchNext.enqueueImmediate() },
+    ) { accountEntry ->
+        when (val state = sessionState) {
+            SessionState.Restoring -> {
                 TvSafeAreaContent {
-                    DemoScreen(dpad = true, onExit = {
-                        returnedFromDemo = true
-                        visitingDemo = false
-                    })
+                    TvSpinner(modifier = Modifier.align(Alignment.Center))
                 }
-            } else {
-                AmbientLaunchScaffold(
-                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                    imeAware = false,
-                ) {
-                    TvSafeAreaContent(drawAppBackground = false) {
-                        TvRouteScope(Unit) {
-                            val serverInfo = validatedServerInfo
-                            if (serverInfo == null) {
-                                TvServerEntryScreen(
-                                    initialServerUrl = state.serverUrl ?: TvDeveloperConfig.SERVER_URL.ifBlank { null },
-                                    onServerValidated = {
-                                        if (!visitingDemo) {
-                                            returnedFromDemo = false
-                                            validatedServerInfo = it
-                                        }
-                                    },
-                                    onTryDemo = {
-                                        validatedServerInfo = null
-                                        visitingDemo = true
-                                    },
-                                    focusDemoOnEntry = returnedFromDemo,
-                                )
-                            } else {
-                                TvRouteScope(serverInfo) {
-                                    TvLoginScreen(
-                                        serverInfo = serverInfo,
-                                        sessionState = sessionStates,
-                                        onBackToServer = { validatedServerInfo = null },
-                                        prefillUsername = TvDeveloperConfig.USERNAME,
-                                        prefillPassword = TvDeveloperConfig.PASSWORD,
+            }
+            is SessionState.LoggedOut -> {
+                var validatedServerInfo by remember { mutableStateOf<ServerInfo?>(null) }
+                var returnedFromDemo by remember { mutableStateOf(false) }
+                if (visitingDemo) {
+                    Box(Modifier.fillMaxSize().background(LocalAppBackgroundBrush.current)) {
+                        DemoVisitHost(
+                            onExit = {
+                                returnedFromDemo = true
+                                visitingDemo = false
+                            },
+                            dpad = true,
+                        ) { visit, exit ->
+                            TvLoggedInApp(TvAppEntry.Demo(visit, onExit = exit))
+                        }
+                    }
+                } else {
+                    AmbientLaunchScaffold(
+                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                        imeAware = false,
+                    ) {
+                        TvSafeAreaContent(drawAppBackground = false) {
+                            TvRouteScope(Unit) {
+                                val serverInfo = validatedServerInfo
+                                if (serverInfo == null) {
+                                    TvServerEntryScreen(
+                                        initialServerUrl = state.serverUrl ?: TvDeveloperConfig.SERVER_URL.ifBlank { null },
+                                        onServerValidated = {
+                                            if (!visitingDemo) {
+                                                returnedFromDemo = false
+                                                validatedServerInfo = it
+                                            }
+                                        },
+                                        onTryDemo = {
+                                            validatedServerInfo = null
+                                            visitingDemo = true
+                                        },
+                                        focusDemoOnEntry = returnedFromDemo,
                                     )
+                                } else {
+                                    TvRouteScope(serverInfo) {
+                                        TvLoginScreen(
+                                            serverInfo = serverInfo,
+                                            sessionState = sessionStates,
+                                            onBackToServer = { validatedServerInfo = null },
+                                            prefillUsername = TvDeveloperConfig.USERNAME,
+                                            prefillPassword = TvDeveloperConfig.PASSWORD,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-        is SessionState.LoggedIn -> {
-            val context = LocalContext.current
-            LaunchedEffect(state.session.serverId, state.session.userId, state.boundaryEpoch) {
-                WatchNextScheduler.enqueueImmediate(context)
-            }
-            val acceptedPlaybackLink =
-                pendingPlaybackLink?.takeIf { link ->
-                    link.serverId == state.session.serverId && link.userId == state.session.userId
+            is SessionState.LoggedIn -> {
+                val context = LocalContext.current
+                val lifecycle = LocalLifecycleOwner.current.lifecycle
+                val account = state.session.accountIdentity()
+                LaunchedEffect(lifecycle, account, state.boundaryEpoch) {
+                    lifecycle.withResumed {
+                        val current = sessionStates.value
+                        if (current is SessionState.LoggedIn &&
+                            current.session.accountIdentity() == account &&
+                            current.boundaryEpoch == state.boundaryEpoch
+                        ) {
+                            (context.applicationContext as TvApplication).startSignedInForegroundWork()
+                            runCatching { watchNext.schedulePeriodic() }
+                            runCatching { watchNext.enqueueImmediate() }
+                        }
+                    }
                 }
-            LaunchedEffect(pendingPlaybackLink, state) {
-                if (pendingPlaybackLink != null &&
-                    acceptedPlaybackLink == null &&
-                    observeSessionStateUseCase().value == state &&
-                    onPlaybackLinkHandled(pendingPlaybackLink)
-                ) {
-                    tvPlaybackLinkLogger.i { "stage=playback-link event=rejected reason=account-mismatch" }
-                    playbackRejection = TvPlaybackLinkRejection.AccountMismatch
+                key(account, state.boundaryEpoch) {
+                    InstallJellyfinImageLoader(
+                        httpClient = koinInject(),
+                        serverScopedStoreRegistry = koinInject(),
+                        accountIdentity = account,
+                        boundaryEpoch = state.boundaryEpoch,
+                    )
+                    CompositionLocalProvider(LocalDownloadNotificationPermissionRequester provides requestDownloadNotificationPermission) {
+                        TvLoggedInApp(checkNotNull(accountEntry))
+                    }
                 }
-            }
-            key(state.session.accountIdentity(), state.boundaryEpoch) {
-                InstallJellyfinImageLoader(
-                    httpClient = koinInject(),
-                    serverScopedStoreRegistry = koinInject(),
-                    accountIdentity = state.session.accountIdentity(),
-                    boundaryEpoch = state.boundaryEpoch,
-                )
-                TvLoggedInApp(
-                    session = state.session,
-                    boundaryEpoch = state.boundaryEpoch,
-                    pendingPlaybackLink = acceptedPlaybackLink,
-                    deliveryGeneration = deliveryGeneration,
-                    ordinaryLaunch = ordinaryLaunch,
-                    onPlaybackLinkHandled = { link ->
-                        val handled = onPlaybackLinkHandled(link)
-                        if (handled) playbackRejection = null
-                        handled
-                    },
-                    onPlaybackLinkRejected = { playbackRejection = it },
-                    onExternalEntryFinished = onExternalEntryFinished,
-                    onPlaybackStopped = onPlaybackStopped,
-                )
             }
         }
-    }
-    playbackRejection?.takeIf { pendingPlaybackLink == null }?.let { rejection ->
-        val (title, detail) =
-            when (rejection) {
-                TvPlaybackLinkRejection.LoginRequired ->
-                    R.string.tv_playback_link_login_title to R.string.tv_playback_link_login_message
-                TvPlaybackLinkRejection.AccountMismatch ->
-                    R.string.tv_playback_link_account_title to R.string.tv_playback_link_account_message
-                TvPlaybackLinkRejection.PlayerActive ->
-                    R.string.tv_playback_link_active_title to R.string.tv_playback_link_active_message
-            }
-        TvSettingsDetailDialog(
-            title = stringResource(title),
-            detail = stringResource(detail),
-            onDismiss = { playbackRejection = null },
-        )
     }
 }

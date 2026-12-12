@@ -26,6 +26,8 @@ import com.jellyscope.ui.component.HeroDetailBackButton
 import com.jellyscope.ui.component.MediaCardUi
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.detail_back
+import com.jellyscope.ui.image.LocalDemoPresentation
+import com.jellyscope.ui.image.demoViewModel
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
@@ -43,13 +45,14 @@ fun DetailScreen(
     onPlayWithSubtitleIntent: ((String, Long, String?, Int?, SubtitleSelectionIntent) -> Unit)? = null,
     modifier: Modifier = Modifier,
     viewModel: DetailViewModel =
-        koinViewModel(
+        demoViewModel(itemId) { DetailViewModel(it, itemId) } ?: koinViewModel(
             parameters = { parametersOf(session, itemId) },
         ),
     ambientColorExtractor: AmbientColorExtractor = koinInject(),
     onOpenDownloads: () -> Unit = {},
     onPlayOffline: (DownloadRecord) -> Unit = {},
 ) {
+    val guest = LocalDemoPresentation.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val downloadEntryState by viewModel.downloadEntryState.collectAsStateWithLifecycle()
     var searchVisible by remember { mutableStateOf(false) }
@@ -111,7 +114,9 @@ fun DetailScreen(
             onRetry = { viewModel.accept(DetailIntent.Retry) },
             onPlayClick = { playItemId, ticks, sourceId, audioIndex, subtitleSelection ->
                 val localId = installedAssetId
-                if (localId != null && onPlayWithSubtitleIntent != null) {
+                if (guest != null) {
+                    guest.unavailable()
+                } else if (localId != null && onPlayWithSubtitleIntent != null) {
                     onPlayWithSubtitleIntent(playItemId, ticks, sourceId, audioIndex, SubtitleSelectionIntent.LocalAsset(localId))
                 } else {
                     onPlayClick(playItemId, ticks, sourceId, audioIndex, subtitleSelection)
@@ -119,7 +124,7 @@ fun DetailScreen(
             },
             onItemSelected = onItemSelected,
             onPersonSelected = onPersonSelected,
-            onToggleWatched = { viewModel.accept(DetailIntent.ToggleWatched) },
+            onToggleWatched = guest?.unavailable ?: { viewModel.accept(DetailIntent.ToggleWatched) },
             onToggleFavorite = { viewModel.accept(DetailIntent.ToggleFavorite) },
             onSelectMediaVersion = { mediaSourceId -> viewModel.accept(DetailIntent.SelectMediaVersion(mediaSourceId)) },
             subtitleActions = subtitleActions,

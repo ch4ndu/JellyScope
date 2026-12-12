@@ -23,13 +23,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import coil3.SingletonImageLoader
-import coil3.compose.LocalPlatformContext
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.ui.adaptive.adaptiveHorizontalContentPadding
 import com.jellyscope.ui.adaptive.tileScaled
 import com.jellyscope.ui.component.ImageDecode
 import com.jellyscope.ui.component.authenticatedImageRequest
+import com.jellyscope.ui.image.mediaImageLoader
 import com.jellyscope.ui.theme.Dimensions
 import com.jellyscope.ui.component.MeasuredAsyncImage as AsyncImage
 
@@ -41,7 +40,7 @@ internal fun Backdrop(
     modifier: Modifier = Modifier,
     onImageLoaded: (AmbientImageSource) -> Unit = {},
 ) {
-    val imageLoader = SingletonImageLoader.get(LocalPlatformContext.current)
+    val imageLoader = mediaImageLoader()
     Surface(
         modifier =
             modifier

@@ -13,6 +13,7 @@ struct SeriesEpisodeRow: View {
     let onToggleFavorite: () -> Void
 
     @Environment(\.tvAppearance) private var appearance
+    @Environment(\.demoVisit) private var demo
 
     var body: some View {
         NavigationLink(value: MediaRoute(itemId: episode.id)) {
@@ -65,6 +66,7 @@ struct SeriesEpisodeRow: View {
                 episode.played ? String(localized: "Mark Unwatched") : String(localized: "Mark Watched"),
                 action: onTogglePlayed
             )
+            .disabled(demo != nil)
             Button(
                 episode.isFavorite ? String(localized: "Remove Favorite") : String(localized: "Add Favorite"),
                 action: onToggleFavorite

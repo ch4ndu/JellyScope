@@ -4,6 +4,7 @@ package com.jellyscope.ui.screen.library
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jellyscope.core.demo.DemoSession
 import com.jellyscope.core.domain.action.SetSavedLibraryViewAction
 import com.jellyscope.core.domain.model.JellyfinImageUrlBuilder
 import com.jellyscope.core.domain.model.LibraryCollectionType
@@ -40,6 +41,18 @@ class LibraryHubViewModel(
     private val imageUrlBuilder: JellyfinImageUrlBuilder,
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
+    constructor(visit: DemoSession, parentId: String, collectionType: LibraryCollectionType) :
+        this(
+            visit.presentationSession,
+            parentId,
+            collectionType,
+            GetSavedLibraryViewUseCase(visit.browsePreferences.views),
+            ObserveRememberLastLibraryViewUseCase(visit.browsePreferences.views),
+            SetSavedLibraryViewAction(visit.browsePreferences.views),
+            GetLibraryRecommendationSectionUseCase(visit.media),
+            JellyfinImageUrlBuilder(),
+        )
+
     private val libraryKey = "${session.serverId}:${session.userId}:$parentId"
     private val rememberLastView = observeRememberLastLibraryViewUseCase()
     private val availableViews = collectionType.availableInnerViews()

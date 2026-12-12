@@ -7,6 +7,7 @@ import com.jellyscope.core.data.local.PreviousRunFailurePlatform
 import com.jellyscope.core.data.local.PreviousRunFailureStore
 import com.jellyscope.core.data.remote.AuthHeaderBuilder
 import com.jellyscope.core.data.remote.ClientInfo
+import com.jellyscope.core.demo.DemoSession
 import com.jellyscope.core.di.coreModule
 import com.jellyscope.core.di.downloadsModule
 import com.jellyscope.core.di.tvosCoreModule
@@ -24,6 +25,7 @@ import com.jellyscope.core.util.installPreviousRunFailureHandler
 import com.jellyscope.tvos.di.tvosPresentationModule
 import com.jellyscope.tvos.presenter.TvAccountsPresenter
 import com.jellyscope.tvos.presenter.TvAppearancePresenter
+import com.jellyscope.tvos.presenter.TvDemoPresenters
 import com.jellyscope.tvos.presenter.TvDetailPlaybackSelection
 import com.jellyscope.tvos.presenter.TvDeviceSettingsPresenter
 import com.jellyscope.tvos.presenter.TvDownloadArtworkPresenter
@@ -112,6 +114,8 @@ object TvosEntry {
     }
 
     fun sessionPresenter(): TvSessionPresenter = koin().get()
+
+    fun demoPresenters(visit: DemoSession): TvDemoPresenters = TvDemoPresenters(visit, koin().get())
 
     fun loginPresenter(): TvLoginPresenter = koin().get()
 

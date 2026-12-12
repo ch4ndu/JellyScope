@@ -53,6 +53,8 @@ internal class DemoArtworkTransport(
 internal expect fun createDemoArtworkTransport(): DemoArtworkTransport
 
 internal fun HttpClientConfig<*>.identifyDemoArtworkRequests() {
+    // The bundled renditions are direct HTTPS images. Never follow them to another destination.
+    followRedirects = false
     defaultRequest {
         headers.append(HttpHeaders.UserAgent, "JellyScopeDemo/1.0 (https://github.com/ch4ndu/JellyScope)")
     }

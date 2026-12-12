@@ -9,12 +9,9 @@ final class ItemDetailModel: ObservableObject {
     private let presenter: TvItemDetailPresenter
     private var handle: WatchHandle?
 
-    init(session: Session, itemId: String, initialSeasonId: String? = nil) {
-        let presenter = TvosEntry.shared.itemDetailPresenter(
-            session: session,
-            itemId: itemId,
-            initialSeasonId: initialSeasonId
-        )
+    init(session: Session, itemId: String, initialSeasonId: String? = nil, demo: DemoVisit? = nil) {
+        let presenter = demo?.presenters.itemDetailPresenter(itemId: itemId, initialSeasonId: initialSeasonId)
+            ?? TvosEntry.shared.itemDetailPresenter(session: session, itemId: itemId, initialSeasonId: initialSeasonId)
         self.presenter = presenter
         self.state = presenter.state.value as! TvItemDetailState
         self.handle = presenter.watchState { [weak self] state in

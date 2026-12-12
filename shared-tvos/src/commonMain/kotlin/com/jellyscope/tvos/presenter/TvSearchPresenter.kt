@@ -2,6 +2,7 @@
 
 package com.jellyscope.tvos.presenter
 
+import com.jellyscope.core.data.local.RECENT_SEARCH_LIMIT
 import com.jellyscope.core.domain.action.AddRecentSearchAction
 import com.jellyscope.core.domain.action.ClearRecentSearchesAction
 import com.jellyscope.core.domain.model.FindMediaKind
@@ -37,11 +38,13 @@ class TvSearchPresenter(
     private val session: Session,
     private val searchLibrary: SearchLibraryUseCase,
     private val findPersons: FindPersonsUseCase,
-    private val getRecentSearches: GetRecentSearchesUseCase,
-    private val addRecentSearch: AddRecentSearchAction,
-    private val clearRecentSearches: ClearRecentSearchesAction,
+    private val getRecentSearches: GetRecentSearchesUseCase?,
+    private val addRecentSearch: AddRecentSearchAction?,
+    private val clearRecentSearches: ClearRecentSearchesAction?,
     private val imageUrlBuilder: JellyfinImageUrlBuilder,
     private val dispatchers: TvosDispatchers,
+    private val visitRecents: MutableStateFlow<List<String>>? = null,
+    private val visitFavoriteIds: StateFlow<Set<String>>? = null,
 ) : TvPresenter(dispatchers) {
     private val _state = MutableStateFlow(TvSearchState())
     val state: StateFlow<TvSearchState> = _state.asStateFlow()
@@ -51,7 +54,7 @@ class TvSearchPresenter(
     private var generation = 0L
     private var suggestionsGeneration = 0L
     private var recentsGeneration = 0L
-    private val recentSearchOwner = addRecentSearch.capture(session.accountIdentity())
+    private val recentSearchOwner = addRecentSearch?.capture(session.accountIdentity())
 
     init {
         loadRecents(keepExistingOnFailure = false)
@@ -146,13 +149,19 @@ class TvSearchPresenter(
     }
 
     private fun clearRecents() {
-        val clear = clearRecentSearches.admit(recentSearchOwner) ?: return
+        if (visitRecents != null) {
+            visitRecents.value = emptyList()
+            reduce(TvSearchChange.RecentsCleared)
+            return
+        }
+        val clearHistory = clearRecentSearches ?: return
+        val clear = clearHistory.admit(recentSearchOwner) ?: return
         recentsGeneration += 1
         scope
             .launch {
                 try {
-                    if (withContext(workDispatcher) { clearRecentSearches(clear) }) {
-                        addRecentSearch.publishIfCurrent(clear.revision) {
+                    if (withContext(workDispatcher) { clearHistory(clear) }) {
+                        addRecentSearch?.publishIfCurrent(clear.revision) {
                             reduce(TvSearchChange.RecentsCleared)
                         }
                     }
@@ -172,6 +181,15 @@ class TvSearchPresenter(
     }
 
     private fun refresh() {
+        visitFavoriteIds?.value?.let { ids ->
+            _state.update { current ->
+                current.copy(
+                    movies = current.movies.withVisitFavorites(ids),
+                    shows = current.shows.withVisitFavorites(ids),
+                    episodes = current.episodes.withVisitFavorites(ids),
+                )
+            }
+        }
         loadRecents(keepExistingOnFailure = true)
         refreshPersonSuggestions()
     }
@@ -200,7 +218,13 @@ class TvSearchPresenter(
     }
 
     private fun executeSearch(recentLabel: String?) {
-        val revision = recentLabel?.let { addRecentSearch.revisionFor(recentSearchOwner) }
+        val revision = recentLabel?.let { addRecentSearch?.revisionFor(recentSearchOwner) }
+        if (visitRecents != null && recentLabel != null) {
+            visitRecents.update { current ->
+                (listOf(recentLabel) + current.filterNot { it.equals(recentLabel, ignoreCase = true) }).take(RECENT_SEARCH_LIMIT)
+            }
+            reduce(TvSearchChange.RecentsLoaded(visitRecents.value))
+        }
         searchJob?.cancel()
         generation += 1
         val request = state.value.toRequest()
@@ -306,7 +330,7 @@ class TvSearchPresenter(
     ) {
         val recent = label.trim().takeIf { value -> value.isNotBlank() } ?: return
         try {
-            if (withContext(workDispatcher) { addRecentSearch(revision, recent) }) {
+            if (withContext(workDispatcher) { addRecentSearch?.invoke(revision, recent) == true }) {
                 refreshRecents(revision, keepExistingOnFailure = true)
             }
         } catch (exception: CancellationException) {
@@ -324,7 +348,11 @@ class TvSearchPresenter(
     }
 
     private fun loadRecents(keepExistingOnFailure: Boolean) {
-        val revision = addRecentSearch.revisionFor(recentSearchOwner) ?: return
+        if (visitRecents != null) {
+            reduce(TvSearchChange.RecentsLoaded(visitRecents.value))
+            return
+        }
+        val revision = addRecentSearch?.revisionFor(recentSearchOwner) ?: return
         scope.launch { refreshRecents(revision, keepExistingOnFailure) }
     }
 
@@ -332,12 +360,13 @@ class TvSearchPresenter(
         revision: AddRecentSearchAction.HistoryRevision,
         keepExistingOnFailure: Boolean,
     ) {
-        if (!addRecentSearch.awaitClear(revision)) return
+        if (addRecentSearch == null || !addRecentSearch.awaitClear(revision)) return
+        val readRecents = getRecentSearches ?: return
         recentsGeneration += 1
         val currentGeneration = recentsGeneration
         val recents =
             try {
-                withContext(workDispatcher) { getRecentSearches(session.serverId, session.userId) }
+                withContext(workDispatcher) { readRecents(session.serverId, session.userId) }
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Throwable) {
