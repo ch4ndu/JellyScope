@@ -15,7 +15,10 @@ defines controller, timing, volume, subtitle-file, offline lease/deletion,
 observation and reporting contracts. `playback-policy` owns pure capability
 factories, backend/device policy and its settings port, stream/track/URL
 decisions, typed planner failures, diagnostic vocabulary and formatting, and
-health and recovery decisions. `diagnostics-runtime` captures safe reports and
+health and recovery decisions. Compose and tvOS share `PlaybackSessionQuality`,
+launch audio selection and PlaybackInfo request policy in `playback-policy`.
+Each host validates the source, owns the recovery budget and decides when to
+commit a proposed selection. `diagnostics-runtime` captures safe reports and
 prepares timelines. `player-runtime` owns native probes, controllers, surfaces,
 Android factory bindings and Apple interop. `storage` implements persistence.
 `transport` handles API calls and bounded HTTP reads with core-configured

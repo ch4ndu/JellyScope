@@ -18,7 +18,6 @@ import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.platform.DeviceInfoProvider
 import com.jellyscope.core.domain.playback.AudioActivationState
 import com.jellyscope.core.domain.playback.AudioActivationTarget
-import com.jellyscope.core.domain.playback.AutoPlaybackQualityRecoveryAuthorization
 import com.jellyscope.core.domain.playback.AutoPlaybackRecoveryCoordinator
 import com.jellyscope.core.domain.playback.AutoPlaybackRecoveryDecision
 import com.jellyscope.core.domain.playback.AutoPlaybackRecoveryInput
@@ -58,11 +57,11 @@ import com.jellyscope.core.domain.playback.PlaybackMediaStream
 import com.jellyscope.core.domain.playback.PlaybackPlan
 import com.jellyscope.core.domain.playback.PlaybackPlanningException
 import com.jellyscope.core.domain.playback.PlaybackProgressEvent
-import com.jellyscope.core.domain.playback.PlaybackQualityCapOrigin
 import com.jellyscope.core.domain.playback.PlaybackQualityMode
 import com.jellyscope.core.domain.playback.PlaybackQualityPolicy
 import com.jellyscope.core.domain.playback.PlaybackRecoveryDecision
 import com.jellyscope.core.domain.playback.PlaybackRecoveryIntent
+import com.jellyscope.core.domain.playback.PlaybackSessionQuality
 import com.jellyscope.core.domain.playback.PlaybackSessionRecoveryDecision
 import com.jellyscope.core.domain.playback.PlaybackSessionRecoveryInput
 import com.jellyscope.core.domain.playback.PlaybackSessionRecoveryPolicy
@@ -98,17 +97,18 @@ import com.jellyscope.core.domain.playback.jellyfinSubtitleTarget
 import com.jellyscope.core.domain.playback.localKind
 import com.jellyscope.core.domain.playback.millisecondsToTicks
 import com.jellyscope.core.domain.playback.playbackExceptionType
+import com.jellyscope.core.domain.playback.playbackInfoRequestPolicy
 import com.jellyscope.core.domain.playback.playerQualityOptions
 import com.jellyscope.core.domain.playback.positionForRetry
 import com.jellyscope.core.domain.playback.preferredAudioStreamIndex
 import com.jellyscope.core.domain.playback.preferredSubtitleStreamIndex
 import com.jellyscope.core.domain.playback.qualityOptions
 import com.jellyscope.core.domain.playback.qualityRungForBitrate
+import com.jellyscope.core.domain.playback.resolveLaunchAudioSelection
 import com.jellyscope.core.domain.playback.resolvePlayerBackend
 import com.jellyscope.core.domain.playback.resolveSelectedSubtitleMediaStream
 import com.jellyscope.core.domain.playback.subtitleOptions
 import com.jellyscope.core.domain.playback.subtitleRenderInfo
-import com.jellyscope.core.domain.playback.toBitrateConstraint
 import com.jellyscope.core.domain.playback.withReplacementSeekTarget
 import com.jellyscope.core.domain.playback.withSubtitleActivationTarget
 import com.jellyscope.core.domain.usecase.GetChronologicalEpisodeQueueUseCase
@@ -239,12 +239,7 @@ class TvPlaybackSessionPresenter(
     private var requestedSubtitleStreamIndex: Int? = null
     private var requestedSubtitleSelection: SubtitleSelectionIntent = SubtitleSelectionIntent.Unspecified
     private var requestedLocalSubtitleAsset: LocalSubtitleAsset? = null
-    private var selectedQualityMaxBitrate: Long? = null
-    private var selectedQualityPolicy: PlaybackQualityPolicy = PlaybackQualityPolicy.Auto
-    private var selectedQualityCapOrigin: PlaybackQualityCapOrigin? = null
-    private var rememberedPlaybackSelection: PlaybackSelection? = null
-    private var qualityInitialized = false
-    private var qualityOverrideExplicit = false
+    private var selectedQuality = PlaybackSessionQuality()
     private var audioActivationRequestId = 0L
     private var subtitleActivationRequestId = 0L
     private var audioRecoveryTarget: AudioActivationTarget? = null
@@ -408,8 +403,12 @@ class TvPlaybackSessionPresenter(
             is TvPlaybackSessionIntent.SelectAudio -> selectAudio(intent.streamIndex)
             is TvPlaybackSessionIntent.SelectSubtitle -> selectSubtitle(intent.streamIndex)
             is TvPlaybackSessionIntent.SelectLocalSubtitle -> selectLocalSubtitle(intent.assetId)
-            is TvPlaybackSessionIntent.SelectQualityLimit -> selectQuality(intent.maxBitrateBps)
-            is TvPlaybackSessionIntent.SelectQualityPolicy -> selectQuality(intent.policy)
+            is TvPlaybackSessionIntent.SelectQualityLimit ->
+                selectQuality(
+                    intent.maxBitrateBps?.let(PlaybackSessionQuality::explicitFixed)
+                        ?: PlaybackSessionQuality.explicit(PlaybackQualityPolicy.Auto),
+                )
+            is TvPlaybackSessionIntent.SelectQualityPolicy -> selectQuality(PlaybackSessionQuality.explicit(intent.policy))
             is TvPlaybackSessionIntent.SelectQualityChoice -> selectQualityChoice(intent.modeName, intent.maxBitrateBps)
             is TvPlaybackSessionIntent.SelectBackend -> selectBackend(intent.backend)
             is TvPlaybackSessionIntent.RecordVideoOutputReady ->
@@ -1076,34 +1075,14 @@ class TvPlaybackSessionPresenter(
             }
     }
 
-    private fun selectQuality(maxBitrateBps: Long?) {
+    private fun selectQuality(
+        choice: PlaybackSessionQuality,
+        recovery: TvQualityRecoveryEffect = TvQualityRecoveryEffect.Reset,
+    ) {
         if (startInFlight || installationAttempt != null) return
         val controller = installedPlayerController ?: return
-        val policy = maxBitrateBps?.let(PlaybackQualityPolicy::fixed) ?: PlaybackQualityPolicy.Auto
         proposeChange(TvPlaybackChangeOperation.Quality, controller) {
-            copy(
-                qualityPolicy = policy,
-                qualityMaxBitrate = policy.maxBitrateBps,
-                qualityCapOrigin = maxBitrateBps?.let { PlaybackQualityCapOrigin.ExplicitSessionChoice },
-                qualityOverrideExplicit = true,
-                qualityRecovery = TvQualityRecoveryEffect.Reset,
-            )
-        }
-    }
-
-    private fun selectQuality(policy: PlaybackQualityPolicy) {
-        if (startInFlight || installationAttempt != null) return
-        val controller = installedPlayerController ?: return
-        val normalized = policy.normalized()
-        proposeChange(TvPlaybackChangeOperation.Quality, controller) {
-            copy(
-                qualityPolicy = normalized,
-                qualityMaxBitrate = normalized.maxBitrateBps,
-                qualityCapOrigin =
-                    PlaybackQualityCapOrigin.ExplicitSessionChoice.takeIf { normalized.mode == PlaybackQualityMode.Fixed },
-                qualityOverrideExplicit = true,
-                qualityRecovery = TvQualityRecoveryEffect.Reset,
-            )
+            copy(quality = choice, qualityRecovery = recovery)
         }
     }
 
@@ -1117,7 +1096,7 @@ class TvPlaybackSessionPresenter(
                 PlaybackQualityMode.Fixed.name -> maxBitrateBps?.let(PlaybackQualityPolicy::fixed) ?: PlaybackQualityPolicy.Auto
                 else -> PlaybackQualityPolicy.Auto
             }
-        selectQuality(policy)
+        selectQuality(PlaybackSessionQuality.explicit(policy))
     }
 
     private fun acceptsOutputHost(
@@ -1229,19 +1208,16 @@ class TvPlaybackSessionPresenter(
         }
         // An unresolved seek/recovery retains its newest target and reporting ownership.
         if (seekReplacement.targetMs != null) return
-        val quality = if (qualityOverrideExplicit) selectedQualityPolicy else preferences.effectiveDefaultQualityPolicy(backend)
+        val switchQuality =
+            if (selectedQuality.isExplicitSessionChoice) {
+                // A switch drops the runtime maximum but keeps the explicit choice and its origin.
+                selectedQuality.copy(maximumBitrateBps = selectedQuality.policy.maxBitrateBps)
+            } else {
+                PlaybackSessionQuality.inherited(preferences.effectiveDefaultQualityPolicy(backend))
+            }
         val proposal =
             openProposal(TvPlaybackChangeOperation.Backend, outgoing) {
-                copy(
-                    qualityPolicy = quality,
-                    qualityMaxBitrate = quality.maxBitrateBps,
-                    qualityCapOrigin =
-                        if (qualityOverrideExplicit) {
-                            selectedQualityCapOrigin
-                        } else {
-                            PlaybackQualityCapOrigin.SettingsDefault.takeIf { quality.maxBitrateBps != null }
-                        },
-                )
+                copy(quality = switchQuality)
             } ?: return
         val generation = ++backendSwitchGeneration
         val launchGeneration = playbackHealthGeneration
@@ -1294,12 +1270,12 @@ class TvPlaybackSessionPresenter(
                                 detailMediaStreams = mediaStreams,
                                 subtitleSelection = proposal.subtitleSelection,
                                 localSubtitleAsset = proposal.localSubtitleAsset?.toPlaybackAsset(),
-                                maxStreamingBitrate = proposal.qualityMaxBitrate,
-                                qualityPolicy = quality,
-                                qualityCapOrigin = proposal.qualityCapOrigin,
+                                maxStreamingBitrate = proposal.quality.maximumBitrateBps,
+                                qualityPolicy = proposal.quality.policy,
+                                qualityCapOrigin = proposal.quality.capOrigin,
                                 sourceContainer = selectedSourceContainer,
                                 requestPolicy =
-                                    PlaybackInfoRequestPolicy(backend = backend, diagnosticSessionSequence = diagnosticSession),
+                                    playbackInfoRequestPolicy(backend = backend, diagnosticSessionSequence = diagnosticSession),
                             )
                         }
                     currentCoroutineContext().ensureActive()
@@ -1322,7 +1298,7 @@ class TvPlaybackSessionPresenter(
                         }
                     if (replacement.itemId != proposal.itemId ||
                         replacement.mediaSourceId != proposal.mediaSourceId ||
-                        replacement.qualityPolicy != quality ||
+                        replacement.qualityPolicy != proposal.quality.policy ||
                         !subtitlePreserved ||
                         (
                             proposal.explicitAudioStreamIndex != null &&
@@ -1492,13 +1468,14 @@ class TvPlaybackSessionPresenter(
 
     private fun handlePlaybackAction(action: PlaybackAction) {
         when (action) {
-            PlaybackAction.AcceptAuto -> selectQuality(PlaybackQualityPolicy.Auto)
+            PlaybackAction.AcceptAuto -> selectQuality(PlaybackSessionQuality.explicit(PlaybackQualityPolicy.Auto))
             PlaybackAction.ClearQualityOverride -> clearQualityOverride()
-            PlaybackAction.TryHigherQuality -> tryHigherQuality()
-            PlaybackAction.TryOriginal -> selectQuality(PlaybackQualityPolicy.Original)
+            PlaybackAction.TryHigherQuality ->
+                selectQuality(PlaybackSessionQuality.explicit(PlaybackQualityPolicy.Auto), TvQualityRecoveryEffect.ClearRuntimeCap)
+            PlaybackAction.TryOriginal -> selectQuality(PlaybackSessionQuality.explicit(PlaybackQualityPolicy.Original))
             PlaybackAction.KeepCurrentQuality -> {
                 autoRecoveryState.runtimeQualityCapBps?.let { bitrate ->
-                    selectQuality(PlaybackQualityPolicy.fixed(bitrate))
+                    selectQuality(PlaybackSessionQuality.explicit(PlaybackQualityPolicy.fixed(bitrate)))
                 }
             }
             PlaybackAction.ChooseLowerQuality -> {
@@ -1640,25 +1617,8 @@ class TvPlaybackSessionPresenter(
         val inherited = preferences.effectiveDefaultQualityPolicy(controller.activeBackend)
         proposeChange(TvPlaybackChangeOperation.Quality, controller) {
             copy(
-                qualityPolicy = inherited,
-                qualityMaxBitrate = inherited.maxBitrateBps,
-                qualityCapOrigin = PlaybackQualityCapOrigin.SettingsDefault.takeIf { inherited.mode == PlaybackQualityMode.Fixed },
-                qualityOverrideExplicit = false,
+                quality = PlaybackSessionQuality.inherited(inherited),
                 qualityRecovery = TvQualityRecoveryEffect.Reset,
-            )
-        }
-    }
-
-    private fun tryHigherQuality() {
-        if (startInFlight || installationAttempt != null) return
-        val controller = installedPlayerController ?: return
-        proposeChange(TvPlaybackChangeOperation.Quality, controller) {
-            copy(
-                qualityPolicy = PlaybackQualityPolicy.Auto,
-                qualityMaxBitrate = null,
-                qualityCapOrigin = null,
-                qualityOverrideExplicit = true,
-                qualityRecovery = TvQualityRecoveryEffect.ClearRuntimeCap,
             )
         }
     }
@@ -1716,10 +1676,7 @@ class TvPlaybackSessionPresenter(
                 subtitleSelection = requestedSubtitleSelection,
                 subtitleStreamIndex = requestedSubtitleStreamIndex,
                 localSubtitleAsset = requestedLocalSubtitleAsset,
-                qualityPolicy = selectedQualityPolicy,
-                qualityMaxBitrate = selectedQualityMaxBitrate,
-                qualityCapOrigin = selectedQualityCapOrigin,
-                qualityOverrideExplicit = qualityOverrideExplicit,
+                quality = selectedQuality,
                 qualityRecovery = TvQualityRecoveryEffect.Retain,
             ).change()
         pendingProposal = proposal
@@ -1844,10 +1801,7 @@ class TvPlaybackSessionPresenter(
         requestedSubtitleSelection = proposal.subtitleSelection
         requestedSubtitleStreamIndex = proposal.subtitleStreamIndex
         requestedLocalSubtitleAsset = proposal.localSubtitleAsset
-        selectedQualityPolicy = proposal.qualityPolicy
-        selectedQualityMaxBitrate = proposal.qualityMaxBitrate
-        selectedQualityCapOrigin = proposal.qualityCapOrigin
-        qualityOverrideExplicit = proposal.qualityOverrideExplicit
+        selectedQuality = proposal.quality
         autoRecoveryState =
             when (proposal.qualityRecovery) {
                 TvQualityRecoveryEffect.Retain -> autoRecoveryState
@@ -2040,9 +1994,7 @@ class TvPlaybackSessionPresenter(
             }
         }
         explicitAudioStreamIndex = null
-        qualityInitialized = false
-        qualityOverrideExplicit = false
-        rememberedPlaybackSelection = null
+        selectedQuality = selectedQuality.copy(isExplicitSessionChoice = false)
         requestedLocalSubtitleAsset = null
         localSubtitleAssetsJob?.cancel()
         localSubtitleAssetsJob = null
@@ -2097,7 +2049,6 @@ class TvPlaybackSessionPresenter(
             stillWatchingState = stillWatchingState.resetForDisabledPreference()
         }
         val effectiveStartTicks = startPositionTicks
-        rememberedPlaybackSelection = launchContext.playbackSelection
 
         // Segments only feed the skip UI; fetch them concurrently with the
         // PlaybackInfo round-trip, parented to this start job.
@@ -2112,20 +2063,17 @@ class TvPlaybackSessionPresenter(
                 itemId == originalItemId &&
                 (requestedMediaSourceId.isNullOrBlank() || requestedMediaSourceId == version.id) &&
                 (mediaSourceId.isNullOrBlank() || mediaSourceId == version.id)
-        val validInitialAudio =
-            initialAudioStreamIndex?.takeIf { index ->
-                initialRouteIntentApplies && audioTrackOptions.any { option -> option.streamIndex == index }
-            }
-        explicitAudioStreamIndex =
-            validInitialAudio
-                ?: rememberedPlaybackSelection?.audioStreamIndex?.takeIf { index ->
-                    audioTrackOptions.any { option -> option.streamIndex == index }
-                }
-        requestedAudioStreamIndex =
-            explicitAudioStreamIndex
-                ?: audioTrackOptions.preferredAudioStreamIndex(preferences.preferredAudioLanguage)
-                ?: audioTrackOptions.firstOrNull { option -> option.isDefault }?.streamIndex
-                ?: audioTrackOptions.firstOrNull()?.streamIndex
+        val durableAudioStreamIndex = launchContext.playbackSelection?.audioStreamIndex
+        val launchAudio =
+            resolveLaunchAudioSelection(
+                explicitLaunchAudioStreamIndex = initialAudioStreamIndex.takeIf { initialRouteIntentApplies },
+                durableAudioStreamIndex = durableAudioStreamIndex,
+                rememberedAudioStreamIndex = durableAudioStreamIndex,
+                audioTrackOptions = audioTrackOptions,
+                preferredAudioStreamIndex = audioTrackOptions.preferredAudioStreamIndex(preferences.preferredAudioLanguage),
+            )
+        explicitAudioStreamIndex = launchAudio.explicitAudioStreamIndex
+        requestedAudioStreamIndex = launchAudio.requestedAudioStreamIndex
         val provider = deviceProfileProvider
         val resolvedBackend =
             if (provider != null) {
@@ -2184,13 +2132,7 @@ class TvPlaybackSessionPresenter(
         }
         autoRecoveryState = autoRecoveryCoordinator.reset(playbackHealthGeneration, itemId, playerController.activeBackend)
         playbackHealthCoordinator.start(generation = playbackHealthGeneration, context = playbackHealthSessionContext())
-        if (!qualityInitialized) {
-            qualityOverrideExplicit = false
-            selectedQualityPolicy = preferences.effectiveDefaultQualityPolicy(playerController.activeBackend)
-            selectedQualityMaxBitrate = selectedQualityPolicy.maxBitrateBps
-            selectedQualityCapOrigin = PlaybackQualityCapOrigin.SettingsDefault.takeIf { selectedQualityMaxBitrate != null }
-            qualityInitialized = true
-        }
+        selectedQuality = PlaybackSessionQuality.inherited(preferences.effectiveDefaultQualityPolicy(playerController.activeBackend))
         val subtitleOptions = subtitleOptions(mediaStreams)
         val explicitInitialSubtitle =
             when {
@@ -2224,7 +2166,7 @@ class TvPlaybackSessionPresenter(
         }
         requestedSubtitleStreamIndex =
             (requestedSubtitleSelection as? SubtitleSelectionIntent.Track)?.streamIndex
-        if (validInitialAudio != null) {
+        if (launchAudio.explicitLaunchAudioStreamIndex != null) {
             saveAudioSelection()
         }
         if (explicitInitialSubtitle != SubtitleSelectionIntent.Unspecified) {
@@ -2244,16 +2186,16 @@ class TvPlaybackSessionPresenter(
                             detailMediaStreams = mediaStreams,
                             subtitleSelection = requestedSubtitleSelection,
                             localSubtitleAsset = requestedLocalSubtitleAsset?.toPlaybackAsset(),
-                            maxStreamingBitrate = selectedQualityMaxBitrate,
-                            qualityPolicy = selectedQualityPolicy,
-                            qualityCapOrigin = selectedQualityCapOrigin,
+                            maxStreamingBitrate = selectedQuality.maximumBitrateBps,
+                            qualityPolicy = selectedQuality.policy,
+                            qualityCapOrigin = selectedQuality.capOrigin,
                             sourceContainer = selectedSourceContainer,
                             requestPolicy =
-                                PlaybackInfoRequestPolicy(
+                                playbackInfoRequestPolicy(
                                     backend = resolvedBackend,
                                     diagnosticSessionSequence = diagnosticSession,
                                 ),
-                        ).also { validatePlannedSelection(it, itemId, version.id, selectedQualityPolicy, requestedSubtitleSelection) }
+                        ).also { validatePlannedSelection(it, itemId, version.id, selectedQuality.policy, requestedSubtitleSelection) }
                 }
             } catch (exception: CancellationException) {
                 segmentsDeferred.cancel()
@@ -2793,8 +2735,18 @@ class TvPlaybackSessionPresenter(
         admitReplan(reason)
         val proposal = reason as? TvChangeProposal
         val subtitleIndex = if (proposal != null) proposal.subtitleStreamIndex else requestedSubtitleStreamIndex
-        val quality = proposal?.qualityPolicy ?: selectedQualityPolicy
-        val policy = replanPolicy(requestPolicy, backend, quality, proposal)
+        val quality = proposal?.quality ?: selectedQuality
+        val runtimeQualityCapBps =
+            autoRecoveryState.runtimeQualityCapBps.takeIf {
+                proposal == null || proposal.qualityRecovery == TvQualityRecoveryEffect.Retain
+            }
+        val policy =
+            playbackInfoRequestPolicy(
+                backend = backend,
+                diagnosticSessionSequence = diagnosticSession,
+                overrides = requestPolicy,
+                defaultBitrateConstraint = quality.activeBitrateConstraint(runtimeQualityCapBps),
+            )
         replanJob?.cancel()
         val launchedJob =
             scope.launch {
@@ -2833,42 +2785,17 @@ class TvPlaybackSessionPresenter(
         replanIsRecovery = recovery
     }
 
-    private fun replanPolicy(
-        requestPolicy: PlaybackInfoRequestPolicy,
-        backend: PlayerBackend,
-        quality: PlaybackQualityPolicy,
-        proposal: TvChangeProposal?,
-    ): PlaybackInfoRequestPolicy {
-        val bitrateConstraint =
-            requestPolicy.bitrateConstraint.takeUnless { constraint ->
-                constraint == PlaybackBitrateConstraint.NoClientLimit
-            } ?: activePlaybackBitrateConstraint(
-                policy = quality,
-                runtimeQualityCapBps =
-                    autoRecoveryState.runtimeQualityCapBps.takeIf {
-                        proposal == null || proposal.qualityRecovery == TvQualityRecoveryEffect.Retain
-                    },
-            )
-        return requestPolicy.copy(
-            backend = backend,
-            diagnosticSessionSequence = diagnosticSession,
-            bitrateConstraint = bitrateConstraint,
-        )
-    }
-
     private suspend fun planReplacement(
         request: TvReplanRequest,
         mediaSourceId: String,
         positionMs: Long,
-        quality: PlaybackQualityPolicy,
+        quality: PlaybackSessionQuality,
     ): PlaybackPlan? {
-        // Snapshot on Main. A proposal can deliberately clear an installed selection or cap.
+        // Snapshot on Main. A proposal can deliberately clear an installed selection.
         val proposal = request.reason as? TvChangeProposal
         val audioIndex = if (proposal != null) proposal.audioStreamIndex else requestedAudioStreamIndex
         val subtitle = proposal?.subtitleSelection ?: requestedSubtitleSelection
         val localAsset = if (proposal != null) proposal.localSubtitleAsset else requestedLocalSubtitleAsset
-        val maxBitrate = if (proposal != null) proposal.qualityMaxBitrate else selectedQualityMaxBitrate
-        val capOrigin = if (proposal != null) proposal.qualityCapOrigin else selectedQualityCapOrigin
         val streams = mediaStreams
         val container = selectedSourceContainer
         return try {
@@ -2883,13 +2810,13 @@ class TvPlaybackSessionPresenter(
                         detailMediaStreams = streams,
                         subtitleSelection = subtitle,
                         localSubtitleAsset = localAsset?.toPlaybackAsset(),
-                        maxStreamingBitrate = maxBitrate,
-                        qualityPolicy = quality,
-                        qualityCapOrigin = capOrigin,
+                        maxStreamingBitrate = quality.maximumBitrateBps,
+                        qualityPolicy = quality.policy,
+                        qualityCapOrigin = quality.capOrigin,
                         sourceContainer = container,
                         requestPolicy = request.policy,
                     )
-                validatePlannedSelection(planned, request.itemId, mediaSourceId, quality, subtitle)
+                validatePlannedSelection(planned, request.itemId, mediaSourceId, quality.policy, subtitle)
                 planned
             }
         } catch (exception: CancellationException) {
@@ -3219,8 +3146,8 @@ class TvPlaybackSessionPresenter(
             autoRecoveryCoordinator.decide(
                 AutoPlaybackRecoveryInput(
                     generation = playbackHealthGeneration,
-                    policy = selectedQualityPolicy,
-                    qualityRecoveryAuthorization = autoQualityRecoveryAuthorization(),
+                    policy = selectedQuality.policy,
+                    qualityRecoveryAuthorization = selectedQuality.recoveryAuthorization,
                     backend = playerController.activeBackend,
                     plan = currentPlan,
                     sourceBitrateBps = currentSourceBitrate(),
@@ -3242,7 +3169,7 @@ class TvPlaybackSessionPresenter(
                             enableDirectStream = false,
                             allowVideoStreamCopy = false,
                             clientTrigger = com.jellyscope.core.domain.playback.PlaybackClientTrigger.PlayerFailureFallback,
-                            bitrateConstraint = activePlaybackBitrateConstraint(),
+                            bitrateConstraint = selectedQuality.activeBitrateConstraint(autoRecoveryState.runtimeQualityCapBps),
                             recoveryIntent = PlaybackRecoveryIntent.Compatibility,
                         ),
                     forcePlay = true,
@@ -3250,9 +3177,7 @@ class TvPlaybackSessionPresenter(
                 return true
             }
             is AutoPlaybackRecoveryDecision.LowerTo -> {
-                selectedQualityPolicy = PlaybackQualityPolicy.Auto
-                selectedQualityMaxBitrate = decision.maxBitrateBps
-                selectedQualityCapOrigin = PlaybackQualityCapOrigin.AutoSessionRecovery
+                selectedQuality = selectedQuality.recoverWithAutoCap(decision.maxBitrateBps)
                 playbackActionNotice = null
                 replanAtPosition(
                     targetPositionMs = playerController.playbackState.value.positionMs,
@@ -3288,25 +3213,6 @@ class TvPlaybackSessionPresenter(
             }
         }
     }
-
-    private fun autoQualityRecoveryAuthorization(): AutoPlaybackQualityRecoveryAuthorization =
-        if (qualityOverrideExplicit && selectedQualityPolicy.mode == PlaybackQualityMode.Auto) {
-            AutoPlaybackQualityRecoveryAuthorization.ExplicitSessionAuto
-        } else {
-            AutoPlaybackQualityRecoveryAuthorization.NotAuthorized
-        }
-
-    private fun activePlaybackBitrateConstraint(
-        policy: PlaybackQualityPolicy = selectedQualityPolicy,
-        runtimeQualityCapBps: Long? = autoRecoveryState.runtimeQualityCapBps,
-    ): PlaybackBitrateConstraint =
-        if (policy.mode == PlaybackQualityMode.Auto) {
-            runtimeQualityCapBps
-                ?.let(PlaybackBitrateConstraint.AutoSessionLimit::of)
-                ?: PlaybackBitrateConstraint.NoClientLimit
-        } else {
-            policy.toBitrateConstraint()
-        }
 
     private fun applyInitialEmbeddedSelections(playbackPlan: PlaybackPlan) {
         if (playbackPlan.streamMode == StreamMode.DirectPlay) {
@@ -4101,18 +4007,18 @@ class TvPlaybackSessionPresenter(
                             (requestedSubtitleSelection as? SubtitleSelectionIntent.LocalAsset)?.assetId == assetId
                         } == true,
                     qualityChoices =
-                        playerQualityOptions(currentSourceBitrate(), selectedQualityPolicy).map { option ->
+                        playerQualityOptions(currentSourceBitrate(), selectedQuality.policy).map { option ->
                             TvQualityChoice(
                                 maxBitrateBps = option.maxBitrateBps,
                                 resolutionHeight = option.resolutionHeight,
                                 isCustom = option.isCustom,
                                 selected =
                                     if (option.inheritsDefault) {
-                                        !qualityOverrideExplicit
+                                        !selectedQuality.isExplicitSessionChoice
                                     } else {
-                                        qualityOverrideExplicit &&
-                                            option.mode == selectedQualityPolicy.mode &&
-                                            option.maxBitrateBps == selectedQualityPolicy.maxBitrateBps
+                                        selectedQuality.isExplicitSessionChoice &&
+                                            option.mode == selectedQuality.policy.mode &&
+                                            option.maxBitrateBps == selectedQuality.policy.maxBitrateBps
                                     },
                                 inheritsPlaybackDefault = option.inheritsDefault,
                                 defaultSource =
@@ -4289,10 +4195,7 @@ private data class TvChangeProposal(
     val subtitleSelection: SubtitleSelectionIntent,
     val subtitleStreamIndex: Int?,
     val localSubtitleAsset: LocalSubtitleAsset?,
-    val qualityPolicy: PlaybackQualityPolicy,
-    val qualityMaxBitrate: Long?,
-    val qualityCapOrigin: PlaybackQualityCapOrigin?,
-    val qualityOverrideExplicit: Boolean,
+    val quality: PlaybackSessionQuality,
     val qualityRecovery: TvQualityRecoveryEffect,
 ) : TvReplanReason
 
