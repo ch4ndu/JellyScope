@@ -50,11 +50,6 @@ internal class PlayerQueueProjection(
             itemsById.mapValues { entry -> entry.value.toQueueItemUi() }
         }
 
-    fun queueItems(
-        queueIds: List<String>,
-        itemsById: Map<String, QueueItemUi>,
-    ): List<QueueItemUi> = queueIds.map { id -> itemsById[id] ?: unresolvedQueueItem(id) }
-
     fun queueItemsForMediaItems(
         queueIds: List<String>,
         itemsById: Map<String, MediaItem>,
@@ -118,13 +113,6 @@ internal class PlayerQueueProjection(
             episodeNumber = indexNumber,
         )
 
-    private fun unresolvedQueueItem(id: String): QueueItemUi =
-        QueueItemUi(
-            id = id,
-            title = "",
-            imageUrl = null,
-        )
-
     private fun PlaybackState.isInUpNextWindow(mediaSegments: List<MediaSegment>): Boolean {
         if (status == PlaybackStatus.Completed) {
             return true
@@ -149,3 +137,15 @@ internal class PlayerQueueProjection(
         return positionMs >= thresholdStartMs && positionMs < durationMs
     }
 }
+
+internal fun projectQueueItems(
+    queueIds: List<String>,
+    itemsById: Map<String, QueueItemUi>,
+): List<QueueItemUi> = queueIds.map { id -> itemsById[id] ?: unresolvedQueueItem(id) }
+
+private fun unresolvedQueueItem(id: String): QueueItemUi =
+    QueueItemUi(
+        id = id,
+        title = "",
+        imageUrl = null,
+    )

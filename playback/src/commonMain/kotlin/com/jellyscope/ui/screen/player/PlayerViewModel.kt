@@ -288,12 +288,12 @@ class PlayerViewModel(
     private val _selectedPlaybackTarget = MutableStateFlow(PlayerPlaybackTarget(itemId, offlineDownloadId))
     val selectedPlaybackTarget: StateFlow<PlayerPlaybackTarget> = _selectedPlaybackTarget.asStateFlow()
     private var selectedPlaybackGeneration = 0L
-    private var queueIds = normalizedQueue(initialItemId = itemId, queue = if (isKidsSingleAsset) emptyList() else queue)
-    private val queueIdentity: String
-        get() = queueIds.joinToString(separator = "\u001f")
+    private var queueState =
+        PlayerQueueState(
+            ids = normalizedQueue(initialItemId = itemId, queue = if (isKidsSingleAsset) emptyList() else queue),
+        )
     private var currentItemId = itemId
     private var currentStartPositionTicks = startPositionTicks
-    private var currentQueueIndex = queueIds.indexOf(itemId).takeIf { index -> index >= 0 } ?: 0
     private var playSessionId = deviceInfoProvider.newDeviceId()
     private var plan: PlaybackPlan? = null
     private var installedPlan: PlaybackPlan? = null
@@ -345,7 +345,6 @@ class PlayerViewModel(
     private var subtitleStyle: SubtitleStyle = SubtitleStyle()
     private var resizeMode: PlayerResizeMode = PlayerResizeMode.Fit
     private var metadata = PlayerMediaMetadata()
-    private var playlist: PlaylistUi? = null
     private var requestedAudioStreamIndex: Int? = null
     private var installedAudioStreamIndex: Int? = null
     private var audioActivationRequestId = 0L
@@ -661,10 +660,7 @@ class PlayerViewModel(
             seekTo(0L)
             return
         }
-        val previousIndex =
-            (currentQueueIndex - 1)
-                .takeIf { index -> queueIds.size > 1 && index in queueIds.indices }
-                ?: return
+        val previousIndex = queueState.previousIndex ?: return
         // Only an actual queue start needs full start admission; seekTo applies its own guards.
         if (!canAcceptPlaybackStart()) return
         stillWatchingState = stillWatchingState.resetForManualNavigation()
@@ -1105,9 +1101,7 @@ class PlayerViewModel(
         mediaSegments = emptyList()
         trickplay = null
         trickplayByMediaSourceId = emptyMap()
-        playlist = null
-        queueIds = listOf(normalizedItemId)
-        currentQueueIndex = 0
+        queueState = PlayerQueueState(ids = listOf(normalizedItemId))
         reduce(PlayerChange.Loading)
 
         queueSwitchJob =
@@ -1220,7 +1214,7 @@ class PlayerViewModel(
 
     private fun playQueueItem(index: Int) {
         if (isKidsSingleAsset || !canAcceptPlaybackStart()) return
-        if (queueIds.size <= 1 || index !in queueIds.indices) {
+        if (!queueState.canSelect(index)) {
             return
         }
         stillWatchingState = stillWatchingState.resetForManualNavigation()
@@ -1310,23 +1304,12 @@ class PlayerViewModel(
     }
 
     private fun shuffleQueue() {
-        if (isKidsSingleAsset) return
-        if (queueIds.size <= 1) {
-            return
-        }
+        if (isKidsSingleAsset || queueState.ids.size <= 1) return
         invalidateBackendSwitch()
-        val currentId = currentItemId
-        val existingItemsById = playlist?.items.orEmpty().associateBy { item -> item.id }
-        queueIds = listOf(currentId) + queueIds.filterNot { id -> id == currentId }.shuffled()
-        currentQueueIndex = 0
-        playlist =
-            playlist?.copy(
-                items =
-                    queueProjection.queueItems(queueIds, existingItemsById),
-                currentIndex = currentQueueIndex,
-            )
+        val existingItemsById = queueState.itemsById()
+        queueState = queueState.shuffled(currentItemId, existingItemsById)
         publishContent()
-        if (queueIds.any { id -> id !in existingItemsById }) {
+        if (queueState.ids.any { id -> id !in existingItemsById }) {
             fetchPlaylistMetadata()
         }
     }
@@ -1449,7 +1432,7 @@ class PlayerViewModel(
                 playbackSpeed = playbackSpeed,
                 subtitleStyle = subtitleStyle,
                 resizeMode = resizeMode,
-                queueIdentity = queueIdentity,
+                queueIdentity = queueState.identity,
                 targetBackend = targetBackend,
                 defaultBackend = policy.concreteDefaultBackend,
                 planReportingAuthority = planReportingAuthority,
@@ -2796,8 +2779,7 @@ class PlayerViewModel(
         activePlaybackPreferences = launchContext.playbackPreferences
         currentItemId = itemId
         currentStartPositionTicks = startPositionTicks
-        queueIds = listOf(itemId)
-        currentQueueIndex = 0
+        queueState = PlayerQueueState(ids = listOf(itemId), playlist = queueState.playlist)
         activePlaybackTimelineFacts = offlineProjection.timelineFacts
         chapters = offlineProjection.chapters
         trickplay = null
@@ -4026,7 +4008,7 @@ class PlayerViewModel(
             backendSwitchGeneration == switch.generation &&
             playbackLaunchGeneration == switch.launchGeneration &&
             currentItemId == switch.itemId &&
-            queueIdentity == switch.queueIdentity &&
+            queueState.identity == switch.queueIdentity &&
             planReportingAuthority == switch.planReportingAuthority &&
             !queueSwitchInFlight
 
@@ -4621,8 +4603,7 @@ class PlayerViewModel(
         }
 
         val completed = enrichedPlaybackState.status == PlaybackStatus.Completed
-        val hasNextQueueItem = currentQueueIndex < queueIds.lastIndex
-        if (completed && hasNextQueueItem) {
+        if (completed && queueState.nextIndex != null) {
             reportPlaybackState(enrichedPlaybackState)
             if (lastStatus != PlaybackStatus.Completed) {
                 playbackReportingCoordinator.stop(enrichedPlaybackState.positionMs, completed = true)
@@ -6166,7 +6147,7 @@ class PlayerViewModel(
                 inheritedQualityPolicy = activePlaybackPreferences.effectiveDefaultQualityPolicy(backend),
                 inheritedQualityUsesVlcSetting = activePlaybackPreferences.usesVlcDefaultQuality(backend),
                 pickerVisible = pickerVisible,
-                playlist = if (isKidsSingleAsset) null else playlist,
+                playlist = if (isKidsSingleAsset) null else queueState.playlist,
                 chapters = chapters,
                 mediaSegments = mediaSegments,
                 currentSegment = enrichedPlaybackState.currentSegment,
@@ -6211,7 +6192,7 @@ class PlayerViewModel(
         AutoplayPolicySnapshot(
             enabled = activePlaybackPreferences.autoPlayNext,
             delayMs = activePlaybackPreferences.autoPlayNextDelaySeconds * 1_000L,
-            queueIdentity = queueIdentity,
+            queueIdentity = queueState.identity,
             itemId = upNext?.itemId.orEmpty(),
             playbackGeneration = autoplayGeneration,
         )
@@ -6473,7 +6454,7 @@ class PlayerViewModel(
     private fun upNextFor(playbackState: PlaybackState): UpNextInfo? =
         queueProjection.upNextFor(
             playbackState = playbackState,
-            playlist = playlist,
+            playlist = queueState.playlist,
             mediaSegments = mediaSegments,
         )
 
@@ -6562,20 +6543,20 @@ class PlayerViewModel(
         if (expectedGeneration != null && expectedGeneration != autoplayGeneration) {
             return false
         }
-        val nextIndex = nextQueueIndex() ?: return false
+        val nextIndex = queueState.nextIndex ?: return false
 
         if (auto) {
-            if (!activePlaybackPreferences.stillWatchingPrompt) {
-                stillWatchingState = stillWatchingState.resetForDisabledPreference()
-            } else {
-                val advance = stillWatchingState.automaticAdvance(nextIndex)
-                stillWatchingState = advance.state
-                if (advance is PlayerStillWatchingAutomaticAdvance.PromptBlocked) {
-                    if (state.value is PlayerUiState.Content) {
-                        publishContent()
-                    }
-                    return false
+            val advance =
+                stillWatchingState.automaticAdvance(
+                    nextQueueIndex = nextIndex,
+                    promptEnabled = activePlaybackPreferences.stillWatchingPrompt,
+                )
+            stillWatchingState = advance.state
+            if (advance is PlayerStillWatchingAutomaticAdvance.PromptBlocked) {
+                if (state.value is PlayerUiState.Content) {
+                    publishContent()
                 }
+                return false
             }
         } else {
             stillWatchingState = stillWatchingState.resetForManualNavigation()
@@ -6590,10 +6571,6 @@ class PlayerViewModel(
         return true
     }
 
-    private fun nextQueueIndex(): Int? =
-        (currentQueueIndex + 1)
-            .takeIf { index -> queueIds.size > 1 && index in queueIds.indices }
-
     // Callers check start admission before their own mutations; only an explicit start reopens recovery.
     private fun startQueueSwitch(
         index: Int,
@@ -6602,7 +6579,7 @@ class PlayerViewModel(
     ) {
         seekReplacement = SeekReplacementState()
 
-        if (queueIds.size <= 1 || index !in queueIds.indices) {
+        if (!queueState.canSelect(index)) {
             return
         }
         if (explicitPlaybackAction) recoveryClosedByStop = false
@@ -6633,10 +6610,9 @@ class PlayerViewModel(
         // Stop immediately while the next item is planned.
         playerController.stop()
         playbackReportingCoordinator.stopNow(positionMs = stopPositionMs)
-        currentQueueIndex = index
-        playlist = playlist?.copy(currentIndex = index)
+        queueState = queueState.select(index)
         startPlaybackForItem(
-            itemId = queueIds[index],
+            itemId = queueState.ids[index],
             requestedMediaSourceId = null,
             requestedAudioStreamIndex = null,
             requestedSubtitleSelection = SubtitleSelectionIntent.Unspecified,
@@ -6651,7 +6627,7 @@ class PlayerViewModel(
         if (item.kind != MediaKind.Episode) {
             return
         }
-        if (queueIds.isNotEmpty()) {
+        if (queueState.ids.isNotEmpty()) {
             return
         }
 
@@ -6674,7 +6650,7 @@ class PlayerViewModel(
                         initialItemId = sourceItemId,
                         queue = derivedQueue.map { episode -> episode.id },
                     )
-                if (currentItemId != sourceItemId || queueIds.isNotEmpty() || derivedIds.isEmpty()) {
+                if (currentItemId != sourceItemId || queueState.ids.isNotEmpty() || derivedIds.isEmpty()) {
                     return@launch
                 }
 
@@ -6685,39 +6661,23 @@ class PlayerViewModel(
                         queueProjection.queueItemsForMediaItems(derivedIds, itemsById)
                     }
                 // Do not overwrite a queue installed during the off-Main build.
-                if (currentItemId != sourceItemId || queueIds.isNotEmpty()) {
-                    return@launch
-                }
-                queueIds = derivedIds
-                currentQueueIndex = 0
-                playlist = PlaylistUi(items = resolvedItems, currentIndex = currentQueueIndex)
+                if (currentItemId != sourceItemId) return@launch
+                queueState = queueState.withDerivedEpisodes(derivedIds, resolvedItems) ?: return@launch
                 publishContent()
             }
     }
 
     private fun fetchPlaylistMetadata() {
-        if (disposed || isKidsSingleAsset || queueIds.size <= 1 || playlistMetadataJob?.isActive == true) return
+        if (disposed || isKidsSingleAsset || queueState.ids.size <= 1 || playlistMetadataJob?.isActive == true) return
 
         val job =
             viewModelScope.launch(start = CoroutineStart.LAZY) {
                 val owner = coroutineContext[Job]
                 try {
-                    val resolvedItemsById = queueProjection.resolveQueueItems(queueIds)
+                    val resolvedItemsById = queueProjection.resolveQueueItems(queueState.ids)
                     if (!isActive || disposed || playlistMetadataJob !== owner) return@launch
                     // A shuffle keeps the same request but owns the new order and current index.
-                    val existingItemsById = playlist?.items.orEmpty().associateBy { item -> item.id }
-                    val appliedQueueIds = queueIds
-                    playlist =
-                        PlaylistUi(
-                            items =
-                                queueProjection.queueItems(
-                                    queueIds = appliedQueueIds,
-                                    itemsById = existingItemsById + resolvedItemsById,
-                                ),
-                            currentIndex =
-                                currentQueueIndex.takeIf { index -> index in appliedQueueIds.indices }
-                                    ?: 0,
-                        )
+                    queueState = queueState.withMetadata(resolvedItemsById)
                     publishContent()
                 } finally {
                     if (playlistMetadataJob === owner) playlistMetadataJob = null

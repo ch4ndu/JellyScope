@@ -32,6 +32,11 @@ owns Compose presentation. Its offline projection resolves retained tracks and
 builds replacement plans. The player host validates the active download and
 selection before applying a replacement. Root DI binds implementations.
 
+Compose keeps queue order, the current index and playlist rows together in
+`PlayerQueueState`. Late metadata fills rows by ID in the current order.
+Each host checks its own countdown and queue identity before asking
+`PlayerStillWatchingState` whether to advance or show the prompt.
+
 ## 2. End-to-end decision pipeline
 
 1. Pin a concrete backend before PlaybackInfo. Compose production starts with

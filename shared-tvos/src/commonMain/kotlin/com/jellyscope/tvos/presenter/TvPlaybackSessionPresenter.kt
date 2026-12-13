@@ -2492,18 +2492,13 @@ class TvPlaybackSessionPresenter(
     }
 
     private fun advanceAfterCountdown(nextIndex: Int) {
-        if (!preferences.stillWatchingPrompt) {
-            stillWatchingState = stillWatchingState.resetForDisabledPreference()
-            switchToQueueIndex(index = nextIndex, stopAlreadyReported = true)
-            return
-        }
-        when (val advance = stillWatchingState.automaticAdvance(nextIndex)) {
+        val advance = stillWatchingState.automaticAdvance(nextIndex, promptEnabled = preferences.stillWatchingPrompt)
+        stillWatchingState = advance.state
+        when (advance) {
             is PlayerStillWatchingAutomaticAdvance.Allowed -> {
-                stillWatchingState = advance.state
                 switchToQueueIndex(index = nextIndex, stopAlreadyReported = true)
             }
             is PlayerStillWatchingAutomaticAdvance.PromptBlocked -> {
-                stillWatchingState = advance.state
                 publish(playerController.playbackState.value, retainCompletedHost = true)
             }
         }

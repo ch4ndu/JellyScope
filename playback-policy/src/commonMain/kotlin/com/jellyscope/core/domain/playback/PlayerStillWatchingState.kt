@@ -2,11 +2,27 @@
 
 package com.jellyscope.core.domain.playback
 
+import kotlin.experimental.ExperimentalObjCRefinement
+import kotlin.native.HiddenFromObjC
+
 data class PlayerStillWatchingState(
     val consecutiveAutoplayCount: Int = 0,
     val isPromptVisible: Boolean = false,
     val pendingQueueIndex: Int? = null,
 ) {
+    /** Disabling the prompt resets the count without dismissing an existing prompt. */
+    @OptIn(ExperimentalObjCRefinement::class)
+    @HiddenFromObjC
+    fun automaticAdvance(
+        nextQueueIndex: Int,
+        promptEnabled: Boolean,
+    ): PlayerStillWatchingAutomaticAdvance =
+        if (promptEnabled) {
+            automaticAdvance(nextQueueIndex)
+        } else {
+            PlayerStillWatchingAutomaticAdvance.Allowed(resetForDisabledPreference())
+        }
+
     fun automaticAdvance(nextQueueIndex: Int): PlayerStillWatchingAutomaticAdvance {
         if (isPromptVisible) {
             return PlayerStillWatchingAutomaticAdvance.PromptBlocked(
