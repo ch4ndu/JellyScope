@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class MpvTrackResolutionDiagnosticTest {
     @Test
@@ -64,6 +65,8 @@ class MpvTrackResolutionDiagnosticTest {
             Thread.sleep(300L)
 
             assertEquals(1, mappingLogs.size)
+            val fields = mappingLogs.single().split(' ')
+            assertTrue(fields.containsAll(listOf("candidateCount=2", "mappingResult=active", "mappingReason=stableidentity")))
         } finally {
             controller.release()
             scope.cancel()
@@ -115,7 +118,7 @@ private class DiagnosticLibMpv : LibMpv {
             "time-pos" -> data.setDouble(0L, 0.0)
             "duration" -> data.setDouble(0L, 60.0)
             "demuxer-cache-time" -> data.setDouble(0L, 5.0)
-            "track-list/count" -> data.setLong(0L, 1L)
+            "track-list/count" -> data.setLong(0L, 2L)
             "track-list/0/id" -> data.setLong(0L, AUDIO_SELECTOR_ID)
             "track-list/0/ff-index" -> data.setLong(0L, diagnosticTarget.streamIndex.toLong())
             "aid" -> data.setLong(0L, selectedAudioId.get())
@@ -141,6 +144,7 @@ private class DiagnosticLibMpv : LibMpv {
                 "track-list/0/codec" -> "aac"
                 "track-list/0/lang" -> "eng"
                 "track-list/0/title" -> "English"
+                "track-list/1/type" -> "AUDIO" // Embedded even with the external flag and selector ID absent.
                 else -> return null
             }
         return Memory((value.encodeToByteArray().size + 1).toLong()).also { memory ->

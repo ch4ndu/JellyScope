@@ -915,6 +915,7 @@ internal class AndroidMpvPlayerController(
 
     override fun selectEmbeddedAudio(selection: EmbeddedAudioSelection) {
         if (releasedFlag.get()) return warnReleased(PlayerOperation.SelectEmbeddedAudio)
+        if (pendingAudioSelection?.target != selection.target) pendingAudioSelectorId = null
         pendingAudioSelection = selection
         audioActivationConfirmation.begin(selection.target)
         applyPendingAudioSelection()
@@ -2305,12 +2306,7 @@ internal class AndroidMpvPlayerController(
     private fun applyPendingAudioSelection() {
         if (!lifecycle.state.loaded) return
         val selection = pendingAudioSelection ?: return
-        val candidateCount =
-            trackDescriptors.count { descriptor ->
-                !descriptor.external &&
-                    descriptor.type.equals(MPV_TRACK_TYPE_AUDIO, true)
-            }
-        val resolution = resolveMpvTrackDescriptor(selection.descriptor, trackDescriptors, MPV_TRACK_TYPE_AUDIO)
+        val (candidateCount, resolution) = resolveMpvTrackDescriptor(selection.descriptor, trackDescriptors, MPV_TRACK_TYPE_AUDIO)
         logMpvTrackResolution(
             trackKind = PlaybackDiagnosticTrackKind.Audio,
             operation = PlayerOperation.SelectEmbeddedAudio,
@@ -2351,12 +2347,7 @@ internal class AndroidMpvPlayerController(
         if (!lifecycle.state.loaded) return
         val selection = pendingSubtitleSelection ?: return
         if (rejectDirectOutputSubtitle(selection.target)) return
-        val candidateCount =
-            trackDescriptors.count { descriptor ->
-                !descriptor.external &&
-                    descriptor.type.equals(MPV_TRACK_TYPE_SUBTITLE, true)
-            }
-        val resolution = resolveMpvTrackDescriptor(selection.descriptor, trackDescriptors, MPV_TRACK_TYPE_SUBTITLE)
+        val (candidateCount, resolution) = resolveMpvTrackDescriptor(selection.descriptor, trackDescriptors, MPV_TRACK_TYPE_SUBTITLE)
         logMpvTrackResolution(
             trackKind = PlaybackDiagnosticTrackKind.Subtitle,
             operation = PlayerOperation.SelectEmbeddedSubtitle,

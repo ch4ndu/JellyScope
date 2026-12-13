@@ -10,7 +10,7 @@ import kotlin.test.assertEquals
 class MpvTrackResolutionTest {
     @Test
     fun candidatesAreScopedToTheRequestedTrackType() {
-        val resolution =
+        val (_, resolution) =
             resolveMpvTrackDescriptor(
                 descriptor(streamIndex = 50, ordinal = 0),
                 listOf(
@@ -26,7 +26,7 @@ class MpvTrackResolutionTest {
 
     @Test
     fun exactFfIndexUsesActualMpvSelectorId() {
-        val resolution =
+        val (_, resolution) =
             resolveMpvTrackDescriptor(
                 descriptor(streamIndex = 7, ordinal = 0),
                 listOf(track(selectorId = 41, ffIndex = 2), track(selectorId = 99, ffIndex = 7)),
@@ -39,7 +39,7 @@ class MpvTrackResolutionTest {
 
     @Test
     fun externalTracksDoNotShiftEmbeddedOrdinal() {
-        val resolution =
+        val (_, resolution) =
             resolveMpvTrackDescriptor(
                 descriptor(streamIndex = 50, ordinal = 1, language = "jpn"),
                 listOf(
@@ -55,7 +55,7 @@ class MpvTrackResolutionTest {
 
     @Test
     fun duplicateMetadataIsAmbiguousWhenOrdinalConflicts() {
-        val resolution =
+        val (_, resolution) =
             resolveMpvTrackDescriptor(
                 descriptor(streamIndex = 50, ordinal = 0, language = "jpn"),
                 listOf(
@@ -72,7 +72,7 @@ class MpvTrackResolutionTest {
 
     @Test
     fun subtitleAndAudioCodecAliasesResolveAsFamilies() {
-        val subtitle =
+        val (_, subtitle) =
             resolveMpvTrackDescriptor(
                 descriptor(streamIndex = 50, ordinal = 0, codec = "srt"),
                 listOf(track(selectorId = 8, ffIndex = null, codec = "subrip", type = MPV_TRACK_TYPE_SUBTITLE)),
@@ -81,13 +81,13 @@ class MpvTrackResolutionTest {
         // Audio codec identity is family-based since the eac3-joc fix: an
         // mp4a codec-string candidate matches an "aac" descriptor while a
         // genuinely different family still conflicts.
-        val audioAlias =
+        val (_, audioAlias) =
             resolveMpvTrackDescriptor(
                 descriptor(streamIndex = 50, ordinal = 0, codec = "aac"),
                 listOf(track(selectorId = 12, ffIndex = null, codec = "mp4a.40.2")),
                 MPV_TRACK_TYPE_AUDIO,
             )
-        val audioConflict =
+        val (_, audioConflict) =
             resolveMpvTrackDescriptor(
                 descriptor(streamIndex = 50, ordinal = 0, codec = "aac"),
                 listOf(track(selectorId = 12, ffIndex = null, codec = "ac3")),
@@ -103,7 +103,7 @@ class MpvTrackResolutionTest {
 
     @Test
     fun audioLabelMappingRemainsLiteral() {
-        val resolution =
+        val (_, resolution) =
             resolveMpvTrackDescriptor(
                 descriptor(streamIndex = 50, ordinal = 0, label = "English AAC 5.1"),
                 listOf(track(selectorId = 8, ffIndex = null, label = "English Stereo")),

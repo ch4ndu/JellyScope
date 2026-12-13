@@ -5,6 +5,7 @@ package com.jellyscope.core.playback
 import com.jellyscope.core.data.local.DesktopPlayerVolumeStore
 import com.jellyscope.core.data.local.SerializedLatestValueWriter
 import com.jellyscope.core.domain.model.Session
+import com.jellyscope.core.domain.playback.AudioActivationState
 import com.jellyscope.core.domain.playback.AudioActivationTarget
 import com.jellyscope.core.domain.playback.EmbeddedAudioSelection
 import com.jellyscope.core.domain.playback.EmbeddedSubtitleSelection
@@ -454,10 +455,18 @@ class MpvPlayerControllerHardeningTest {
 
             assertTrue(lib.propertyWrites.contains("property:aid:${audioTrack.id}"))
             assertTrue(lib.propertyWrites.contains("property:sid:${subtitleTrack.id}"))
+            assertEquals(AudioActivationState.Active(audioSelection.target), controller.playbackState.value.audioActivation)
             assertEquals(
                 SubtitleActivationState.Pending(subtitleTarget),
                 controller.playbackState.value.subtitleActivation,
             )
+
+            val replacement = audioSelection.target.copy(requestId = 12L, streamIndex = 8)
+            controller.selectEmbeddedAudio(
+                EmbeddedAudioSelection(replacement, audioSelection.descriptor.copy(jellyfinStreamIndex = 8, codec = "ac3")),
+            )
+            controller.pause()
+            assertEquals(AudioActivationState.Pending(replacement), controller.playbackState.value.audioActivation)
         }
     }
 

@@ -11,6 +11,7 @@ import com.jellyscope.core.domain.model.PlaybackTimingKind
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.model.accountIdentity
 import com.jellyscope.core.domain.playback.AudioActivationState
+import com.jellyscope.core.domain.playback.AudioActivationTarget
 import com.jellyscope.core.domain.playback.DiagnosticReason
 import com.jellyscope.core.domain.playback.DroppedFrameMeasurement
 import com.jellyscope.core.domain.playback.EmbeddedAudioSelection
@@ -300,10 +301,10 @@ class MpvPlayerController private constructor(
     private var pendingEmbeddedSubtitleSelection: EmbeddedSubtitleSelection? = null
 
     @Volatile
-    private var resolvedAudioSelectorId: Long? = null
+    private var resolvedAudioSelector: ResolvedSelector<AudioActivationTarget>? = null
 
     @Volatile
-    private var resolvedSubtitleSelectorId: Long? = null
+    private var resolvedSubtitleSelector: ResolvedSelector<SubtitleActivationTarget>? = null
 
     @Volatile
     private var expectedSubtitleTarget: SubtitleActivationTarget? = null
@@ -386,6 +387,12 @@ class MpvPlayerController private constructor(
     // Retaining outcomes is safe because activation request ids increase monotonically, so a new
     // session's key cannot collide with the previous session's key.
     private val trackResolutionDiagnostics = TrackResolutionDiagnosticGate()
+
+    // A resolution can finish after its request has been replaced. Publish the owner and ID together.
+    private class ResolvedSelector<T>(
+        val target: T,
+        val id: Long,
+    )
 
     private data class PendingPrepareIntent(
         val generation: Long,
@@ -748,6 +755,7 @@ class MpvPlayerController private constructor(
         }
 
     override fun selectEmbeddedAudio(selection: EmbeddedAudioSelection) {
+        if (pendingEmbeddedAudioSelection?.target != selection.target) resolvedAudioSelector = null
         pendingEmbeddedAudioSelection = selection
         if ((_playbackState.value.audioActivation as? AudioActivationState.Pending)?.target != selection.target) {
             audioActivationConfirmation.begin(selection.target)
@@ -762,11 +770,11 @@ class MpvPlayerController private constructor(
             }
             lastPlan = plan.withLocalSubtitleTarget(selection?.target)
         }
+        if (selection == null || pendingEmbeddedSubtitleSelection?.target != selection.target) resolvedSubtitleSelector = null
         pendingEmbeddedSubtitleSelection = selection
         pendingSubtitleSelectionWasSet = true
         if (selection == null) {
             expectedSubtitleTarget = null
-            resolvedSubtitleSelectorId = null
             withEngineLease { active ->
                 active.lib.mpv_set_property_string(active.ctx, "sid", "no")
             }
@@ -879,8 +887,8 @@ class MpvPlayerController private constructor(
             pendingEmbeddedAudioSelection = null
             pendingEmbeddedSubtitleSelection = null
             pendingSubtitleSelectionWasSet = false
-            resolvedAudioSelectorId = null
-            resolvedSubtitleSelectorId = null
+            resolvedAudioSelector = null
+            resolvedSubtitleSelector = null
             audioActivationConfirmation.clear()
             _playbackState.update { current ->
                 current.copy(
@@ -962,8 +970,8 @@ class MpvPlayerController private constructor(
         pendingEmbeddedSubtitleSelection = null
         pendingSubtitleSelectionWasSet = false
         pendingSeekPositionMs = null
-        resolvedAudioSelectorId = null
-        resolvedSubtitleSelectorId = null
+        resolvedAudioSelector = null
+        resolvedSubtitleSelector = null
         expectedSubtitleTarget = null
         audioActivationConfirmation.clear()
         externalSubtitleCommandAccepted = false
@@ -1811,8 +1819,8 @@ class MpvPlayerController private constructor(
         pendingEmbeddedAudioSelection = null
         pendingEmbeddedSubtitleSelection = null
         pendingSubtitleSelectionWasSet = false
-        resolvedAudioSelectorId = null
-        resolvedSubtitleSelectorId = null
+        resolvedAudioSelector = null
+        resolvedSubtitleSelector = null
         expectedSubtitleTarget = plan.subtitleActivationTarget
         val initialAudioActivation = initialAudioActivationFor(plan)
         initialAudioGate = initialAudioActivation is InitialAudioActivation.AwaitNativeMapping
@@ -2932,8 +2940,7 @@ class MpvPlayerController private constructor(
 
         val pendingAudioSelectorId =
             pendingEmbeddedAudioSelection?.let { selection ->
-                val candidateCount = mpvEmbeddedTrackCount(MPV_TRACK_TYPE_AUDIO)
-                val resolution = resolveMpvTrack(selection.descriptor, MPV_TRACK_TYPE_AUDIO)
+                val (candidateCount, resolution) = resolveMpvTrack(selection.descriptor, MPV_TRACK_TYPE_AUDIO)
                 logTrackResolution(
                     kind = PlaybackDiagnosticTrackKind.Audio,
                     target = selection.target,
@@ -2943,7 +2950,7 @@ class MpvPlayerController private constructor(
                 resolution.candidate
                     ?.selectorId
                     ?.takeIf { resolution.result == NativeTrackMappingResult.Active }
-                    ?.also { selectorId -> resolvedAudioSelectorId = selectorId }
+                    ?.also { selectorId -> resolvedAudioSelector = ResolvedSelector(selection.target, selectorId) }
             }
         val firstAudioId =
             tracks
@@ -3313,8 +3320,7 @@ class MpvPlayerController private constructor(
         if (!loaded.get()) return
         val selection = pendingEmbeddedSubtitleSelection ?: return
         if (expectedSubtitleTarget != selection.target) return
-        val candidateCount = mpvEmbeddedTrackCount(MPV_TRACK_TYPE_SUBTITLE)
-        val resolution = resolveMpvTrack(selection.descriptor, MPV_TRACK_TYPE_SUBTITLE)
+        val (candidateCount, resolution) = resolveMpvTrack(selection.descriptor, MPV_TRACK_TYPE_SUBTITLE)
         logTrackResolution(
             kind = PlaybackDiagnosticTrackKind.Subtitle,
             target = selection.target,
@@ -3324,7 +3330,7 @@ class MpvPlayerController private constructor(
         when (resolution.result) {
             NativeTrackMappingResult.Active -> {
                 val selectorId = resolution.candidate?.selectorId ?: return
-                resolvedSubtitleSelectorId = selectorId
+                resolvedSubtitleSelector = ResolvedSelector(selection.target, selectorId)
                 active.lib.mpv_set_property_string(active.ctx, "sid", selectorId.toString())
             }
             NativeTrackMappingResult.Ambiguous,
@@ -3344,8 +3350,7 @@ class MpvPlayerController private constructor(
     private fun applyPendingEmbeddedAudioSelection(active: ActiveMpv) {
         if (!loaded.get()) return
         val selection = pendingEmbeddedAudioSelection ?: return
-        val candidateCount = mpvEmbeddedTrackCount(MPV_TRACK_TYPE_AUDIO)
-        val resolution = resolveMpvTrack(selection.descriptor, MPV_TRACK_TYPE_AUDIO)
+        val (candidateCount, resolution) = resolveMpvTrack(selection.descriptor, MPV_TRACK_TYPE_AUDIO)
         logTrackResolution(
             kind = PlaybackDiagnosticTrackKind.Audio,
             target = selection.target,
@@ -3355,7 +3360,7 @@ class MpvPlayerController private constructor(
         when (resolution.result) {
             NativeTrackMappingResult.Active -> {
                 val selectorId = resolution.candidate?.selectorId ?: return
-                resolvedAudioSelectorId = selectorId
+                resolvedAudioSelector = ResolvedSelector(selection.target, selectorId)
                 active.lib.mpv_set_property_string(active.ctx, "aid", selectorId.toString())
             }
             NativeTrackMappingResult.Ambiguous,
@@ -3368,13 +3373,17 @@ class MpvPlayerController private constructor(
     }
 
     private fun updateAudioActivation() {
-        val selection = pendingEmbeddedAudioSelection ?: return
-        val selectorId = resolvedAudioSelectorId
-        if (selectorId != null && readInt64Property("aid") == selectorId) {
-            initialAudioGate = false
-            audioActivationConfirmation.confirm(selection.target)
+        val target = pendingEmbeddedAudioSelection?.target ?: return
+        val selector = resolvedAudioSelector
+        if (
+            selector != null &&
+            selector.target == target &&
+            readInt64Property("aid") == selector.id &&
+            pendingEmbeddedAudioSelection?.target == target
+        ) {
+            audioActivationConfirmation.confirm(target)
         } else if (loaded.get()) {
-            audioActivationConfirmation.armTimeout(selection.target, mpvEmbeddedTrackCount(MPV_TRACK_TYPE_AUDIO))
+            audioActivationConfirmation.armTimeout(target, mpvEmbeddedTrackCount(MPV_TRACK_TYPE_AUDIO))
         }
     }
 
@@ -3399,10 +3408,12 @@ class MpvPlayerController private constructor(
                 LocalSubtitleKind.EmbeddedBitmap,
                 LocalSubtitleKind.HlsText,
                 -> {
-                    val selection = pendingEmbeddedSubtitleSelection?.takeIf { pending -> pending.target == target }
-                    selection != null &&
-                        resolvedSubtitleSelectorId != null &&
-                        readInt64Property("sid") == resolvedSubtitleSelectorId
+                    val selector = resolvedSubtitleSelector
+                    pendingEmbeddedSubtitleSelection?.target == target &&
+                        selector != null &&
+                        selector.target == target &&
+                        readInt64Property("sid") == selector.id &&
+                        expectedSubtitleTarget == target
                 }
                 LocalSubtitleKind.ExternalText ->
                     hasAcceptedExternalSubtitleCommand(target) && selectedExternalSubtitleMatches(target)
@@ -3420,31 +3431,41 @@ class MpvPlayerController private constructor(
     private fun resolveMpvTrack(
         descriptor: com.jellyscope.core.domain.playback.PlannedEmbeddedTrack,
         type: String,
-    ): NativeTrackResolution<MpvTrackDescriptor> {
+    ): MpvTrackResolution {
         val trackCount = readInt64Property("track-list/count")?.toInt()?.coerceAtLeast(0) ?: 0
+        var missingSelectorCount = 0
         val tracks =
             (0 until trackCount).mapNotNull { index ->
-                val selectorId = readInt64Property("track-list/$index/id") ?: return@mapNotNull null
+                if (!isEmbeddedTrack(index, type)) return@mapNotNull null
+                val selectorId = readInt64Property("track-list/$index/id")
+                if (selectorId == null) {
+                    missingSelectorCount++
+                    return@mapNotNull null
+                }
                 MpvTrackDescriptor(
                     selectorId = selectorId,
-                    type = readStringProperty("track-list/$index/type"),
-                    external = readFlagProperty("track-list/$index/external") == true,
+                    type = type,
+                    external = false,
                     ffIndex = readInt64Property("track-list/$index/ff-index")?.toInt(),
                     codec = readStringProperty("track-list/$index/codec"),
                     language = readStringProperty("track-list/$index/lang"),
                     label = readStringProperty("track-list/$index/title"),
                 )
             }
-        return resolveMpvTrackDescriptor(descriptor, tracks, type)
+        return resolveMpvTrackDescriptor(descriptor, tracks, type, missingSelectorCount)
     }
 
     private fun mpvEmbeddedTrackCount(type: String): Int {
         val trackCount = readInt64Property("track-list/count")?.toInt()?.coerceAtLeast(0) ?: return 0
-        return (0 until trackCount).count { index ->
-            readStringProperty("track-list/$index/type").equals(type, ignoreCase = true) &&
-                readFlagProperty("track-list/$index/external") != true
-        }
+        return (0 until trackCount).count { index -> isEmbeddedTrack(index, type) }
     }
+
+    private fun isEmbeddedTrack(
+        index: Int,
+        type: String,
+    ): Boolean =
+        readStringProperty("track-list/$index/type").equals(type, ignoreCase = true) &&
+            readFlagProperty("track-list/$index/external") != true
 
     private fun selectedExternalSubtitleMatches(target: SubtitleActivationTarget): Boolean {
         val expectedTitle =

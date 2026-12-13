@@ -212,9 +212,21 @@ class AndroidMpvPlayerControllerTest {
             controller.selectEmbeddedAudio(EmbeddedAudioSelection(target, track))
             runCurrent()
             assertEquals(AudioActivationState.Pending(target), controller.playbackState.value.audioActivation)
+            engine.emit(AndroidMpvEvent.PropertyString("track-list", "[]"))
             engine.emit(AndroidMpvEvent.PropertyLong("aid", 4L))
             runCurrent()
             assertEquals(AudioActivationState.Active(target), controller.playbackState.value.audioActivation)
+
+            val replacement = target.copy(requestId = 2L, streamIndex = 11)
+            controller.selectEmbeddedAudio(EmbeddedAudioSelection(replacement, track.copy(jellyfinStreamIndex = 11)))
+            engine.emit(AndroidMpvEvent.PropertyLong("aid", 4L))
+            runCurrent()
+            assertEquals(AudioActivationState.Pending(replacement), controller.playbackState.value.audioActivation)
+
+            engine.emit(AndroidMpvEvent.PropertyString("track-list", """[{"id":5,"type":"audio","ff-index":11}]"""))
+            engine.emit(AndroidMpvEvent.PropertyLong("aid", 5L))
+            runCurrent()
+            assertEquals(AudioActivationState.Active(replacement), controller.playbackState.value.audioActivation)
             controller.release()
         }
 

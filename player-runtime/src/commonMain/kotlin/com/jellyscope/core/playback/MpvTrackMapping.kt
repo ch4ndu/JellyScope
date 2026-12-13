@@ -4,7 +4,6 @@ package com.jellyscope.core.playback
 
 import com.jellyscope.core.domain.playback.EmbeddedTrackKind
 import com.jellyscope.core.domain.playback.NativeTrackCandidate
-import com.jellyscope.core.domain.playback.NativeTrackMappingResult
 import com.jellyscope.core.domain.playback.NativeTrackResolution
 import com.jellyscope.core.domain.playback.PlannedEmbeddedTrack
 import com.jellyscope.core.domain.playback.normalizeSubtitleFormat
@@ -22,38 +21,38 @@ internal data class MpvTrackDescriptor(
     val selected: Boolean = false,
 )
 
+internal data class MpvTrackResolution(
+    val candidateCount: Int,
+    val resolution: NativeTrackResolution<MpvTrackDescriptor>,
+)
+
 internal fun resolveMpvTrackDescriptor(
     descriptor: PlannedEmbeddedTrack,
     tracks: List<MpvTrackDescriptor>,
     type: String,
-): NativeTrackResolution<MpvTrackDescriptor> {
-    val embeddedTracks = tracks.filter { track -> !track.external && track.type.equals(type, ignoreCase = true) }
-    if (embeddedTracks.isEmpty()) return NativeTrackResolution(null, NativeTrackMappingResult.NotFound)
-
+    missingSelectorCount: Int = 0,
+): MpvTrackResolution {
     val trackKind =
         if (type.equals(MPV_TRACK_TYPE_SUBTITLE, ignoreCase = true)) {
             EmbeddedTrackKind.Subtitle
         } else {
             EmbeddedTrackKind.Audio
         }
-    return resolveEmbeddedTrack(
-        descriptor = descriptor,
-        orderedCandidates =
-            embeddedTracks.map { track ->
-                NativeTrackCandidate(
-                    value = track,
-                    stableSourceIndex = track.ffIndex,
-                    codec =
-                        if (trackKind == EmbeddedTrackKind.Subtitle) {
-                            normalizeSubtitleFormat(track.codec)
-                        } else {
-                            track.codec
-                        },
-                    language = track.language,
-                    label = track.label,
-                )
-            },
-        trackKind = trackKind,
+    val candidates =
+        tracks.mapNotNull { track ->
+            if (track.external || !track.type.equals(type, ignoreCase = true)) return@mapNotNull null
+            NativeTrackCandidate(
+                value = track,
+                stableSourceIndex = track.ffIndex,
+                codec = if (trackKind == EmbeddedTrackKind.Subtitle) normalizeSubtitleFormat(track.codec) else track.codec,
+                language = track.language,
+                label = track.label,
+            )
+        }
+    return MpvTrackResolution(
+        // Desktop counts embedded rows without a readable ID, but they occupy no selector ordinal.
+        candidateCount = candidates.size + missingSelectorCount,
+        resolution = resolveEmbeddedTrack(descriptor, candidates, trackKind),
     )
 }
 
