@@ -963,6 +963,9 @@ class AppleAVPlayerController(
         )
     }
 
+    private fun isStaleItemNotification(generation: Long): Boolean =
+        released || prepareGeneration.load() != generation || installedItemPrepareGeneration != generation
+
     private fun observeItemNotifications(item: AVPlayerItem) {
         val generation = prepareGeneration.load()
         notificationObservers +=
@@ -971,11 +974,7 @@ class AppleAVPlayerController(
                 `object` = item,
                 queue = NSOperationQueue.mainQueue,
             ) {
-                if (
-                    released || prepareGeneration.load() != generation || installedItemPrepareGeneration != generation
-                ) {
-                    return@addObserverForName
-                }
+                if (isStaleItemNotification(generation)) return@addObserverForName
                 logDiagnostic(PlaybackDiagnosticStage.NativePlayer, PlaybackDiagnosticEvent.Ended)
                 updateStateFromPlayer(statusOverride = PlaybackStatus.Completed)
             }
@@ -985,11 +984,7 @@ class AppleAVPlayerController(
                 `object` = item,
                 queue = NSOperationQueue.mainQueue,
             ) {
-                if (
-                    released || prepareGeneration.load() != generation || installedItemPrepareGeneration != generation
-                ) {
-                    return@addObserverForName
-                }
+                if (isStaleItemNotification(generation)) return@addObserverForName
                 val error = classifyPlaybackError(message = "AVPlayerItem failed while playing to end", item = item)
                 logDiagnostic(PlaybackDiagnosticStage.NativePlayer, PlaybackDiagnosticEvent.Failed, error = error)
                 logPlayerDiagnostics(reason = "failed-to-end-notification")
@@ -1004,11 +999,7 @@ class AppleAVPlayerController(
                 `object` = item,
                 queue = NSOperationQueue.mainQueue,
             ) {
-                if (
-                    released || prepareGeneration.load() != generation || installedItemPrepareGeneration != generation
-                ) {
-                    return@addObserverForName
-                }
+                if (isStaleItemNotification(generation)) return@addObserverForName
                 playbackStalled = true
                 logDiagnostic(PlaybackDiagnosticStage.NativePlayer, PlaybackDiagnosticEvent.Stalled)
                 logPlayerDiagnostics(reason = "stall-notification")
@@ -1034,11 +1025,7 @@ class AppleAVPlayerController(
                 `object` = item,
                 queue = NSOperationQueue.mainQueue,
             ) {
-                if (
-                    released || prepareGeneration.load() != generation || installedItemPrepareGeneration != generation
-                ) {
-                    return@addObserverForName
-                }
+                if (isStaleItemNotification(generation)) return@addObserverForName
                 logDiagnostic(PlaybackDiagnosticStage.NativePlayer, PlaybackDiagnosticEvent.ErrorLog)
                 logPlayerDiagnostics(reason = "new-error-log-entry")
                 updateStateFromPlayer()
@@ -1049,11 +1036,7 @@ class AppleAVPlayerController(
                 `object` = item,
                 queue = NSOperationQueue.mainQueue,
             ) {
-                if (
-                    released || prepareGeneration.load() != generation || installedItemPrepareGeneration != generation
-                ) {
-                    return@addObserverForName
-                }
+                if (isStaleItemNotification(generation)) return@addObserverForName
                 updateRuntimeDiagnostics(item)
             }
     }
