@@ -41,7 +41,7 @@ class DroppedFrameRateTest {
     fun theFirstPollOnlyEstablishesABaseline() {
         val poll = droppedFramePoll(previousCount = null, previousTimeMs = null, currentCount = 120L, nowMs = 1_000L)
 
-        assertNull(poll.ratePerSecond)
+        assertNull(poll.measurement)
         assertEquals(120L, poll.baselineCount)
         assertEquals(1_000L, poll.baselineTimeMs)
     }
@@ -50,7 +50,10 @@ class DroppedFrameRateTest {
     fun aSubsequentPollRatesTheDeltaOverItsOwnInterval() {
         val poll = droppedFramePoll(previousCount = 120L, previousTimeMs = 1_000L, currentCount = 130L, nowMs = 6_000L)
 
-        assertEquals(2.0, poll.ratePerSecond)
+        val measurement = assertNotNull(poll.measurement)
+        assertEquals(10L, measurement.droppedFrames)
+        assertEquals(5_000L, measurement.intervalMs)
+        assertEquals(2.0, measurement.ratePerSecond)
         assertEquals(130L, poll.baselineCount)
         assertEquals(6_000L, poll.baselineTimeMs)
     }
@@ -59,7 +62,7 @@ class DroppedFrameRateTest {
     fun anUnavailableCounterDropsTheBaselineEntirely() {
         val poll = droppedFramePoll(previousCount = 120L, previousTimeMs = 1_000L, currentCount = null, nowMs = 6_000L)
 
-        assertNull(poll.ratePerSecond)
+        assertNull(poll.measurement)
         assertNull(poll.baselineCount)
         assertNull(poll.baselineTimeMs)
     }
@@ -69,7 +72,7 @@ class DroppedFrameRateTest {
         // A fresh media item or a native reset rewinds lostPictures.
         val poll = droppedFramePoll(previousCount = 500L, previousTimeMs = 1_000L, currentCount = 3L, nowMs = 6_000L)
 
-        assertNull(poll.ratePerSecond)
+        assertNull(poll.measurement)
         assertNull(poll.baselineCount)
         assertNull(poll.baselineTimeMs)
     }
@@ -78,7 +81,7 @@ class DroppedFrameRateTest {
     fun aNonAdvancingClockResetsInsteadOfDividingByZero() {
         val poll = droppedFramePoll(previousCount = 120L, previousTimeMs = 6_000L, currentCount = 130L, nowMs = 6_000L)
 
-        assertNull(poll.ratePerSecond)
+        assertNull(poll.measurement)
         assertNull(poll.baselineCount)
     }
 
@@ -86,7 +89,10 @@ class DroppedFrameRateTest {
     fun aQuietPollReportsZeroAndKeepsTheBaselineMoving() {
         val poll = droppedFramePoll(previousCount = 120L, previousTimeMs = 1_000L, currentCount = 120L, nowMs = 2_000L)
 
-        assertEquals(0.0, poll.ratePerSecond)
+        val measurement = assertNotNull(poll.measurement)
+        assertEquals(0L, measurement.droppedFrames)
+        assertEquals(1_000L, measurement.intervalMs)
+        assertEquals(0.0, measurement.ratePerSecond)
         assertEquals(120L, poll.baselineCount)
         assertEquals(2_000L, poll.baselineTimeMs)
     }

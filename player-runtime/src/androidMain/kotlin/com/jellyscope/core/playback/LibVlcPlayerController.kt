@@ -2282,35 +2282,19 @@ class LibVlcPlayerController(
                 null
             } else {
                 val nowMs = SystemClock.elapsedRealtime()
-                val previousCount = runtimeDiagnosticsBaselineLostPictures
-                val previousTimeMs = runtimeDiagnosticsBaselineTimeMs
                 val poll =
                     droppedFramePoll(
-                        previousCount = previousCount,
-                        previousTimeMs = previousTimeMs,
+                        previousCount = runtimeDiagnosticsBaselineLostPictures,
+                        previousTimeMs = runtimeDiagnosticsBaselineTimeMs,
                         currentCount = lostPictures,
                         nowMs = nowMs,
                     )
                 runtimeDiagnosticsBaselineLostPictures = poll.baselineCount
                 runtimeDiagnosticsBaselineTimeMs = poll.baselineTimeMs
-                val measurement =
-                    if (
-                        poll.ratePerSecond != null &&
-                        previousCount != null &&
-                        previousTimeMs != null &&
-                        lostPictures != null
-                    ) {
-                        DroppedFrameMeasurement.create(
-                            droppedFrames = lostPictures - previousCount,
-                            intervalMs = nowMs - previousTimeMs,
-                        )
-                    } else {
-                        null
-                    }
                 if (!released) {
-                    measurement?.let { droppedFrameMeasurementsChannel.trySend(it) }
+                    poll.measurement?.let { droppedFrameMeasurementsChannel.trySend(it) }
                 }
-                measurement?.ratePerSecond
+                poll.measurement?.ratePerSecond
             }
         _runtimeDiagnostics.update { current ->
             current.copy(

@@ -22,22 +22,17 @@ fun sumValidDroppedFrames(eventCounts: List<Long>): Long? =
         .takeIf { counts -> counts.isNotEmpty() }
         ?.sum()
 
-/**
- * One poll of a cumulative dropped-frame counter, reduced to a rate plus the
- * baseline the next poll should compare against.
- *
- * A backend that only exposes a running total (LibVLC's `lostPictures`) has to
- * derive its own interval, and every failure mode must yield null rather than a
- * misleading zero: no counter at all, a counter that went backwards (a reset or a
- * fresh media item), and a non-advancing clock. The first poll of a session can
- * only establish a baseline, so it reports no rate either.
- */
 internal data class DroppedFramePoll(
-    val ratePerSecond: Double?,
+    val measurement: DroppedFrameMeasurement?,
     val baselineCount: Long?,
     val baselineTimeMs: Long?,
 )
 
+/**
+ * The first LibVLC sample establishes a baseline. Clear it if `lostPictures`
+ * is missing or decreases, or if time fails to advance. An unchanged count
+ * over a positive interval measures zero drops.
+ */
 internal fun droppedFramePoll(
     previousCount: Long?,
     previousTimeMs: Long?,
@@ -53,7 +48,7 @@ internal fun droppedFramePoll(
         return DroppedFramePoll(null, null, null)
     }
     return DroppedFramePoll(
-        ratePerSecond = droppedFrameRatePerSecond(currentCount - previousCount, elapsedMs),
+        measurement = DroppedFrameMeasurement.create(currentCount - previousCount, elapsedMs),
         baselineCount = currentCount,
         baselineTimeMs = nowMs,
     )

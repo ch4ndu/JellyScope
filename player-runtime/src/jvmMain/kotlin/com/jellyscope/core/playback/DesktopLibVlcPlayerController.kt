@@ -1379,24 +1379,16 @@ class DesktopLibVlcPlayerController private constructor(
                 presentationPath = DESKTOP_LIBVLC_PRESENTATION_PATH,
             )
         if (_playbackState.value.status == PlaybackStatus.Playing) {
-            val previousCount = previousLostPictures
-            val previousTimeMs = previousLostPictureSampleMs
             val poll =
                 droppedFramePoll(
-                    previousCount = previousCount,
-                    previousTimeMs = previousTimeMs,
+                    previousCount = previousLostPictures,
+                    previousTimeMs = previousLostPictureSampleMs,
                     currentCount = snapshot.lostPictures,
                     nowMs = monotonicTimeNanos() / 1_000_000L,
                 )
             previousLostPictures = poll.baselineCount
             previousLostPictureSampleMs = poll.baselineTimeMs
-            if (poll.ratePerSecond != null && previousCount != null && previousTimeMs != null && snapshot.lostPictures != null) {
-                val intervalMs = (poll.baselineTimeMs ?: previousTimeMs) - previousTimeMs
-                val measurement = DroppedFrameMeasurement.create(snapshot.lostPictures - previousCount, intervalMs)
-                if (measurement != null) {
-                    droppedFrameMeasurementsChannel.trySend(measurement)
-                }
-            }
+            poll.measurement?.let { droppedFrameMeasurementsChannel.trySend(it) }
         } else {
             resetDroppedFrameBaseline()
         }
