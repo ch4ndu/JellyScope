@@ -36,21 +36,14 @@ import com.jellyscope.core.domain.playback.PlaybackAction
 import com.jellyscope.core.domain.playback.PlaybackActionNotice
 import com.jellyscope.core.domain.playback.PlaybackActionNoticeReason
 import com.jellyscope.core.domain.playback.PlaybackBitrateConstraint
-import com.jellyscope.core.domain.playback.PlaybackChangeResult
-import com.jellyscope.core.domain.playback.PlaybackDiagnostic
 import com.jellyscope.core.domain.playback.PlaybackDiagnosticEvent
-import com.jellyscope.core.domain.playback.PlaybackDiagnosticPlatform
 import com.jellyscope.core.domain.playback.PlaybackDiagnosticStage
-import com.jellyscope.core.domain.playback.PlaybackDiagnosticTrackActivation
-import com.jellyscope.core.domain.playback.PlaybackDiagnosticTrackKind
-import com.jellyscope.core.domain.playback.PlaybackDiagnosticTrackState
 import com.jellyscope.core.domain.playback.PlaybackError
 import com.jellyscope.core.domain.playback.PlaybackHealthExclusionReason
 import com.jellyscope.core.domain.playback.PlaybackHealthGuidancePolicy
 import com.jellyscope.core.domain.playback.PlaybackHealthSessionContext
 import com.jellyscope.core.domain.playback.PlaybackHealthSessionCoordinator
 import com.jellyscope.core.domain.playback.PlaybackHealthSignalKind
-import com.jellyscope.core.domain.playback.PlaybackHealthSummary
 import com.jellyscope.core.domain.playback.PlaybackInfoPlanner
 import com.jellyscope.core.domain.playback.PlaybackInfoRequestPolicy
 import com.jellyscope.core.domain.playback.PlaybackMediaStream
@@ -59,7 +52,6 @@ import com.jellyscope.core.domain.playback.PlaybackPlanningException
 import com.jellyscope.core.domain.playback.PlaybackProgressEvent
 import com.jellyscope.core.domain.playback.PlaybackQualityMode
 import com.jellyscope.core.domain.playback.PlaybackQualityPolicy
-import com.jellyscope.core.domain.playback.PlaybackRecoveryDecision
 import com.jellyscope.core.domain.playback.PlaybackRecoveryIntent
 import com.jellyscope.core.domain.playback.PlaybackSessionQuality
 import com.jellyscope.core.domain.playback.PlaybackSessionRecoveryDecision
@@ -91,12 +83,9 @@ import com.jellyscope.core.domain.playback.SubtitleTrackOption
 import com.jellyscope.core.domain.playback.audioOptions
 import com.jellyscope.core.domain.playback.canRejectPlaybackChange
 import com.jellyscope.core.domain.playback.defaultSubtitleStreamIndex
-import com.jellyscope.core.domain.playback.diagnosticClass
-import com.jellyscope.core.domain.playback.formatPlaybackDiagnostic
 import com.jellyscope.core.domain.playback.jellyfinSubtitleTarget
 import com.jellyscope.core.domain.playback.localKind
 import com.jellyscope.core.domain.playback.millisecondsToTicks
-import com.jellyscope.core.domain.playback.playbackExceptionType
 import com.jellyscope.core.domain.playback.playbackInfoRequestPolicy
 import com.jellyscope.core.domain.playback.playerQualityOptions
 import com.jellyscope.core.domain.playback.positionForRetry
@@ -121,9 +110,7 @@ import com.jellyscope.core.playback.PlaybackDiagnosticsContext
 import com.jellyscope.core.playback.PlaybackReportingCoordinator
 import com.jellyscope.core.playback.PlaybackReportingQueue
 import com.jellyscope.core.playback.toDiagnosticsSourceDescriptor
-import com.jellyscope.core.util.DiagnosticTag
 import com.jellyscope.core.util.PlaybackDiagnosticSessions
-import com.jellyscope.core.util.diagnosticLogger
 import com.jellyscope.core.util.runCatchingCancellable
 import com.jellyscope.tvos.bridge.WatchHandle
 import com.jellyscope.tvos.bridge.watchIn
@@ -181,7 +168,7 @@ class TvPlaybackSessionPresenter(
     private val observeLocalSubtitleAssets: ObserveLocalSubtitleAssetsUseCase? = null,
     private val initialSubtitleAssetId: String? = null,
 ) : TvPresenter(dispatchers) {
-    private val tvPlaybackDiagnosticLogger = diagnosticLogger(DiagnosticTag.TvPlaybackSessionPresenter)
+    private val diagnostics = TvPlaybackDiagnosticsRecorder()
     private val _state = MutableStateFlow(TvPlaybackUiState(itemId = initialItemId))
     val state: StateFlow<TvPlaybackUiState> = _state.asStateFlow()
 
@@ -275,9 +262,6 @@ class TvPlaybackSessionPresenter(
 
     /** Process-unique diagnostic correlation for [playbackHealthGeneration]; never compared operationally. */
     private var diagnosticSession = 0L
-    private var lastAudioTrackDiagnostic: TvTrackDiagnosticSnapshot? = null
-    private var lastSubtitleTrackDiagnostic: TvTrackDiagnosticSnapshot? = null
-    private var lastTerminalDiagnostic: TvTerminalDiagnosticSnapshot? = null
     private var controllerFailureRecordedKey: TvControllerFailureKey? = null
     private var videoOutputLoggedPrepareEpoch: Long? = null
     private var pendingRecoveredPlaybackGuidance = false
@@ -307,7 +291,7 @@ class TvPlaybackSessionPresenter(
                     ?: com.jellyscope.core.domain.playback.PlaybackHealthMeasurementCapabilities.None
             },
             onSignal = { signal ->
-                logTvHealthSignal(signal.kind)
+                installedPlayerController?.let { diagnostics.recordHealthSignal(it.diagnosticContext(), signal.kind) }
                 // The warnings preference suppresses PRESENTATION only. Automatic
                 // recovery must still run silently, so it is deliberately not
                 // gated here — the gate lives in the guidance policy and the
@@ -319,7 +303,9 @@ class TvPlaybackSessionPresenter(
             onGuidanceChanged = { guidance ->
                 reduce { TvPlaybackSessionChange.GuidanceChanged(guidance) }
             },
-            onSessionEnded = { summary -> logTvHealthSummary(summary) },
+            onSessionEnded = { summary ->
+                installedPlayerController?.let { diagnostics.recordHealthSummary(it.diagnosticContext(), summary) }
+            },
         )
 
     private var episodeQueue: List<MediaItem>? = null
@@ -508,7 +494,9 @@ class TvPlaybackSessionPresenter(
                     playbackHealthCoordinator.observeVideoOutput(observation)
                     if (observation.presented && videoOutputLoggedPrepareEpoch != playerController.runtimeDiagnostics.value.prepareEpoch) {
                         videoOutputLoggedPrepareEpoch = playerController.runtimeDiagnostics.value.prepareEpoch
-                        logTvVideoOutput(observation.observedAtMs >= 0L)
+                        installedPlayerController?.let {
+                            diagnostics.recordVideoOutput(it.diagnosticContext(), observed = observation.observedAtMs >= 0L)
+                        }
                     }
                 }
             }
@@ -570,7 +558,9 @@ class TvPlaybackSessionPresenter(
         val supersedesProposal = proposal != null && proposal.operation != TvPlaybackChangeOperation.Backend
         if (supersedesProposal) {
             cancelPendingProposal()
-            logTvTransition(PlaybackTransitionReason.ProposalPreempted, PlayerOperation.SeekTo)
+            installedPlayerController?.let {
+                diagnostics.recordTransition(it.diagnosticContext(), PlaybackTransitionReason.ProposalPreempted, PlayerOperation.SeekTo)
+            }
         } else if (wasHeld) {
             replanJob?.cancel()
             replanJob = null
@@ -1042,12 +1032,9 @@ class TvPlaybackSessionPresenter(
                     } catch (exception: CancellationException) {
                         throw exception
                     } catch (exception: Throwable) {
-                        // The exception class only: never its message, the asset identity or a path.
-                        logTvDiagnostic(
-                            stage = PlaybackDiagnosticStage.Persistence,
-                            event = PlaybackDiagnosticEvent.Failed,
-                            exception = exception,
-                        )
+                        installedPlayerController?.let {
+                            diagnostics.recordFailure(it.diagnosticContext(), PlaybackDiagnosticStage.Persistence, exception)
+                        }
                         // An ordinary Throwable resume can win over cancellation; a cancelled read settles nothing.
                         currentCoroutineContext().ensureActive()
                         if (localSubtitleSelectionJob === readJob) localSubtitleSelectionJob = null
@@ -1367,7 +1354,9 @@ class TvPlaybackSessionPresenter(
                 } catch (exception: CancellationException) {
                     throw exception
                 } catch (exception: Throwable) {
-                    logTvDiagnostic(PlaybackDiagnosticStage.Planner, PlaybackDiagnosticEvent.Failed, exception = exception)
+                    installedPlayerController?.let {
+                        diagnostics.recordFailure(it.diagnosticContext(), PlaybackDiagnosticStage.Planner, exception)
+                    }
                     if (!closed) {
                         if (!transferred &&
                             current() &&
@@ -1728,7 +1717,7 @@ class TvPlaybackSessionPresenter(
                 operation = proposal.operation,
                 error = error,
             )
-        logTvChangeRejected(proposal.operation, error)
+        installedPlayerController?.let { diagnostics.recordChangeRejected(it.diagnosticContext(), proposal.operation, error) }
         publish(proposal.controller.playbackState.value)
         reconsiderLocalSubtitleRepair(settledJob)
     }
@@ -1741,7 +1730,7 @@ class TvPlaybackSessionPresenter(
     ) {
         if (pendingProposal?.requestIdentity != proposal.requestIdentity) return
         pendingProposal = null
-        logTvTransition(reason)
+        installedPlayerController?.let { diagnostics.recordTransition(it.diagnosticContext(), reason) }
         reconsiderLocalSubtitleRepair(settledJob)
     }
 
@@ -2202,11 +2191,9 @@ class TvPlaybackSessionPresenter(
                 throw exception
             } catch (exception: Throwable) {
                 segmentsDeferred.cancel()
-                logTvDiagnostic(
-                    stage = PlaybackDiagnosticStage.Planner,
-                    event = PlaybackDiagnosticEvent.Failed,
-                    exception = exception,
-                )
+                installedPlayerController?.let {
+                    diagnostics.recordFailure(it.diagnosticContext(), PlaybackDiagnosticStage.Planner, exception)
+                }
                 currentCoroutineContext().ensureActive()
                 publishFailure(planningPlaybackError(exception))
                 return false
@@ -2227,16 +2214,10 @@ class TvPlaybackSessionPresenter(
         currentCoroutineContext().ensureActive()
         installPlan(enrichedPlan, resetReporting = resetReporting)
         deriveEpisodeQueueIfNeeded(detail.item)
-        logTvDiagnostic(
-            stage = PlaybackDiagnosticStage.Prepare,
-            event = PlaybackDiagnosticEvent.PrepareRequested,
-        )
+        installedPlayerController?.let { diagnostics.recordPrepare(it.diagnosticContext(), PlaybackDiagnosticEvent.PrepareRequested) }
         playerController.prepare(enrichedPlan)
         expectPreparedVideoOutput()
-        logTvDiagnostic(
-            stage = PlaybackDiagnosticStage.Prepare,
-            event = PlaybackDiagnosticEvent.PrepareDispatched,
-        )
+        installedPlayerController?.let { diagnostics.recordPrepare(it.diagnosticContext(), PlaybackDiagnosticEvent.PrepareDispatched) }
         applyInitialEmbeddedSelections(enrichedPlan)
         hostTransportEpoch += 1L
         if (desiredPlayWhenReady) playerController.play() else playerController.pause()
@@ -2399,12 +2380,9 @@ class TvPlaybackSessionPresenter(
                     -> null
                 }
             if (playbackState.status == PlaybackStatus.Failed && terminalOutcome != null) {
-                logTvDiagnostic(
-                    stage = PlaybackDiagnosticStage.NativePlayer,
-                    event = PlaybackDiagnosticEvent.TerminalError,
-                    terminalOutcome = terminalOutcome,
-                    error = playbackState.error,
-                )
+                installedPlayerController?.let {
+                    diagnostics.recordTerminalOutcome(it.diagnosticContext(), terminalOutcome, playbackState.error)
+                }
             }
             lastStatus = playbackState.status
             return
@@ -2412,12 +2390,9 @@ class TvPlaybackSessionPresenter(
         playbackReportingCoordinator.onPlaybackState(playbackState, lastStatus, prepareEpoch = prepareEpoch)
         maybeAutoSkipSegment(playbackState)
         if (playbackState.status == PlaybackStatus.Failed) {
-            logTvDiagnostic(
-                stage = PlaybackDiagnosticStage.NativePlayer,
-                event = PlaybackDiagnosticEvent.TerminalError,
-                terminalOutcome = PlaybackTerminalOutcome.Failed,
-                error = playbackState.error,
-            )
+            installedPlayerController?.let {
+                diagnostics.recordTerminalOutcome(it.diagnosticContext(), PlaybackTerminalOutcome.Failed, playbackState.error)
+            }
             playbackReportingCoordinator.stop(playbackState.positionMs)
         }
         publish(playbackState)
@@ -2563,7 +2538,7 @@ class TvPlaybackSessionPresenter(
             result.decision !is PlaybackSessionRecoveryDecision.AutomaticRecovery &&
             result.decision !is PlaybackSessionRecoveryDecision.NoAction
         ) {
-            logTvSessionRecoveryDecision(result.decision)
+            diagnostics.recordSessionRecoveryDecision(playerController.diagnosticContext(), result.decision)
         }
         return when (val decision = result.decision) {
             PlaybackSessionRecoveryDecision.NoAction -> TvSessionRecoveryResult.NotHandled
@@ -2768,7 +2743,9 @@ class TvPlaybackSessionPresenter(
         if (reason !is TvChangeProposal) {
             if (pendingProposal != null) {
                 pendingProposal = null
-                logTvTransition(PlaybackTransitionReason.ProposalPreempted)
+                installedPlayerController?.let {
+                    diagnostics.recordTransition(it.diagnosticContext(), PlaybackTransitionReason.ProposalPreempted)
+                }
             }
             localSubtitleSelectionJob?.cancel()
             localSubtitleSelectionJob = null
@@ -2822,7 +2799,9 @@ class TvPlaybackSessionPresenter(
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Throwable) {
-            logTvDiagnostic(PlaybackDiagnosticStage.Planner, PlaybackDiagnosticEvent.Failed, exception = exception)
+            installedPlayerController?.let {
+                diagnostics.recordFailure(it.diagnosticContext(), PlaybackDiagnosticStage.Planner, exception)
+            }
             // An ordinary failure can resume after cancellation. It must settle nothing then.
             currentCoroutineContext().ensureActive()
             settleReplanFailure(request, exception)
@@ -2935,14 +2914,18 @@ class TvPlaybackSessionPresenter(
             audioRecoveryJob = null
             installPlan(replacement, resetReporting = true)
             if (reason is TvReplanReason.SubtitleEncode) subtitleFallbackTarget = null
-            logTvDiagnostic(PlaybackDiagnosticStage.Prepare, PlaybackDiagnosticEvent.PrepareRequested)
+            installedPlayerController?.let {
+                diagnostics.recordPrepare(it.diagnosticContext(), PlaybackDiagnosticEvent.PrepareRequested)
+            }
             playerController.prepare(replacement)
             if (playerController.playbackState.value.status == PlaybackStatus.Failed) {
                 publishFailure(playerController.playbackState.value.error ?: PlaybackError.Unknown)
                 return false
             }
             expectPreparedVideoOutput()
-            logTvDiagnostic(PlaybackDiagnosticStage.Prepare, PlaybackDiagnosticEvent.PrepareDispatched)
+            installedPlayerController?.let {
+                diagnostics.recordPrepare(it.diagnosticContext(), PlaybackDiagnosticEvent.PrepareDispatched)
+            }
             applyInitialEmbeddedSelections(replacement)
             hostTransportEpoch += 1L
             if (playbackIntentRevision == intentRevision) desiredPlayWhenReady = shouldPlay
@@ -3157,7 +3140,7 @@ class TvPlaybackSessionPresenter(
                 ),
             )
         autoRecoveryState = result.state
-        logTvAutomaticRecoveryDecision(trigger, result.decision)
+        diagnostics.recordAutomaticRecoveryDecision(playerController.diagnosticContext(), trigger, result.decision)
         when (val decision = result.decision) {
             AutoPlaybackRecoveryDecision.NoAction -> return false
             is AutoPlaybackRecoveryDecision.CompatibilityReplan -> {
@@ -3529,249 +3512,13 @@ class TvPlaybackSessionPresenter(
         )
     }
 
-    private fun logTvSessionRecoveryDecision(decision: PlaybackSessionRecoveryDecision) {
-        val requestPolicy =
-            when (decision) {
-                is PlaybackSessionRecoveryDecision.NetworkRetry -> decision.requestPolicy
-                is PlaybackSessionRecoveryDecision.AudioActivationRecovery -> decision.requestPolicy
-                is PlaybackSessionRecoveryDecision.SubtitleEncodeRecovery -> decision.requestPolicy
-                PlaybackSessionRecoveryDecision.NoAction,
-                PlaybackSessionRecoveryDecision.Deferred,
-                is PlaybackSessionRecoveryDecision.AutomaticRecovery,
-                is PlaybackSessionRecoveryDecision.SubtitleUnavailable,
-                -> null
-            }
-        tvPlaybackDiagnosticLogger.i(
-            formatPlaybackDiagnostic(
-                PlaybackDiagnostic(
-                    stage = PlaybackDiagnosticStage.NativePlayer,
-                    event = PlaybackDiagnosticEvent.RecoveryDecision,
-                    platform = PlaybackDiagnosticPlatform.TvOs,
-                    backend = playerController.activeBackend,
-                    prepareSequence = playerController.runtimeDiagnostics.value.prepareEpoch,
-                    sessionSequence = diagnosticSession,
-                    streamMode = plan?.streamMode,
-                    requestPolicy = requestPolicy?.diagnosticClass(),
-                    clientTrigger = requestPolicy?.clientTrigger,
-                    recoveryIntent = requestPolicy?.recoveryIntent,
-                    reason =
-                        PlaybackTransitionReason.PendingAudioDeferred.takeIf {
-                            decision == PlaybackSessionRecoveryDecision.Deferred
-                        },
-                ),
-            ),
+    private fun PlayerController.diagnosticContext(): TvPlaybackDiagnosticContext =
+        TvPlaybackDiagnosticContext(
+            runtime = runtimeDiagnostics.value,
+            backend = activeBackend,
+            sessionSequence = diagnosticSession,
+            streamMode = plan?.streamMode,
         )
-    }
-
-    /** A rejected user change: closed operation and error category only. */
-    private fun logTvChangeRejected(
-        operation: TvPlaybackChangeOperation,
-        error: PlaybackError?,
-    ) {
-        val controller = installedPlayerController ?: return
-        tvPlaybackDiagnosticLogger.w {
-            formatPlaybackDiagnostic(
-                PlaybackDiagnostic(
-                    stage = PlaybackDiagnosticStage.Planner,
-                    event = PlaybackDiagnosticEvent.Rejected,
-                    platform = PlaybackDiagnosticPlatform.TvOs,
-                    backend = controller.activeBackend,
-                    prepareSequence = controller.runtimeDiagnostics.value.prepareEpoch,
-                    sessionSequence = diagnosticSession,
-                    streamMode = plan?.streamMode,
-                    errorCategory = error,
-                    operation = operation.diagnosticOperation(),
-                    playbackChangeResult = PlaybackChangeResult.CurrentPlaybackKept,
-                ),
-            )
-        }
-    }
-
-    /** A user change that settled silently at its owning transition. */
-    private fun logTvTransition(
-        reason: PlaybackTransitionReason,
-        operation: PlayerOperation? = null,
-    ) {
-        val controller = installedPlayerController ?: return
-        tvPlaybackDiagnosticLogger.i {
-            formatPlaybackDiagnostic(
-                PlaybackDiagnostic(
-                    stage = PlaybackDiagnosticStage.Planner,
-                    event = PlaybackDiagnosticEvent.Ended,
-                    platform = PlaybackDiagnosticPlatform.TvOs,
-                    backend = controller.activeBackend,
-                    prepareSequence = controller.runtimeDiagnostics.value.prepareEpoch,
-                    sessionSequence = diagnosticSession,
-                    streamMode = plan?.streamMode,
-                    reason = reason,
-                    operation = operation,
-                ),
-            )
-        }
-    }
-
-    private fun logTvAutomaticRecoveryDecision(
-        trigger: AutoPlaybackRecoveryTrigger,
-        decision: AutoPlaybackRecoveryDecision,
-    ) {
-        val recoveryDecision =
-            when (decision) {
-                AutoPlaybackRecoveryDecision.NoAction -> PlaybackRecoveryDecision.NoAction
-                is AutoPlaybackRecoveryDecision.CompatibilityReplan -> PlaybackRecoveryDecision.CompatibilityReplan
-                is AutoPlaybackRecoveryDecision.LowerTo -> PlaybackRecoveryDecision.LowerQuality
-                is AutoPlaybackRecoveryDecision.PromptUser -> PlaybackRecoveryDecision.PromptUser
-            }
-        tvPlaybackDiagnosticLogger.i(
-            formatPlaybackDiagnostic(
-                PlaybackDiagnostic(
-                    stage = PlaybackDiagnosticStage.NativePlayer,
-                    event = PlaybackDiagnosticEvent.RecoveryDecision,
-                    platform = PlaybackDiagnosticPlatform.TvOs,
-                    backend = playerController.activeBackend,
-                    prepareSequence = playerController.runtimeDiagnostics.value.prepareEpoch,
-                    sessionSequence = diagnosticSession,
-                    streamMode = plan?.streamMode,
-                    autoRecoveryTrigger = trigger,
-                    recoveryDecision = recoveryDecision,
-                    recoveryPromptReason = (decision as? AutoPlaybackRecoveryDecision.PromptUser)?.reason,
-                ),
-            ),
-        )
-    }
-
-    private fun logTvDiagnostic(
-        stage: PlaybackDiagnosticStage,
-        event: PlaybackDiagnosticEvent,
-        exception: Throwable? = null,
-        error: PlaybackError? = null,
-        terminalOutcome: PlaybackTerminalOutcome? = null,
-    ) {
-        val controller = installedPlayerController ?: return
-        val runtime = controller.runtimeDiagnostics.value
-        val terminalSnapshot =
-            terminalOutcome?.let {
-                TvTerminalDiagnosticSnapshot(
-                    sessionSequence = diagnosticSession,
-                    prepareSequence = runtime.prepareEpoch,
-                    outcome = it,
-                    error = error,
-                )
-            }
-        if (terminalSnapshot != null && lastTerminalDiagnostic == terminalSnapshot) return
-        if (terminalSnapshot != null) lastTerminalDiagnostic = terminalSnapshot
-        val formatted = {
-            formatPlaybackDiagnostic(
-                PlaybackDiagnostic(
-                    stage = stage,
-                    event = event,
-                    platform = PlaybackDiagnosticPlatform.TvOs,
-                    backend = controller.activeBackend,
-                    prepareSequence = runtime.prepareEpoch,
-                    sessionSequence = diagnosticSession,
-                    streamMode = plan?.streamMode,
-                    exceptionType = exception?.playbackExceptionType(),
-                    errorCategory = error,
-                    terminalOutcome = terminalOutcome,
-                    allocatedBufferBytes = runtime.allocatedBufferBytes.takeIf { terminalOutcome != null },
-                    bufferedAheadMs = runtime.bufferedAheadMs.takeIf { terminalOutcome != null },
-                    libVlcCachePercent = runtime.libVlcCachePercent.takeIf { terminalOutcome != null },
-                    // Apple backends expose no renderer-target evidence, so terminal records say Unknown.
-                    outputColor = runtime.outputColor.takeIf { terminalOutcome != null },
-                ),
-            )
-        }
-        if (terminalOutcome != null || event == PlaybackDiagnosticEvent.Failed) {
-            tvPlaybackDiagnosticLogger.w(formatted())
-        } else {
-            tvPlaybackDiagnosticLogger.i(formatted())
-        }
-    }
-
-    private fun logTvHealthSignal(signal: PlaybackHealthSignalKind) {
-        val controller = installedPlayerController ?: return
-        val runtime = controller.runtimeDiagnostics.value
-        tvPlaybackDiagnosticLogger.w {
-            formatPlaybackDiagnostic(
-                PlaybackDiagnostic(
-                    stage = PlaybackDiagnosticStage.NativePlayer,
-                    event = PlaybackDiagnosticEvent.HealthSignal,
-                    platform = PlaybackDiagnosticPlatform.TvOs,
-                    backend = controller.activeBackend,
-                    prepareSequence = runtime.prepareEpoch,
-                    sessionSequence = diagnosticSession,
-                    streamMode = plan?.streamMode,
-                    healthSignal = signal,
-                    allocatedBufferBytes = runtime.allocatedBufferBytes,
-                    bufferedAheadMs = runtime.bufferedAheadMs,
-                    libVlcCachePercent = runtime.libVlcCachePercent,
-                    outputColor = runtime.outputColor,
-                ),
-            )
-        }
-    }
-
-    private fun logTvHealthSummary(summary: PlaybackHealthSummary) {
-        val controller = installedPlayerController ?: return
-        val runtime = controller.runtimeDiagnostics.value
-        tvPlaybackDiagnosticLogger.i {
-            formatPlaybackDiagnostic(
-                PlaybackDiagnostic(
-                    stage = PlaybackDiagnosticStage.NativePlayer,
-                    event = PlaybackDiagnosticEvent.HealthSummary,
-                    platform = PlaybackDiagnosticPlatform.TvOs,
-                    backend = controller.activeBackend,
-                    prepareSequence = runtime.prepareEpoch,
-                    sessionSequence = diagnosticSession,
-                    streamMode = plan?.streamMode,
-                    allocatedBufferBytes = runtime.allocatedBufferBytes,
-                    bufferedAheadMs = runtime.bufferedAheadMs,
-                    libVlcCachePercent = runtime.libVlcCachePercent,
-                    nativePrepareToFirstFrameMs = runtime.nativePrepareToFirstFrameMs,
-                    rebufferCount = runtime.rebufferCount,
-                    totalRebufferMs = runtime.totalRebufferMs,
-                    maxRebufferMs = runtime.maxRebufferMs,
-                    audioUnderrunCount = runtime.audioUnderrunCount,
-                    maxAudioFeedGapMs = runtime.maxAudioFeedGapMs,
-                    healthFirstPlayingObserved = summary.firstPlayingObserved,
-                    healthBufferingDurationMs = summary.bufferingDurationMs,
-                    healthBufferingIntervalCount = summary.bufferingIntervalCount,
-                    healthStallCount = summary.stallCount,
-                    healthDroppedFrameDurationMs = summary.droppedFrameDurationMs,
-                    healthDroppedFrameSampleCount = summary.droppedFrameSampleCount,
-                    healthGuidancePolicy = summary.guidancePolicy,
-                    healthGuidancePublishable = summary.guidancePublishable,
-                    healthBufferingIntervalOpenedSinceEvidenceRestart =
-                        summary.bufferingIntervalOpenedSinceEvidenceRestart,
-                    backendDroppedVideoFrames = runtime.droppedVideoFrames,
-                    backendDroppedVideoFramesPerSecond = runtime.droppedVideoFramesPerSecond,
-                    decoderDroppedVideoFrames = runtime.decoderDroppedVideoFrames,
-                    outputDroppedVideoFrames = runtime.outputDroppedVideoFrames,
-                    healthEmittedSignalCount = summary.emittedSignals.size,
-                    outputColor = runtime.outputColor,
-                ),
-            )
-        }
-    }
-
-    private fun logTvVideoOutput(observed: Boolean) {
-        val controller = installedPlayerController ?: return
-        val runtime = controller.runtimeDiagnostics.value
-        tvPlaybackDiagnosticLogger.i {
-            formatPlaybackDiagnostic(
-                PlaybackDiagnostic(
-                    stage = PlaybackDiagnosticStage.NativePlayer,
-                    event = PlaybackDiagnosticEvent.VideoOutput,
-                    platform = PlaybackDiagnosticPlatform.TvOs,
-                    backend = controller.activeBackend,
-                    prepareSequence = runtime.prepareEpoch,
-                    sessionSequence = diagnosticSession,
-                    streamMode = plan?.streamMode,
-                    firstVideoOutputAvailable = true,
-                    firstVideoOutputObserved = observed,
-                ),
-            )
-        }
-    }
 
     private fun recordControllerFailure(playbackState: PlaybackState) {
         val diagnosticsContext = playbackDiagnosticsContext ?: return
@@ -3811,7 +3558,7 @@ class TvPlaybackSessionPresenter(
                 backend = backend,
                 capabilities =
                     capabilities.getOrElse { exception ->
-                        logTvDiagnostic(PlaybackDiagnosticStage.Profile, PlaybackDiagnosticEvent.Failed, exception = exception)
+                        diagnostics.recordFailure(controller.diagnosticContext(), PlaybackDiagnosticStage.Profile, exception)
                         null
                     },
                 source = source,
@@ -3819,104 +3566,33 @@ class TvPlaybackSessionPresenter(
         }
     }
 
-    private fun logTvTrackDiagnostics(playbackState: PlaybackState) {
+    private fun recordTrackDiagnostics(playbackState: PlaybackState) {
         val currentPlan = plan ?: return
-        val runtime = playerController.runtimeDiagnostics.value
-        val confirmedAudio = confirmedAudioStreamIndex(playbackState)
-        val requestedAudio = requestedAudioStreamIndex
-        logTvTrackDiagnostic(
-            snapshot =
-                TvTrackDiagnosticSnapshot(
-                    kind = PlaybackDiagnosticTrackKind.Audio,
-                    requestedState = requestedAudio.toDiagnosticTrackState(),
-                    confirmedState = confirmedAudio.toDiagnosticTrackState(),
-                    matchesRequest = requestedAudio == confirmedAudio,
-                    activation = playbackState.audioActivation.toDiagnosticTrackActivation(),
-                ),
-            currentPlan = currentPlan,
-            prepareSequence = runtime.prepareEpoch,
+        val context = playerController.diagnosticContext()
+        diagnostics.recordAudio(
+            context = context,
+            requestedStreamIndex = requestedAudioStreamIndex,
+            confirmedStreamIndex = confirmedAudioStreamIndex(playbackState),
+            activation = playbackState.audioActivation,
         )
-
         val renderInfo =
             subtitleRenderInfo(
                 options = subtitleOptions(mediaStreams),
                 plannedSubtitle = currentPlan.plannedSubtitle,
                 activationState = playbackState.subtitleActivation,
             )
-        val requestedSubtitle =
-            requestedSubtitleStreamIndex != null ||
-                requestedSubtitleSelection is SubtitleSelectionIntent.Track ||
-                requestedSubtitleSelection is SubtitleSelectionIntent.LocalAsset
-        val confirmedSubtitle = confirmedSubtitleStreamIndex(playbackState)
-        val confirmedSubtitleSelected =
-            confirmedSubtitle != null || renderInfo.status == com.jellyscope.core.domain.playback.SubtitleRenderStatus.Active
-        val matchesSubtitle =
-            when {
-                !requestedSubtitle && !confirmedSubtitleSelected -> true
-                !requestedSubtitle || !confirmedSubtitleSelected -> false
-                requestedSubtitleStreamIndex != null && confirmedSubtitle != null ->
-                    requestedSubtitleStreamIndex == confirmedSubtitle
-
-                else -> renderInfo.status == com.jellyscope.core.domain.playback.SubtitleRenderStatus.Active
-            }
-        logTvTrackDiagnostic(
-            snapshot =
-                TvTrackDiagnosticSnapshot(
-                    kind = PlaybackDiagnosticTrackKind.Subtitle,
-                    requestedState = requestedSubtitle.toDiagnosticTrackState(),
-                    confirmedState = confirmedSubtitleSelected.toDiagnosticTrackState(),
-                    matchesRequest = matchesSubtitle,
-                    activation = playbackState.subtitleActivation.toDiagnosticTrackActivation(),
-                    subtitleRenderMode = renderInfo.mode,
-                    subtitleRenderStatus = renderInfo.status,
-                    subtitleStyleable = renderInfo.styleable && playerController.appliesSubtitleStyle,
-                ),
-            currentPlan = currentPlan,
-            prepareSequence = runtime.prepareEpoch,
+        diagnostics.recordSubtitle(
+            context = context,
+            subtitleRequested =
+                requestedSubtitleStreamIndex != null ||
+                    requestedSubtitleSelection is SubtitleSelectionIntent.Track ||
+                    requestedSubtitleSelection is SubtitleSelectionIntent.LocalAsset,
+            requestedStreamIndex = requestedSubtitleStreamIndex,
+            confirmedStreamIndex = confirmedSubtitleStreamIndex(playbackState),
+            activation = playbackState.subtitleActivation,
+            renderInfo = renderInfo,
+            styleable = renderInfo.styleable && playerController.appliesSubtitleStyle,
         )
-    }
-
-    private fun logTvTrackDiagnostic(
-        snapshot: TvTrackDiagnosticSnapshot,
-        currentPlan: PlaybackPlan,
-        prepareSequence: Long?,
-    ) {
-        val correlatedSnapshot =
-            snapshot.copy(
-                sessionSequence = diagnosticSession,
-                prepareSequence = prepareSequence,
-            )
-        val previous =
-            when (correlatedSnapshot.kind) {
-                PlaybackDiagnosticTrackKind.Audio -> lastAudioTrackDiagnostic
-                PlaybackDiagnosticTrackKind.Subtitle -> lastSubtitleTrackDiagnostic
-            }
-        if (previous == correlatedSnapshot) return
-        when (correlatedSnapshot.kind) {
-            PlaybackDiagnosticTrackKind.Audio -> lastAudioTrackDiagnostic = correlatedSnapshot
-            PlaybackDiagnosticTrackKind.Subtitle -> lastSubtitleTrackDiagnostic = correlatedSnapshot
-        }
-        tvPlaybackDiagnosticLogger.i {
-            formatPlaybackDiagnostic(
-                PlaybackDiagnostic(
-                    stage = PlaybackDiagnosticStage.Render,
-                    event = PlaybackDiagnosticEvent.TrackState,
-                    platform = PlaybackDiagnosticPlatform.TvOs,
-                    backend = playerController.activeBackend,
-                    prepareSequence = prepareSequence,
-                    sessionSequence = diagnosticSession,
-                    streamMode = currentPlan.streamMode,
-                    trackKind = correlatedSnapshot.kind,
-                    trackRequestedState = correlatedSnapshot.requestedState,
-                    trackConfirmedState = correlatedSnapshot.confirmedState,
-                    trackMatchesRequest = correlatedSnapshot.matchesRequest,
-                    trackActivation = correlatedSnapshot.activation,
-                    subtitleRenderMode = correlatedSnapshot.subtitleRenderMode,
-                    subtitleRenderStatus = correlatedSnapshot.subtitleRenderStatus,
-                    subtitleStyleable = correlatedSnapshot.subtitleStyleable,
-                ),
-            )
-        }
     }
 
     // Completed is a terminal-only phase decided by handleCompleted; a stale
@@ -3935,7 +3611,7 @@ class TvPlaybackSessionPresenter(
                 playbackState
             }
         val projectedPlaybackState = visiblePlaybackState.withReplacementSeekTarget(seekReplacement.targetMs)
-        logTvTrackDiagnostics(playbackState)
+        recordTrackDiagnostics(playbackState)
         val confirmedAudio = confirmedAudioStreamIndex(projectedPlaybackState)
         val confirmedSubtitle = confirmedSubtitleStreamIndex(projectedPlaybackState)
         val duration = projectedPlaybackState.durationMs
@@ -4073,12 +3749,9 @@ class TvPlaybackSessionPresenter(
         playbackHealthCoordinator.resumeAfterInstallation(null)
         // A published failure ends any recovery-displacing change chain.
         clearDisplacedRecovery()
-        logTvDiagnostic(
-            stage = PlaybackDiagnosticStage.NativePlayer,
-            event = PlaybackDiagnosticEvent.TerminalError,
-            terminalOutcome = PlaybackTerminalOutcome.Failed,
-            error = error,
-        )
+        installedPlayerController?.let {
+            diagnostics.recordTerminalOutcome(it.diagnosticContext(), PlaybackTerminalOutcome.Failed, error)
+        }
         reduce { TvPlaybackSessionChange.Failed(error) }
     }
 
@@ -4104,26 +3777,6 @@ class TvPlaybackSessionPresenter(
         }
     }
 }
-
-private data class TvTrackDiagnosticSnapshot(
-    val kind: PlaybackDiagnosticTrackKind,
-    val requestedState: PlaybackDiagnosticTrackState,
-    val confirmedState: PlaybackDiagnosticTrackState,
-    val matchesRequest: Boolean,
-    val activation: PlaybackDiagnosticTrackActivation,
-    val subtitleRenderMode: com.jellyscope.core.domain.playback.SubtitleRenderMode? = null,
-    val subtitleRenderStatus: com.jellyscope.core.domain.playback.SubtitleRenderStatus? = null,
-    val subtitleStyleable: Boolean? = null,
-    val sessionSequence: Long = 0L,
-    val prepareSequence: Long? = null,
-)
-
-private data class TvTerminalDiagnosticSnapshot(
-    val sessionSequence: Long,
-    val prepareSequence: Long?,
-    val outcome: PlaybackTerminalOutcome,
-    val error: PlaybackError?,
-)
 
 private data class TvControllerFailureKey(
     val sessionSequence: Long,
@@ -4212,38 +3865,6 @@ private data class TvLocalSubtitleRepair(
     val itemId: String,
     val mediaSourceId: String,
 )
-
-private fun TvPlaybackChangeOperation.diagnosticOperation(): PlayerOperation =
-    when (this) {
-        TvPlaybackChangeOperation.Backend -> PlayerOperation.BackendSwitch
-        TvPlaybackChangeOperation.Quality -> PlayerOperation.QualityChange
-        TvPlaybackChangeOperation.Audio -> PlayerOperation.SelectEmbeddedAudio
-        TvPlaybackChangeOperation.Subtitle -> PlayerOperation.SelectEmbeddedSubtitle
-        TvPlaybackChangeOperation.LocalSubtitle -> PlayerOperation.SubtitleActivation
-        TvPlaybackChangeOperation.Seek -> PlayerOperation.SeekTo
-    }
-
-private fun Int?.toDiagnosticTrackState(): PlaybackDiagnosticTrackState =
-    if (this == null) PlaybackDiagnosticTrackState.Off else PlaybackDiagnosticTrackState.Selected
-
-private fun Boolean.toDiagnosticTrackState(): PlaybackDiagnosticTrackState =
-    if (this) PlaybackDiagnosticTrackState.Selected else PlaybackDiagnosticTrackState.Off
-
-private fun AudioActivationState.toDiagnosticTrackActivation(): PlaybackDiagnosticTrackActivation =
-    when (this) {
-        AudioActivationState.None -> PlaybackDiagnosticTrackActivation.None
-        is AudioActivationState.Pending -> PlaybackDiagnosticTrackActivation.Pending
-        is AudioActivationState.Active -> PlaybackDiagnosticTrackActivation.Active
-        is AudioActivationState.Unavailable -> PlaybackDiagnosticTrackActivation.Unavailable
-    }
-
-private fun SubtitleActivationState.toDiagnosticTrackActivation(): PlaybackDiagnosticTrackActivation =
-    when (this) {
-        SubtitleActivationState.None -> PlaybackDiagnosticTrackActivation.None
-        is SubtitleActivationState.Pending -> PlaybackDiagnosticTrackActivation.Pending
-        is SubtitleActivationState.Active -> PlaybackDiagnosticTrackActivation.Active
-        is SubtitleActivationState.Unavailable -> PlaybackDiagnosticTrackActivation.Unavailable
-    }
 
 private fun MediaItemDetail.selectedVersion(requestedMediaSourceId: String?): MediaVersion? =
     requestedMediaSourceId

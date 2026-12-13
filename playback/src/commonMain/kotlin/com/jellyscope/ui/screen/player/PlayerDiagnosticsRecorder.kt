@@ -17,9 +17,7 @@ import com.jellyscope.core.domain.playback.PlaybackDiagnostic
 import com.jellyscope.core.domain.playback.PlaybackDiagnosticEvent
 import com.jellyscope.core.domain.playback.PlaybackDiagnosticPlatform
 import com.jellyscope.core.domain.playback.PlaybackDiagnosticStage
-import com.jellyscope.core.domain.playback.PlaybackDiagnosticTrackActivation
 import com.jellyscope.core.domain.playback.PlaybackDiagnosticTrackKind
-import com.jellyscope.core.domain.playback.PlaybackDiagnosticTrackState
 import com.jellyscope.core.domain.playback.PlaybackError
 import com.jellyscope.core.domain.playback.PlaybackFirstVideoOutputState
 import com.jellyscope.core.domain.playback.PlaybackHealthSignal
@@ -37,6 +35,8 @@ import com.jellyscope.core.domain.playback.PlaybackQualityPolicyOrigin
 import com.jellyscope.core.domain.playback.PlaybackRecoveryDecision
 import com.jellyscope.core.domain.playback.PlaybackRuntimeDiagnostics
 import com.jellyscope.core.domain.playback.PlaybackTerminalOutcome
+import com.jellyscope.core.domain.playback.PlaybackTrackDiagnosticSnapshot
+import com.jellyscope.core.domain.playback.PlaybackTrackDiagnostics
 import com.jellyscope.core.domain.playback.PlaybackTransitionReason
 import com.jellyscope.core.domain.playback.PlayerBackend
 import com.jellyscope.core.domain.playback.PlayerOperation
@@ -148,8 +148,7 @@ internal data class PlayerPlaybackHealthSummaryDiagnosticFacts(
 )
 
 internal class PlayerDiagnosticsRecorder {
-    private var lastAudioTrackDiagnostic: PlayerTrackDiagnosticSnapshot? = null
-    private var lastSubtitleTrackDiagnostic: PlayerTrackDiagnosticSnapshot? = null
+    private val trackDiagnostics = PlaybackTrackDiagnostics()
     private var lastTerminalDiagnostic: PlayerTerminalDiagnosticSnapshot? = null
     private var lastOutputColorDiagnostic: PlayerOutputColorDiagnosticSnapshot? = null
 
@@ -158,16 +157,16 @@ internal class PlayerDiagnosticsRecorder {
         facts: PlayerTrackDiagnosticFacts,
     ) {
         val audioSnapshot =
-            PlayerTrackDiagnosticSnapshot(
-                kind = PlaybackDiagnosticTrackKind.Audio,
-                requestedState = facts.requestedAudioStreamIndex.toDiagnosticTrackState(),
-                confirmedState = facts.confirmedAudioStreamIndex.toDiagnosticTrackState(),
-                matchesRequest = facts.requestedAudioStreamIndex == facts.confirmedAudioStreamIndex,
-                activation = facts.audioActivation.toDiagnosticTrackActivation(),
+            trackDiagnostics.audioIfChanged(
+                sessionSequence = context.sessionSequence,
+                prepareSequence = context.prepareSequence,
+                requestedStreamIndex = facts.requestedAudioStreamIndex,
+                confirmedStreamIndex = facts.confirmedAudioStreamIndex,
+                activation = facts.audioActivation,
             )
-        recordTrackStateIfChanged(context, audioSnapshot)
+        if (audioSnapshot != null) recordTrackState(context, audioSnapshot)
 
-        val requestedSubtitle =
+        val subtitleRequested =
             when (facts.subtitleSelection) {
                 SubtitleSelectionIntent.Off,
                 SubtitleSelectionIntent.Unspecified,
@@ -177,30 +176,19 @@ internal class PlayerDiagnosticsRecorder {
                 is SubtitleSelectionIntent.LocalAsset,
                 -> true
             }
-        val confirmedSubtitleSelected =
-            facts.confirmedSubtitleStreamIndex != null ||
-                facts.subtitleRenderInfo.status == com.jellyscope.core.domain.playback.SubtitleRenderStatus.Active
-        val subtitleMatches =
-            when {
-                !requestedSubtitle && !confirmedSubtitleSelected -> true
-                !requestedSubtitle || !confirmedSubtitleSelected -> false
-                facts.requestedSubtitleStreamIndex != null && facts.confirmedSubtitleStreamIndex != null ->
-                    facts.requestedSubtitleStreamIndex == facts.confirmedSubtitleStreamIndex
-
-                else -> facts.subtitleRenderInfo.status == com.jellyscope.core.domain.playback.SubtitleRenderStatus.Active
-            }
         val subtitleSnapshot =
-            PlayerTrackDiagnosticSnapshot(
-                kind = PlaybackDiagnosticTrackKind.Subtitle,
-                requestedState = requestedSubtitle.toDiagnosticTrackState(),
-                confirmedState = confirmedSubtitleSelected.toDiagnosticTrackState(),
-                matchesRequest = subtitleMatches,
-                activation = facts.subtitleActivation.toDiagnosticTrackActivation(),
-                subtitleRenderMode = facts.subtitleRenderInfo.mode,
-                subtitleRenderStatus = facts.subtitleRenderInfo.status,
-                subtitleStyleable = facts.subtitleStyleable,
+            trackDiagnostics.subtitleIfChanged(
+                sessionSequence = context.sessionSequence,
+                prepareSequence = context.prepareSequence,
+                subtitleRequested = subtitleRequested,
+                requestedStreamIndex = facts.requestedSubtitleStreamIndex,
+                confirmedStreamIndex = facts.confirmedSubtitleStreamIndex,
+                activation = facts.subtitleActivation,
+                renderMode = facts.subtitleRenderInfo.mode,
+                renderStatus = facts.subtitleRenderInfo.status,
+                styleable = facts.subtitleStyleable,
             )
-        recordTrackStateIfChanged(context, subtitleSnapshot)
+        if (subtitleSnapshot != null) recordTrackState(context, subtitleSnapshot)
     }
 
     fun recordTerminalOutcome(
@@ -734,25 +722,10 @@ internal class PlayerDiagnosticsRecorder {
         }
     }
 
-    private fun recordTrackStateIfChanged(
+    private fun recordTrackState(
         context: PlayerDiagnosticContext,
-        snapshot: PlayerTrackDiagnosticSnapshot,
+        snapshot: PlaybackTrackDiagnosticSnapshot,
     ) {
-        val correlatedSnapshot =
-            snapshot.copy(
-                sessionSequence = context.sessionSequence,
-                prepareSequence = context.prepareSequence,
-            )
-        val previous =
-            when (correlatedSnapshot.kind) {
-                PlaybackDiagnosticTrackKind.Audio -> lastAudioTrackDiagnostic
-                PlaybackDiagnosticTrackKind.Subtitle -> lastSubtitleTrackDiagnostic
-            }
-        if (previous == correlatedSnapshot) return
-        when (correlatedSnapshot.kind) {
-            PlaybackDiagnosticTrackKind.Audio -> lastAudioTrackDiagnostic = correlatedSnapshot
-            PlaybackDiagnosticTrackKind.Subtitle -> lastSubtitleTrackDiagnostic = correlatedSnapshot
-        }
         playerViewModelLogger.i {
             formatPlaybackDiagnostic(
                 PlaybackDiagnostic(
@@ -760,35 +733,22 @@ internal class PlayerDiagnosticsRecorder {
                     event = PlaybackDiagnosticEvent.TrackState,
                     platform = PlaybackDiagnosticPlatform.Shared,
                     backend = context.backend,
-                    prepareSequence = context.prepareSequence,
-                    sessionSequence = context.sessionSequence,
+                    prepareSequence = snapshot.prepareSequence,
+                    sessionSequence = snapshot.sessionSequence,
                     streamMode = context.streamMode,
-                    trackKind = correlatedSnapshot.kind,
-                    trackRequestedState = correlatedSnapshot.requestedState,
-                    trackConfirmedState = correlatedSnapshot.confirmedState,
-                    trackMatchesRequest = correlatedSnapshot.matchesRequest,
-                    trackActivation = correlatedSnapshot.activation,
-                    subtitleRenderMode = correlatedSnapshot.subtitleRenderMode,
-                    subtitleRenderStatus = correlatedSnapshot.subtitleRenderStatus,
-                    subtitleStyleable = correlatedSnapshot.subtitleStyleable,
+                    trackKind = snapshot.kind,
+                    trackRequestedState = snapshot.requestedState,
+                    trackConfirmedState = snapshot.confirmedState,
+                    trackMatchesRequest = snapshot.matchesRequest,
+                    trackActivation = snapshot.activation,
+                    subtitleRenderMode = snapshot.subtitleRenderMode,
+                    subtitleRenderStatus = snapshot.subtitleRenderStatus,
+                    subtitleStyleable = snapshot.subtitleStyleable,
                 ),
             )
         }
     }
 }
-
-private data class PlayerTrackDiagnosticSnapshot(
-    val kind: PlaybackDiagnosticTrackKind,
-    val requestedState: PlaybackDiagnosticTrackState,
-    val confirmedState: PlaybackDiagnosticTrackState,
-    val matchesRequest: Boolean,
-    val activation: PlaybackDiagnosticTrackActivation,
-    val subtitleRenderMode: com.jellyscope.core.domain.playback.SubtitleRenderMode? = null,
-    val subtitleRenderStatus: com.jellyscope.core.domain.playback.SubtitleRenderStatus? = null,
-    val subtitleStyleable: Boolean? = null,
-    val sessionSequence: Long = 0L,
-    val prepareSequence: Long? = null,
-)
 
 private data class PlayerTerminalDiagnosticSnapshot(
     val sessionSequence: Long,
@@ -812,26 +772,4 @@ internal fun PlaybackLaunchReadOutcome.toPersistenceResult(): PlaybackPersistenc
         PlaybackLaunchReadOutcome.Missing -> PlaybackPersistenceResult.Missing
         PlaybackLaunchReadOutcome.Failed -> PlaybackPersistenceResult.Failed
         PlaybackLaunchReadOutcome.Unavailable -> PlaybackPersistenceResult.Unavailable
-    }
-
-private fun Int?.toDiagnosticTrackState(): PlaybackDiagnosticTrackState =
-    if (this == null) PlaybackDiagnosticTrackState.Off else PlaybackDiagnosticTrackState.Selected
-
-private fun Boolean.toDiagnosticTrackState(): PlaybackDiagnosticTrackState =
-    if (this) PlaybackDiagnosticTrackState.Selected else PlaybackDiagnosticTrackState.Off
-
-private fun AudioActivationState.toDiagnosticTrackActivation(): PlaybackDiagnosticTrackActivation =
-    when (this) {
-        AudioActivationState.None -> PlaybackDiagnosticTrackActivation.None
-        is AudioActivationState.Pending -> PlaybackDiagnosticTrackActivation.Pending
-        is AudioActivationState.Active -> PlaybackDiagnosticTrackActivation.Active
-        is AudioActivationState.Unavailable -> PlaybackDiagnosticTrackActivation.Unavailable
-    }
-
-private fun SubtitleActivationState.toDiagnosticTrackActivation(): PlaybackDiagnosticTrackActivation =
-    when (this) {
-        SubtitleActivationState.None -> PlaybackDiagnosticTrackActivation.None
-        is SubtitleActivationState.Pending -> PlaybackDiagnosticTrackActivation.Pending
-        is SubtitleActivationState.Active -> PlaybackDiagnosticTrackActivation.Active
-        is SubtitleActivationState.Unavailable -> PlaybackDiagnosticTrackActivation.Unavailable
     }

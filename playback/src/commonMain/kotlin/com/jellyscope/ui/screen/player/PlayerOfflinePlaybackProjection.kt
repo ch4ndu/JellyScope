@@ -9,11 +9,19 @@ import com.jellyscope.core.domain.model.OfflineMediaSnapshot
 import com.jellyscope.core.domain.model.OfflineTrackKind
 import com.jellyscope.core.domain.model.OfflineTrackSnapshot
 import com.jellyscope.core.domain.playback.Chapter
+import com.jellyscope.core.domain.playback.EmbeddedSubtitleSelection
+import com.jellyscope.core.domain.playback.PlannedEmbeddedTrack
 import com.jellyscope.core.domain.playback.PlannedSubtitle
 import com.jellyscope.core.domain.playback.PlaybackMediaStream
 import com.jellyscope.core.domain.playback.PlaybackPlan
+import com.jellyscope.core.domain.playback.StreamMode
+import com.jellyscope.core.domain.playback.SubtitleActivationIdentity
+import com.jellyscope.core.domain.playback.SubtitleActivationTarget
+import com.jellyscope.core.domain.playback.SubtitleDeliveryMethod
 import com.jellyscope.core.domain.playback.SubtitleSelectionIntent
+import com.jellyscope.core.domain.playback.SubtitleStyle
 import com.jellyscope.core.domain.playback.buildOfflinePlaybackPlan
+import com.jellyscope.core.domain.playback.subtitleKind
 
 internal data class OfflinePlaybackProjectionInput(
     val snapshot: OfflineMediaSnapshot,
@@ -27,6 +35,9 @@ internal data class OfflinePlaybackProjectionInput(
     val localResumePositionMs: Long,
     val launchGeneration: Long,
     val subtitleActivationRequestId: Long,
+    val requestedAudioStreamIndex: Int?,
+    val requestedSubtitleSelection: SubtitleSelectionIntent,
+    val retainedOfflineSidecarIdentity: SubtitleActivationIdentity.OfflineSidecar?,
 )
 
 internal data class OfflinePlaybackProjection(
@@ -35,8 +46,6 @@ internal data class OfflinePlaybackProjection(
     val chapters: List<Chapter>,
     val sourceContainer: String?,
     val mediaStreams: List<PlaybackMediaStream>,
-    val selectedAudioStreamIndex: Int?,
-    val selectedSubtitleStreamIndex: Int?,
     val selectedSubtitleSelection: SubtitleSelectionIntent,
     val offlineSidecarOption: OfflineSidecarOption?,
     val offlinePlan: PlaybackPlan,
@@ -44,7 +53,7 @@ internal data class OfflinePlaybackProjection(
 
 internal fun projectOfflinePlayback(input: OfflinePlaybackProjectionInput): OfflinePlaybackProjection {
     val snapshot = input.snapshot
-    val offlinePlan =
+    val artifactPlan =
         buildOfflinePlaybackPlan(
             snapshot = snapshot,
             itemId = input.itemId,
@@ -57,9 +66,9 @@ internal fun projectOfflinePlayback(input: OfflinePlaybackProjectionInput): Offl
             localResumePositionMs = input.localResumePositionMs,
             subtitleActivationRequestId = input.subtitleActivationRequestId,
         )
-    val selectedSubtitleStreamIndex = offlinePlan.selectedSubtitleStreamIndex
+    val offlinePlan = artifactPlan.withRetainedOfflineTracks(input)
     val offlineSidecarOption =
-        (offlinePlan.plannedSubtitle as? PlannedSubtitle.OfflineSidecar)?.let { sidecar ->
+        (artifactPlan.plannedSubtitle as? PlannedSubtitle.OfflineSidecar)?.let { sidecar ->
             OfflineSidecarOption(
                 identity = sidecar.identity,
                 displayName = sidecar.label,
@@ -100,13 +109,99 @@ internal fun projectOfflinePlayback(input: OfflinePlaybackProjectionInput): Offl
             snapshot.embeddedTracks
                 .filterNot { track -> track.kind == OfflineTrackKind.Subtitle && track.streamIndex == null }
                 .map(OfflineTrackSnapshot::toPlaybackMediaStream),
-        selectedAudioStreamIndex = offlinePlan.selectedAudioStreamIndex,
-        selectedSubtitleStreamIndex = selectedSubtitleStreamIndex,
-        selectedSubtitleSelection =
-            selectedSubtitleStreamIndex?.let(SubtitleSelectionIntent::Track)
-                ?: SubtitleSelectionIntent.Off,
+        selectedSubtitleSelection = offlinePlan.offlineSubtitleSelection,
         offlineSidecarOption = offlineSidecarOption,
         offlinePlan = offlinePlan,
+    )
+}
+
+private fun PlaybackPlan.withRetainedOfflineTracks(input: OfflinePlaybackProjectionInput): PlaybackPlan {
+    val retainedAudio =
+        input.requestedAudioStreamIndex?.takeIf { index ->
+            embeddedAudioTracks.any { track -> track.jellyfinStreamIndex == index && track.directPlayAdmissible }
+        }
+    val subtitle =
+        when (val selection = input.requestedSubtitleSelection) {
+            is SubtitleSelectionIntent.Track ->
+                embeddedSubtitleTracks
+                    .firstOrNull { track -> track.jellyfinStreamIndex == selection.streamIndex }
+                    ?.toOfflineSubtitle() ?: plannedSubtitle
+            // Sidecars have no stream index. Only the exact retained package member overrides Off.
+            SubtitleSelectionIntent.Off ->
+                (plannedSubtitle as? PlannedSubtitle.OfflineSidecar)
+                    ?.takeIf { sidecar -> sidecar.identity == input.retainedOfflineSidecarIdentity }
+                    ?: PlannedSubtitle.Off
+            SubtitleSelectionIntent.Unspecified,
+            is SubtitleSelectionIntent.LocalAsset,
+            -> plannedSubtitle
+        }
+    if (retainedAudio == null && subtitle === plannedSubtitle) return this
+    return copy(
+        selectedAudioStreamIndex = retainedAudio ?: selectedAudioStreamIndex,
+        selectedSubtitleStreamIndex = (subtitle as? PlannedSubtitle.Track)?.streamIndex,
+        plannedSubtitle = subtitle,
+    )
+}
+
+internal val PlaybackPlan.offlineSubtitleSelection: SubtitleSelectionIntent
+    get() =
+        when (val subtitle = plannedSubtitle) {
+            is PlannedSubtitle.Track -> SubtitleSelectionIntent.Track(subtitle.streamIndex)
+            else -> SubtitleSelectionIntent.Off
+        }
+
+private fun PlannedEmbeddedTrack.toOfflineSubtitle(target: SubtitleActivationTarget? = null): PlannedSubtitle.Track =
+    PlannedSubtitle.Track(
+        streamIndex = jellyfinStreamIndex,
+        embeddedTrack = this,
+        deliveryMethod = SubtitleDeliveryMethod.Embed,
+        kind = subtitleKind(codec),
+        activationTarget = target,
+        normalizedFormat = codec,
+    )
+
+internal fun PlaybackPlan.withOfflineEmbeddedSubtitle(selection: EmbeddedSubtitleSelection?): PlaybackPlan =
+    copy(
+        selectedSubtitleStreamIndex = selection?.descriptor?.jellyfinStreamIndex,
+        subtitleAsset = null,
+        subtitleActivationTarget = selection?.target,
+        plannedSubtitle = selection?.let { it.descriptor.toOfflineSubtitle(it.target) } ?: PlannedSubtitle.Off,
+    )
+
+internal fun PlaybackPlan.withOfflineSidecar(
+    option: OfflineSidecarOption,
+    target: SubtitleActivationTarget,
+): PlaybackPlan =
+    copy(
+        selectedSubtitleStreamIndex = null,
+        subtitleAsset = null,
+        subtitleActivationTarget = target,
+        plannedSubtitle =
+            PlannedSubtitle.OfflineSidecar(
+                identity = option.identity,
+                label = option.displayName,
+                language = option.language,
+                activationTarget = target,
+            ),
+    )
+
+internal fun PlaybackPlan.forOfflineReprepare(
+    currentPlan: PlaybackPlan?,
+    playbackSpeed: Float,
+    subtitleStyle: SubtitleStyle,
+): PlaybackPlan {
+    if (
+        currentPlan?.streamMode != StreamMode.Offline ||
+        currentPlan.itemId != itemId ||
+        currentPlan.offlineArtifactRef != offlineArtifactRef
+    ) {
+        return this
+    }
+    return copy(
+        selectedAudioStreamIndex = currentPlan.selectedAudioStreamIndex,
+        audioActivationTarget = currentPlan.audioActivationTarget,
+        playbackSpeed = playbackSpeed,
+        subtitleStyle = subtitleStyle,
     )
 }
 

@@ -1643,7 +1643,7 @@ class PlayerViewModel(
         ) {
             return
         }
-        val targetAndDescriptor =
+        val selection =
             option?.let { selectedOption ->
                 val descriptor =
                     currentPlan.embeddedSubtitleTracks.firstOrNull { track ->
@@ -1659,30 +1659,9 @@ class PlayerViewModel(
                                 LocalSubtitleKind.EmbeddedText
                             },
                     )
-                target to descriptor
+                EmbeddedSubtitleSelection(target = target, descriptor = descriptor)
             }
-        val target = targetAndDescriptor?.first
-        val replacementPlan =
-            currentPlan.copy(
-                selectedSubtitleStreamIndex = option?.streamIndex,
-                subtitleAsset = null,
-                subtitleActivationTarget = target,
-                plannedSubtitle =
-                    targetAndDescriptor?.let { (_, descriptor) ->
-                        PlannedSubtitle.Track(
-                            streamIndex = option?.streamIndex ?: return,
-                            embeddedTrack = descriptor,
-                            deliveryMethod = SubtitleDeliveryMethod.Embed,
-                            kind = subtitleKind(descriptor.codec),
-                            activationTarget = target,
-                            normalizedFormat = descriptor.codec,
-                        )
-                    } ?: PlannedSubtitle.Off,
-            )
-        scheduleOfflineSubtitleReprepare(
-            replacementPlan = replacementPlan,
-            requestedSelection = option?.streamIndex.toSubtitleSelectionIntent(),
-        )
+        scheduleOfflineSubtitleReprepare(currentPlan.withOfflineEmbeddedSubtitle(selection))
     }
 
     private fun selectOfflineSidecar() {
@@ -1706,28 +1685,11 @@ class PlayerViewModel(
                 identity = option.identity,
                 kind = LocalSubtitleKind.ExternalText,
             )
-        scheduleOfflineSubtitleReprepare(
-            replacementPlan =
-                currentPlan.copy(
-                    selectedSubtitleStreamIndex = null,
-                    subtitleAsset = null,
-                    subtitleActivationTarget = target,
-                    plannedSubtitle =
-                        PlannedSubtitle.OfflineSidecar(
-                            identity = option.identity,
-                            label = option.displayName,
-                            language = option.language,
-                            activationTarget = target,
-                        ),
-                ),
-            requestedSelection = SubtitleSelectionIntent.Off,
-        )
+        scheduleOfflineSubtitleReprepare(currentPlan.withOfflineSidecar(option, target))
     }
 
-    private fun scheduleOfflineSubtitleReprepare(
-        replacementPlan: PlaybackPlan,
-        requestedSelection: SubtitleSelectionIntent,
-    ) {
+    private fun scheduleOfflineSubtitleReprepare(replacementPlan: PlaybackPlan) {
+        val requestedSelection = replacementPlan.offlineSubtitleSelection
         val artifactRef = replacementPlan.offlineArtifactRef ?: return
         if (
             replacementPlan.streamMode != StreamMode.Offline ||
@@ -1735,12 +1697,9 @@ class PlayerViewModel(
         ) {
             return
         }
-        val retainedPositionMs =
-            if (offlineReprepareGeneration != null) {
-                offlineRepreparePositionMs ?: playbackState.value.positionMs.coerceAtLeast(0L)
-            } else {
-                playbackState.value.positionMs.coerceAtLeast(0L)
-            }
+        // Overlapping selections keep the checkpoint from before native teardown.
+        val checkpointMs = if (offlineReprepareGeneration != null) offlineRepreparePositionMs else null
+        val retainedPositionMs = checkpointMs ?: playbackState.value.positionMs.coerceAtLeast(0L)
         invalidateSubtitleFallback()
         replanJob?.cancel()
         requestedSubtitleStreamIndex = replacementPlan.selectedSubtitleStreamIndex
@@ -2818,58 +2777,12 @@ class PlayerViewModel(
                     localResumePositionMs = if (startsFromBeginning) 0L else record.localResumePositionMs,
                     launchGeneration = launchGeneration,
                     subtitleActivationRequestId = activationRequestId,
+                    requestedAudioStreamIndex = requestedAudioStreamIndex,
+                    requestedSubtitleSelection = requestedSubtitleSelection,
+                    retainedOfflineSidecarIdentity = retainedOfflineSidecarIdentity,
                 ),
             )
-        val retainedOfflineAudioStreamIndex =
-            requestedAudioStreamIndex?.takeIf { requestedIndex ->
-                offlineProjection.offlinePlan.embeddedAudioTracks.any { track ->
-                    track.jellyfinStreamIndex == requestedIndex && track.directPlayAdmissible
-                }
-            }
-        val retainedOfflineSubtitleDescriptor =
-            (requestedSubtitleSelection as? SubtitleSelectionIntent.Track)?.let { selection ->
-                offlineProjection.offlinePlan.embeddedSubtitleTracks.firstOrNull { track ->
-                    track.jellyfinStreamIndex == selection.streamIndex
-                }
-            }
-        val projectedOfflineSidecar = offlineProjection.offlinePlan.plannedSubtitle as? PlannedSubtitle.OfflineSidecar
-        val retainsOfflineSidecar =
-            projectedOfflineSidecar?.takeIf { sidecar ->
-                sidecar.identity == retainedOfflineSidecarIdentity
-            }
-        val explicitOfflineSubtitleOff =
-            requestedSubtitleSelection == SubtitleSelectionIntent.Off && retainsOfflineSidecar == null
-        val offlinePlanWithRetainedTracks =
-            if (
-                retainedOfflineAudioStreamIndex != null ||
-                retainedOfflineSubtitleDescriptor != null ||
-                explicitOfflineSubtitleOff
-            ) {
-                offlineProjection.offlinePlan.copy(
-                    selectedAudioStreamIndex =
-                        retainedOfflineAudioStreamIndex ?: offlineProjection.offlinePlan.selectedAudioStreamIndex,
-                    selectedSubtitleStreamIndex =
-                        retainedOfflineSubtitleDescriptor?.jellyfinStreamIndex
-                            ?: if (explicitOfflineSubtitleOff) null else offlineProjection.offlinePlan.selectedSubtitleStreamIndex,
-                    plannedSubtitle =
-                        retainedOfflineSubtitleDescriptor?.let { track ->
-                            PlannedSubtitle.Track(
-                                streamIndex = track.jellyfinStreamIndex,
-                                embeddedTrack = track,
-                                deliveryMethod = SubtitleDeliveryMethod.Embed,
-                                kind = subtitleKind(track.codec),
-                                normalizedFormat = track.codec,
-                            )
-                        } ?: if (explicitOfflineSubtitleOff) PlannedSubtitle.Off else offlineProjection.offlinePlan.plannedSubtitle,
-                )
-            } else {
-                offlineProjection.offlinePlan
-            }
-        val selectedOfflineSubtitleSelection =
-            when (val plannedSubtitle = offlinePlanWithRetainedTracks.plannedSubtitle) {
-                is PlannedSubtitle.Track -> SubtitleSelectionIntent.Track(plannedSubtitle.streamIndex)
-                else -> SubtitleSelectionIntent.Off
-            }
+        val projectedPlan = offlineProjection.offlinePlan
         val launchContext =
             withContext(workDispatcher) {
                 getPlaybackLaunchContextUseCase(session = session, itemId = itemId, mediaSourceId = sourceId)
@@ -2893,10 +2806,10 @@ class PlayerViewModel(
         selectedMediaSourceId = sourceId
         selectedSourceContainer = offlineProjection.sourceContainer
         mediaStreams = offlineProjection.mediaStreams
-        this.requestedAudioStreamIndex = offlinePlanWithRetainedTracks.selectedAudioStreamIndex
-        installedAudioStreamIndex = offlinePlanWithRetainedTracks.selectedAudioStreamIndex
-        this.requestedSubtitleStreamIndex = offlinePlanWithRetainedTracks.selectedSubtitleStreamIndex
-        this.requestedSubtitleSelection = selectedOfflineSubtitleSelection
+        this.requestedAudioStreamIndex = projectedPlan.selectedAudioStreamIndex
+        installedAudioStreamIndex = projectedPlan.selectedAudioStreamIndex
+        this.requestedSubtitleStreamIndex = projectedPlan.selectedSubtitleStreamIndex
+        this.requestedSubtitleSelection = offlineProjection.selectedSubtitleSelection
         requestedLocalSubtitleAsset = null
         offlineSidecarOption = offlineProjection.offlineSidecarOption
         qualitySession =
@@ -2904,7 +2817,7 @@ class PlayerViewModel(
                 policy = activePlaybackPreferences.effectiveDefaultQualityPolicy(backend),
                 maximumBitrateBps = null,
             )
-        explicitAudioStreamIndex = offlinePlanWithRetainedTracks.selectedAudioStreamIndex
+        explicitAudioStreamIndex = projectedPlan.selectedAudioStreamIndex
         backendResolvedForSession = false
 
         val resolvedBackend =
@@ -2936,9 +2849,9 @@ class PlayerViewModel(
         }
         backend = resolvedBackend
         val offlinePlan =
-            offlinePlanWithRetainedTracks
+            projectedPlan
                 .withAudioActivationTarget(
-                    offlinePlanWithRetainedTracks.selectedAudioStreamIndex?.let(::newAudioActivationTarget),
+                    projectedPlan.selectedAudioStreamIndex?.let(::newAudioActivationTarget),
                 ).withSubtitleActivationTarget(
                     requestId = activationRequestId,
                     itemId = itemId,
@@ -3050,19 +2963,11 @@ class PlayerViewModel(
         }
         val preparePlan =
             if (reportingAuthority == OfflinePrepareReportingAuthority.PreserveCurrent) {
-                plan
-                    ?.takeIf { current ->
-                        current.streamMode == StreamMode.Offline &&
-                            current.itemId == itemId &&
-                            current.offlineArtifactRef == artifactRef
-                    }?.let { current ->
-                        playbackPlan.copy(
-                            selectedAudioStreamIndex = current.selectedAudioStreamIndex,
-                            audioActivationTarget = current.audioActivationTarget,
-                            playbackSpeed = playbackSpeed,
-                            subtitleStyle = subtitleStyle,
-                        )
-                    } ?: playbackPlan
+                playbackPlan.forOfflineReprepare(
+                    currentPlan = plan,
+                    playbackSpeed = playbackSpeed,
+                    subtitleStyle = subtitleStyle,
+                )
             } else {
                 playbackPlan
             }

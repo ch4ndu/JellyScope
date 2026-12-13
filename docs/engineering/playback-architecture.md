@@ -18,14 +18,19 @@ decisions, typed planner failures, diagnostic vocabulary and formatting, and
 health and recovery decisions. Compose and tvOS share `PlaybackSessionQuality`,
 launch audio selection and PlaybackInfo request policy in `playback-policy`.
 Each host validates the source, owns the recovery budget and decides when to
-commit a proposed selection. `diagnostics-runtime` captures safe reports and
+commit a proposed selection. Each host recorder uses its own
+`PlaybackTrackDiagnostics` to suppress repeated track facts within a session
+and prepare attempt. The host checks controller ownership again after an
+asynchronous failure probe. `diagnostics-runtime` captures safe reports and
 prepares timelines. `player-runtime` owns native probes, controllers, surfaces,
 Android factory bindings and Apple interop. `storage` implements persistence.
 `transport` handles API calls and bounded HTTP reads with core-configured
 clients. Session identity belongs to `auth-session` and configured client
 lifetimes to app composition. `shared-core` runs the planner, repositories,
 account-qualified offline validation, uploads and reporting. `playback`
-owns Compose presentation. Root DI binds implementations.
+owns Compose presentation. Its offline projection resolves retained tracks and
+builds replacement plans. The player host validates the active download and
+selection before applying a replacement. Root DI binds implementations.
 
 ## 2. End-to-end decision pipeline
 
