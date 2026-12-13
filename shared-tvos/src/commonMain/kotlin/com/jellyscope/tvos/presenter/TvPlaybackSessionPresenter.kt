@@ -7,9 +7,7 @@ import com.jellyscope.core.domain.model.JellyfinImageUrlBuilder
 import com.jellyscope.core.domain.model.LocalSubtitleAsset
 import com.jellyscope.core.domain.model.LocalSubtitleContext
 import com.jellyscope.core.domain.model.MediaItem
-import com.jellyscope.core.domain.model.MediaItemDetail
 import com.jellyscope.core.domain.model.MediaKind
-import com.jellyscope.core.domain.model.MediaVersion
 import com.jellyscope.core.domain.model.PlaybackPreferences
 import com.jellyscope.core.domain.model.PlaybackSelection
 import com.jellyscope.core.domain.model.PlaybackSelectionKey
@@ -29,6 +27,7 @@ import com.jellyscope.core.domain.playback.DeviceProfileProvider
 import com.jellyscope.core.domain.playback.DisplacedRecoveryLineage
 import com.jellyscope.core.domain.playback.EmbeddedAudioSelection
 import com.jellyscope.core.domain.playback.EmbeddedSubtitleSelection
+import com.jellyscope.core.domain.playback.InitialEmbeddedSubtitle
 import com.jellyscope.core.domain.playback.LocalSubtitleKind
 import com.jellyscope.core.domain.playback.MediaSegment
 import com.jellyscope.core.domain.playback.PlannedSubtitle
@@ -82,7 +81,10 @@ import com.jellyscope.core.domain.playback.SubtitleStyle
 import com.jellyscope.core.domain.playback.SubtitleTrackOption
 import com.jellyscope.core.domain.playback.audioOptions
 import com.jellyscope.core.domain.playback.canRejectPlaybackChange
-import com.jellyscope.core.domain.playback.defaultSubtitleStreamIndex
+import com.jellyscope.core.domain.playback.fallbackSubtitleSelection
+import com.jellyscope.core.domain.playback.initialEmbeddedAudioSelection
+import com.jellyscope.core.domain.playback.initialEmbeddedSubtitle
+import com.jellyscope.core.domain.playback.isValidFor
 import com.jellyscope.core.domain.playback.jellyfinSubtitleTarget
 import com.jellyscope.core.domain.playback.localKind
 import com.jellyscope.core.domain.playback.millisecondsToTicks
@@ -90,12 +92,12 @@ import com.jellyscope.core.domain.playback.playbackInfoRequestPolicy
 import com.jellyscope.core.domain.playback.playerQualityOptions
 import com.jellyscope.core.domain.playback.positionForRetry
 import com.jellyscope.core.domain.playback.preferredAudioStreamIndex
-import com.jellyscope.core.domain.playback.preferredSubtitleStreamIndex
 import com.jellyscope.core.domain.playback.qualityOptions
 import com.jellyscope.core.domain.playback.qualityRungForBitrate
 import com.jellyscope.core.domain.playback.resolveLaunchAudioSelection
 import com.jellyscope.core.domain.playback.resolvePlayerBackend
 import com.jellyscope.core.domain.playback.resolveSelectedSubtitleMediaStream
+import com.jellyscope.core.domain.playback.selectedVersion
 import com.jellyscope.core.domain.playback.subtitleOptions
 import com.jellyscope.core.domain.playback.subtitleRenderInfo
 import com.jellyscope.core.domain.playback.withReplacementSeekTarget
@@ -2123,22 +2125,7 @@ class TvPlaybackSessionPresenter(
         playbackHealthCoordinator.start(generation = playbackHealthGeneration, context = playbackHealthSessionContext())
         selectedQuality = PlaybackSessionQuality.inherited(preferences.effectiveDefaultQualityPolicy(playerController.activeBackend))
         val subtitleOptions = subtitleOptions(mediaStreams)
-        val explicitInitialSubtitle =
-            when {
-                !initialRouteIntentApplies -> SubtitleSelectionIntent.Unspecified
-                initialSubtitleMode == TvPlaybackSubtitleMode.Off -> SubtitleSelectionIntent.Off
-                initialSubtitleMode == TvPlaybackSubtitleMode.Track ->
-                    initialSubtitleStreamIndex
-                        ?.takeIf { index -> subtitleOptions.any { option -> option.streamIndex == index } }
-                        ?.let(SubtitleSelectionIntent::Track)
-                        ?: SubtitleSelectionIntent.Unspecified
-                initialSubtitleMode == TvPlaybackSubtitleMode.LocalAsset ->
-                    initialSubtitleAssetId
-                        ?.takeIf(String::isNotBlank)
-                        ?.let(SubtitleSelectionIntent::LocalAsset)
-                        ?: SubtitleSelectionIntent.Off
-                else -> SubtitleSelectionIntent.Unspecified
-            }
+        val explicitInitialSubtitle = initialRouteSubtitle(initialRouteIntentApplies, subtitleOptions)
         val subtitleResolution =
             withContext(dispatchers.work) {
                 resolveSubtitleSelection(
@@ -3193,38 +3180,36 @@ class TvPlaybackSessionPresenter(
     }
 
     private fun applyInitialEmbeddedSelections(playbackPlan: PlaybackPlan) {
-        if (playbackPlan.streamMode == StreamMode.DirectPlay) {
-            val target = playbackPlan.audioActivationTarget
-            val descriptor =
-                playbackPlan.embeddedAudioTracks.firstOrNull { track ->
-                    track.jellyfinStreamIndex == playbackPlan.selectedAudioStreamIndex
-                }
-            if (target != null && descriptor != null) {
-                playerController.selectEmbeddedAudio(
-                    EmbeddedAudioSelection(target = target, descriptor = descriptor),
-                )
-            }
+        playbackPlan.initialEmbeddedAudioSelection(allowOffline = false)?.let { selection ->
+            playerController.selectEmbeddedAudio(selection)
         }
-        when (val plannedSubtitle = playbackPlan.plannedSubtitle) {
-            is PlannedSubtitle.Off, is PlannedSubtitle.Unavailable -> playerController.selectEmbeddedSubtitle(null)
-            is PlannedSubtitle.LocalAsset -> Unit
-            is PlannedSubtitle.OfflineSidecar -> Unit
-            is PlannedSubtitle.Track ->
-                if (plannedSubtitle.deliveryMethod in localEmbeddedDeliveryMethods) {
-                    val target = plannedSubtitle.activationTarget ?: return
-                    playerController.selectEmbeddedSubtitle(
-                        EmbeddedSubtitleSelection(
-                            target = target,
-                            descriptor = plannedSubtitle.embeddedTrack ?: return,
-                        ),
-                    )
-                }
+        when (val subtitle = playbackPlan.plannedSubtitle.initialEmbeddedSubtitle()) {
+            InitialEmbeddedSubtitle.Clear -> playerController.selectEmbeddedSubtitle(null)
+            is InitialEmbeddedSubtitle.Select -> playerController.selectEmbeddedSubtitle(subtitle.selection)
+            InitialEmbeddedSubtitle.NoAction -> Unit
         }
     }
 
-    // Stored durable intent (invalid entries deleted — the intent store is
-    // device-local, so this never clobbers another device), then preferred
-    // language, then the default track, then Off.
+    private fun initialRouteSubtitle(
+        initialRouteIntentApplies: Boolean,
+        subtitleOptions: List<SubtitleTrackOption>,
+    ): SubtitleSelectionIntent =
+        when {
+            !initialRouteIntentApplies -> SubtitleSelectionIntent.Unspecified
+            initialSubtitleMode == TvPlaybackSubtitleMode.Off -> SubtitleSelectionIntent.Off
+            initialSubtitleMode == TvPlaybackSubtitleMode.Track ->
+                initialSubtitleStreamIndex
+                    ?.takeIf { index -> subtitleOptions.any { option -> option.streamIndex == index } }
+                    ?.let(SubtitleSelectionIntent::Track)
+                    ?: SubtitleSelectionIntent.Unspecified
+            initialSubtitleMode == TvPlaybackSubtitleMode.LocalAsset ->
+                initialSubtitleAssetId
+                    ?.takeIf(String::isNotBlank)
+                    ?.let(SubtitleSelectionIntent::LocalAsset)
+                    ?: SubtitleSelectionIntent.Off
+            else -> SubtitleSelectionIntent.Unspecified
+        }
+
     private suspend fun resolveSubtitleSelection(
         explicit: SubtitleSelectionIntent,
         stored: SubtitleSelectionIntent?,
@@ -3232,14 +3217,9 @@ class TvPlaybackSessionPresenter(
         options: List<SubtitleTrackOption>,
     ): TvResolvedSubtitleSelection {
         resolveExplicitSubtitleSelection(explicit, key, options)?.let { return it }
+        if (stored != null && stored.isValidFor(options)) return TvResolvedSubtitleSelection(stored)
         when (stored) {
-            SubtitleSelectionIntent.Off -> return TvResolvedSubtitleSelection(SubtitleSelectionIntent.Off)
-            is SubtitleSelectionIntent.Track ->
-                if (options.any { option -> option.streamIndex == stored.streamIndex }) {
-                    return TvResolvedSubtitleSelection(stored)
-                } else {
-                    saveSubtitleSelection.delete(key)
-                }
+            is SubtitleSelectionIntent.Track -> saveSubtitleSelection.delete(key)
             is SubtitleSelectionIntent.LocalAsset -> {
                 val asset = getLocalSubtitleAsset?.invoke(stored.assetId, key.toLocalSubtitleContext())
                 if (asset != null) {
@@ -3251,15 +3231,9 @@ class TvPlaybackSessionPresenter(
                     localAssetUnavailable = true,
                 )
             }
-            SubtitleSelectionIntent.Unspecified, null -> Unit
+            else -> Unit
         }
-        val selection =
-            options
-                .preferredSubtitleStreamIndex(preferences.preferredSubtitleLanguage)
-                ?.let(SubtitleSelectionIntent::Track)
-                ?: options.defaultSubtitleStreamIndex()?.let(SubtitleSelectionIntent::Track)
-                ?: SubtitleSelectionIntent.Off
-        return TvResolvedSubtitleSelection(selection)
+        return TvResolvedSubtitleSelection(options.fallbackSubtitleSelection(preferences.preferredSubtitleLanguage))
     }
 
     private suspend fun resolveExplicitSubtitleSelection(
@@ -3267,14 +3241,9 @@ class TvPlaybackSessionPresenter(
         key: SubtitleSelectionKey,
         options: List<SubtitleTrackOption>,
     ): TvResolvedSubtitleSelection? =
-        when (selection) {
-            SubtitleSelectionIntent.Unspecified -> null
-            SubtitleSelectionIntent.Off -> TvResolvedSubtitleSelection(SubtitleSelectionIntent.Off)
-            is SubtitleSelectionIntent.Track ->
-                selection
-                    .takeIf { candidate -> options.any { option -> option.streamIndex == candidate.streamIndex } }
-                    ?.let(::TvResolvedSubtitleSelection)
-            is SubtitleSelectionIntent.LocalAsset -> {
+        when {
+            selection.isValidFor(options) -> TvResolvedSubtitleSelection(selection)
+            selection is SubtitleSelectionIntent.LocalAsset -> {
                 val asset = getLocalSubtitleAsset?.invoke(selection.assetId, key.toLocalSubtitleContext())
                 if (asset != null) {
                     TvResolvedSubtitleSelection(selection, localAsset = asset)
@@ -3285,6 +3254,7 @@ class TvPlaybackSessionPresenter(
                     )
                 }
             }
+            else -> null
         }
 
     private fun subtitleSelectionKey(
@@ -3860,12 +3830,6 @@ private data class TvLocalSubtitleRepair(
     val itemId: String,
     val mediaSourceId: String,
 )
-
-private fun MediaItemDetail.selectedVersion(requestedMediaSourceId: String?): MediaVersion? =
-    requestedMediaSourceId
-        ?.takeIf { id -> id.isNotBlank() }
-        ?.let { id -> versions.firstOrNull { version -> version.id == id } }
-        ?: versions.firstOrNull { version -> version.id.isNotBlank() }
 
 private val localEmbeddedDeliveryMethods =
     setOf(SubtitleDeliveryMethod.Embed, SubtitleDeliveryMethod.Hls)

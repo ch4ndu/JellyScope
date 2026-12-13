@@ -40,7 +40,9 @@ Each host checks its own countdown and queue identity before asking
 ## 2. End-to-end decision pipeline
 
 1. Pin a concrete backend before PlaybackInfo. Compose production starts with
-   an inert pending controller. Once detail, preferences and item override are
+   an inert pending controller. Both hosts use shared version selection
+   and subtitle fallback rules. Each checks which launch choices belong
+   to the selected source. Once detail, preferences and item override are
    known, construct the resolved backend on work and install on Main.
    Direct/test injection stays concrete unless marked pending. Compose
    retains release-first controller replacement and its existing ExoPlayer
@@ -58,8 +60,11 @@ Each host checks its own countdown and queue identity before asking
    conclusion in the plan and diagnostics. `PlaybackInfoPlanner` applies
    [server authority](playback-policy.md#server-response-and-container-authority)
    and source-copy preflight to choose the stream.
-4. Install the plan and publish native facts. The shared health coordinator
-   evaluates sanitized observations. The pure Auto coordinator decides the
+4. Install the plan and publish native facts. Apply embedded audio before
+   subtitles. Off and Unavailable clear the embedded subtitle. A missing
+   target or descriptor on a track leaves the current selection alone.
+   The shared health coordinator evaluates sanitized observations.
+   The pure Auto coordinator decides the
    notice or bounded replan, including typed manual choices for inherited Auto.
    The ViewModel or presenter owns lifecycle, position, reporting and when the
    recovery can run. See [runtime recovery](playback-runtime.md#error-and-audio-recovery).

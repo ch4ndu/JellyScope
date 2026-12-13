@@ -4,7 +4,6 @@ package com.jellyscope.ui.screen.player
 
 import com.jellyscope.core.domain.model.MediaItemDetail
 import com.jellyscope.core.domain.model.MediaKind
-import com.jellyscope.core.domain.model.MediaVersion
 import com.jellyscope.core.domain.playback.PlaybackContentTimeline
 import com.jellyscope.core.domain.playback.PlaybackContentTimelineSource
 import com.jellyscope.core.domain.playback.PlaybackPlan
@@ -22,12 +21,6 @@ internal data class ActivePlaybackTimelineSourceFacts(
     val runtimeMs: Long?,
     val isInfiniteStream: Boolean?,
 )
-
-internal fun MediaItemDetail.selectedVersion(requestedMediaSourceId: String?): MediaVersion? =
-    requestedMediaSourceId
-        ?.takeIf { id -> id.isNotBlank() }
-        ?.let { id -> versions.firstOrNull { version -> version.id == id } }
-        ?: versions.firstOrNull { version -> version.id.isNotBlank() }
 
 internal fun MediaItemDetail.toActivePlaybackTimelineFacts(generation: Long): ActivePlaybackTimelineFacts =
     ActivePlaybackTimelineFacts(

@@ -43,6 +43,7 @@ import com.jellyscope.core.domain.playback.DeviceProfileProvider
 import com.jellyscope.core.domain.playback.DisplacedRecoveryLineage
 import com.jellyscope.core.domain.playback.EmbeddedAudioSelection
 import com.jellyscope.core.domain.playback.EmbeddedSubtitleSelection
+import com.jellyscope.core.domain.playback.InitialEmbeddedSubtitle
 import com.jellyscope.core.domain.playback.LocalSubtitleKind
 import com.jellyscope.core.domain.playback.MAX_PLAYBACK_SPEED
 import com.jellyscope.core.domain.playback.MIN_PLAYBACK_SPEED
@@ -122,8 +123,11 @@ import com.jellyscope.core.domain.playback.VideoOutputObservation
 import com.jellyscope.core.domain.playback.audioOptions
 import com.jellyscope.core.domain.playback.canRejectPlaybackChange
 import com.jellyscope.core.domain.playback.currentSegment
-import com.jellyscope.core.domain.playback.defaultSubtitleStreamIndex
+import com.jellyscope.core.domain.playback.fallbackSubtitleSelection
+import com.jellyscope.core.domain.playback.initialEmbeddedAudioSelection
+import com.jellyscope.core.domain.playback.initialEmbeddedSubtitle
 import com.jellyscope.core.domain.playback.isExternalSubtitle
+import com.jellyscope.core.domain.playback.isValidFor
 import com.jellyscope.core.domain.playback.jellyfinSubtitleTarget
 import com.jellyscope.core.domain.playback.localKind
 import com.jellyscope.core.domain.playback.millisecondsToTicks
@@ -132,12 +136,12 @@ import com.jellyscope.core.domain.playback.playbackInfoRequestPolicy
 import com.jellyscope.core.domain.playback.playerQualityOptions
 import com.jellyscope.core.domain.playback.positionForRetry
 import com.jellyscope.core.domain.playback.preferredAudioStreamIndex
-import com.jellyscope.core.domain.playback.preferredSubtitleStreamIndex
 import com.jellyscope.core.domain.playback.qualityOptions
 import com.jellyscope.core.domain.playback.resolveLaunchAudioSelection
 import com.jellyscope.core.domain.playback.resolveOfflinePlaybackBackend
 import com.jellyscope.core.domain.playback.resolvePlayerBackend
 import com.jellyscope.core.domain.playback.resolveSelectedSubtitleMediaStream
+import com.jellyscope.core.domain.playback.selectedVersion
 import com.jellyscope.core.domain.playback.strongestPendingRecoveryTrigger
 import com.jellyscope.core.domain.playback.subtitleKind
 import com.jellyscope.core.domain.playback.subtitleOptions
@@ -3233,11 +3237,7 @@ class PlayerViewModel(
             deleteInvalidSubtitleTrack(key, stored)
         }
 
-        return options
-            .preferredSubtitleStreamIndex(playbackPreferences.preferredSubtitleLanguage)
-            ?.let(SubtitleSelectionIntent::Track)
-            ?: options.defaultSubtitleStreamIndex()?.let(SubtitleSelectionIntent::Track)
-            ?: SubtitleSelectionIntent.Off
+        return options.fallbackSubtitleSelection(playbackPreferences.preferredSubtitleLanguage)
     }
 
     private suspend fun deleteInvalidSubtitleTrack(
@@ -3307,16 +3307,6 @@ class PlayerViewModel(
             label = label,
             language = language,
         )
-
-    private fun SubtitleSelectionIntent?.isValidFor(options: List<SubtitleTrackOption>): Boolean =
-        when (this) {
-            SubtitleSelectionIntent.Off -> true
-            is SubtitleSelectionIntent.Track -> options.any { option -> option.streamIndex == streamIndex }
-            is SubtitleSelectionIntent.LocalAsset -> false
-            SubtitleSelectionIntent.Unspecified,
-            null,
-            -> false
-        }
 
     private fun Int?.toSubtitleSelectionIntent(): SubtitleSelectionIntent =
         this?.let(SubtitleSelectionIntent::Track) ?: SubtitleSelectionIntent.Off
@@ -5331,42 +5321,13 @@ class PlayerViewModel(
     }
 
     private fun applyInitialEmbeddedSelections(playbackPlan: PlaybackPlan) {
-        if (
-            playbackPlan.streamMode == StreamMode.DirectPlay ||
-            playbackPlan.streamMode == StreamMode.Offline
-        ) {
-            val target = playbackPlan.audioActivationTarget
-            val descriptor =
-                playbackPlan.embeddedAudioTracks.firstOrNull { track ->
-                    track.jellyfinStreamIndex == playbackPlan.selectedAudioStreamIndex
-                }
-            if (target != null && descriptor != null) {
-                playerController.selectEmbeddedAudio(
-                    EmbeddedAudioSelection(target = target, descriptor = descriptor),
-                )
-            }
+        playbackPlan.initialEmbeddedAudioSelection(allowOffline = true)?.let { selection ->
+            playerController.selectEmbeddedAudio(selection)
         }
-
-        val plannedSubtitle = playbackPlan.plannedSubtitle
-        if (plannedSubtitle is PlannedSubtitle.Off || plannedSubtitle is PlannedSubtitle.Unavailable) {
-            playerController.selectEmbeddedSubtitle(null)
-            return
-        }
-        if (plannedSubtitle is PlannedSubtitle.LocalAsset) {
-            return
-        }
-        if (plannedSubtitle is PlannedSubtitle.OfflineSidecar) {
-            return
-        }
-        plannedSubtitle as PlannedSubtitle.Track
-        if (plannedSubtitle.deliveryMethod in localEmbeddedDeliveryMethods) {
-            val target = plannedSubtitle.activationTarget ?: return
-            playerController.selectEmbeddedSubtitle(
-                EmbeddedSubtitleSelection(
-                    target = target,
-                    descriptor = plannedSubtitle.embeddedTrack ?: return,
-                ),
-            )
+        when (val subtitle = playbackPlan.plannedSubtitle.initialEmbeddedSubtitle()) {
+            InitialEmbeddedSubtitle.Clear -> playerController.selectEmbeddedSubtitle(null)
+            is InitialEmbeddedSubtitle.Select -> playerController.selectEmbeddedSubtitle(subtitle.selection)
+            InitialEmbeddedSubtitle.NoAction -> Unit
         }
     }
 
