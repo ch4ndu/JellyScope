@@ -33,7 +33,6 @@ import com.jellyscope.core.domain.playback.AudioActivationTarget
 import com.jellyscope.core.domain.playback.AutoPlaybackRecoveryCoordinator
 import com.jellyscope.core.domain.playback.AutoPlaybackRecoveryDecision
 import com.jellyscope.core.domain.playback.AutoPlaybackRecoveryInput
-import com.jellyscope.core.domain.playback.AutoPlaybackRecoveryPromptReason
 import com.jellyscope.core.domain.playback.AutoPlaybackRecoveryState
 import com.jellyscope.core.domain.playback.AutoPlaybackRecoveryTrigger
 import com.jellyscope.core.domain.playback.BackendSourceDescriptor
@@ -68,7 +67,6 @@ import com.jellyscope.core.domain.playback.PlaybackHealthGuidancePolicy
 import com.jellyscope.core.domain.playback.PlaybackHealthMeasurementCapabilities
 import com.jellyscope.core.domain.playback.PlaybackHealthSessionContext
 import com.jellyscope.core.domain.playback.PlaybackHealthSessionCoordinator
-import com.jellyscope.core.domain.playback.PlaybackHealthSignal
 import com.jellyscope.core.domain.playback.PlaybackHealthSignalKind
 import com.jellyscope.core.domain.playback.PlaybackHealthThresholdClass
 import com.jellyscope.core.domain.playback.PlaybackInfoPlanner
@@ -122,10 +120,12 @@ import com.jellyscope.core.domain.playback.TrickplayInfo
 import com.jellyscope.core.domain.playback.VideoOutputObservation
 import com.jellyscope.core.domain.playback.audioOptions
 import com.jellyscope.core.domain.playback.canRejectPlaybackChange
+import com.jellyscope.core.domain.playback.compatibilityRecoveryRequest
 import com.jellyscope.core.domain.playback.currentSegment
 import com.jellyscope.core.domain.playback.fallbackSubtitleSelection
 import com.jellyscope.core.domain.playback.initialEmbeddedAudioSelection
 import com.jellyscope.core.domain.playback.initialEmbeddedSubtitle
+import com.jellyscope.core.domain.playback.installedAudioGap
 import com.jellyscope.core.domain.playback.isExternalSubtitle
 import com.jellyscope.core.domain.playback.isValidFor
 import com.jellyscope.core.domain.playback.jellyfinSubtitleTarget
@@ -136,7 +136,9 @@ import com.jellyscope.core.domain.playback.playbackInfoRequestPolicy
 import com.jellyscope.core.domain.playback.playerQualityOptions
 import com.jellyscope.core.domain.playback.positionForRetry
 import com.jellyscope.core.domain.playback.preferredAudioStreamIndex
+import com.jellyscope.core.domain.playback.preservesBackendSwitchIntent
 import com.jellyscope.core.domain.playback.qualityOptions
+import com.jellyscope.core.domain.playback.qualityRecoveryRequest
 import com.jellyscope.core.domain.playback.resolveLaunchAudioSelection
 import com.jellyscope.core.domain.playback.resolveOfflinePlaybackBackend
 import com.jellyscope.core.domain.playback.resolvePlayerBackend
@@ -146,6 +148,8 @@ import com.jellyscope.core.domain.playback.strongestPendingRecoveryTrigger
 import com.jellyscope.core.domain.playback.subtitleKind
 import com.jellyscope.core.domain.playback.subtitleOptions
 import com.jellyscope.core.domain.playback.thresholdClass
+import com.jellyscope.core.domain.playback.toAutoPlaybackRecoveryTrigger
+import com.jellyscope.core.domain.playback.toNoticeReason
 import com.jellyscope.core.domain.playback.unambiguousAudioStreamIndexes
 import com.jellyscope.core.domain.playback.withReplacementSeekTarget
 import com.jellyscope.core.domain.playback.withSubtitleActivationTarget
@@ -481,7 +485,7 @@ class PlayerViewModel(
                 )
                 // Warning settings hide presentation, never automatic recovery.
                 if (playbackHealthGuidancePolicy == PlaybackHealthGuidancePolicy.Actionable) {
-                    handleAutomaticRecoverySignal(signal)
+                    signal.kind.toAutoPlaybackRecoveryTrigger()?.let(::handleAutomaticRecoveryTrigger)
                 }
             },
             onGuidanceChanged = { guidance ->
@@ -4095,7 +4099,14 @@ class PlayerViewModel(
                 return null
             }
         if (!isCurrentBackendSwitch(switch)) return null
-        if (!preservesBackendSwitchIntent(playbackPlan, switch)) {
+        if (
+            !playbackPlan.preservesBackendSwitchIntent(
+                itemId = switch.itemId,
+                mediaSourceId = switch.mediaSourceId,
+                explicitAudioStreamIndex = switch.explicitAudioStreamIndex,
+                subtitleSelection = switch.requestedSubtitleSelection,
+            )
+        ) {
             switch.planningError = PlaybackError.UnsupportedMedia
             return null
         }
@@ -4114,29 +4125,6 @@ class PlayerViewModel(
             qualityPolicy = quality.policy,
             qualityCapOrigin = quality.capOrigin,
         )
-    }
-
-    private fun preservesBackendSwitchIntent(
-        playbackPlan: PlaybackPlan,
-        switch: BackendSwitchSnapshot,
-    ): Boolean {
-        if (playbackPlan.itemId != switch.itemId || playbackPlan.mediaSourceId != switch.mediaSourceId) return false
-        if (
-            switch.explicitAudioStreamIndex != null &&
-            playbackPlan.selectedAudioStreamIndex != switch.explicitAudioStreamIndex
-        ) {
-            return false
-        }
-        return when (val selection = switch.requestedSubtitleSelection) {
-            SubtitleSelectionIntent.Unspecified -> true
-            SubtitleSelectionIntent.Off -> playbackPlan.plannedSubtitle is PlannedSubtitle.Off
-            is SubtitleSelectionIntent.Track ->
-                (playbackPlan.plannedSubtitle as? PlannedSubtitle.Track)?.streamIndex == selection.streamIndex
-            is SubtitleSelectionIntent.LocalAsset ->
-                playbackPlan.subtitleAsset?.let { asset ->
-                    asset is SubtitleAsset.LocalFile && asset.assetId == selection.assetId
-                } == true
-        }
     }
 
     private fun keepCurrentPlaybackAfterBackendSwitchFailure(switch: BackendSwitchSnapshot) {
@@ -4893,20 +4881,6 @@ class PlayerViewModel(
             backend = backend,
         )
 
-    private fun handleAutomaticRecoverySignal(signal: PlaybackHealthSignal) {
-        val trigger =
-            when (signal.kind) {
-                PlaybackHealthSignalKind.NoVideoOutput -> AutoPlaybackRecoveryTrigger.NoVideoOutput
-                PlaybackHealthSignalKind.CumulativeBuffering -> AutoPlaybackRecoveryTrigger.CumulativeBuffering
-                PlaybackHealthSignalKind.RepeatedStalls -> AutoPlaybackRecoveryTrigger.RepeatedStalls
-                PlaybackHealthSignalKind.DroppedFrames -> AutoPlaybackRecoveryTrigger.DroppedFrames
-                PlaybackHealthSignalKind.SlowStartup,
-                PlaybackHealthSignalKind.LongBuffering,
-                -> return
-            }
-        handleAutomaticRecoveryTrigger(trigger)
-    }
-
     private fun handleAutomaticRecoveryTrigger(trigger: AutoPlaybackRecoveryTrigger): AutomaticRecoveryDiagnostic? {
         // An owned install or unsettled queue identity rejects before spending recovery state or the PiP slot.
         if (installationAttempt != null || queueSwitchInFlight) return null
@@ -4961,15 +4935,7 @@ class PlayerViewModel(
                 playbackHealthCoordinator.dismissGuidance()
                 replanAtPosition(
                     targetPositionMs = playerController.playbackState.value.positionMs,
-                    requestPolicy =
-                        PlaybackInfoRequestPolicy(
-                            enableDirectPlay = false,
-                            enableDirectStream = false,
-                            allowVideoStreamCopy = false,
-                            clientTrigger = PlaybackClientTrigger.PlayerFailureFallback,
-                            bitrateConstraint = qualitySession.activeBitrateConstraint(autoRecoveryState.runtimeQualityCapBps),
-                            recoveryIntent = PlaybackRecoveryIntent.Compatibility,
-                        ),
+                    requestPolicy = qualitySession.compatibilityRecoveryRequest(autoRecoveryState.runtimeQualityCapBps),
                     forcePlay = true,
                 )
                 return true
@@ -4979,12 +4945,7 @@ class PlayerViewModel(
                 qualitySession = qualitySession.recoverWithAutoCap(decision.maxBitrateBps)
                 replanAtPosition(
                     targetPositionMs = playerController.playbackState.value.positionMs,
-                    requestPolicy =
-                        PlaybackInfoRequestPolicy(
-                            clientTrigger = PlaybackClientTrigger.PlayerFailureFallback,
-                            bitrateConstraint = PlaybackBitrateConstraint.AutoSessionLimit(decision.maxBitrateBps),
-                            recoveryIntent = PlaybackRecoveryIntent.Quality,
-                        ),
+                    requestPolicy = decision.qualityRecoveryRequest(),
                     forcePlay = true,
                 )
                 return true
@@ -5012,20 +4973,6 @@ class PlayerViewModel(
             is AutoPlaybackRecoveryDecision.CompatibilityReplan -> PlaybackRecoveryDecision.CompatibilityReplan
             is AutoPlaybackRecoveryDecision.LowerTo -> PlaybackRecoveryDecision.LowerQuality
             is AutoPlaybackRecoveryDecision.PromptUser -> PlaybackRecoveryDecision.PromptUser
-        }
-
-    private fun AutoPlaybackRecoveryPromptReason.toNoticeReason(): PlaybackActionNoticeReason =
-        when (this) {
-            AutoPlaybackRecoveryPromptReason.OriginalPlaybackFailed ->
-                PlaybackActionNoticeReason.OriginalPlaybackFailed
-            AutoPlaybackRecoveryPromptReason.FixedQualityFailed ->
-                PlaybackActionNoticeReason.FixedQualityFailed
-            AutoPlaybackRecoveryPromptReason.CompatibilityRecoveryExhausted ->
-                PlaybackActionNoticeReason.CompatibilityRecoveryExhausted
-            AutoPlaybackRecoveryPromptReason.QualityRecoveryExhausted,
-            AutoPlaybackRecoveryPromptReason.NoLowerQualityAvailable,
-            AutoPlaybackRecoveryPromptReason.AutoQualityRecoveryRequiresExplicitSessionChoice,
-            -> PlaybackActionNoticeReason.NoLowerQualityAvailable
         }
 
     private fun updatePlaybackHealthSessionContext() {
@@ -5868,10 +5815,7 @@ class PlayerViewModel(
      * Same-plan Retry passes its logical plan facts as [expectedPlan] while [expectedInstalledPlan]
      * guards the prepared identity: the existing one, the controller's restored retained snapshot,
      * or still null when Retry could not qualify restored authority. The overrides replace a transitional Retry snapshot.
-     * Only ordinary Error Retry sets [includeInadmissibleAudio]: a present switch-inadmissible descriptor then counts
-     * as a gap when [audioRecoveryTarget] still records its executed, unresolved fallback. Server-approved initial
-     * audio has no such record, so its switch stamp alone never triggers a fallback. A current exact Active snapshot
-     * for the target resolves it even before the collector retires the record.
+     * Only ordinary Error Retry sets [includeInadmissibleAudio] for [installedAudioGap].
      */
     private fun maybeStartInstalledActivationFallback(
         expectedController: PlayerController,
@@ -5891,18 +5835,11 @@ class PlayerViewModel(
         }
         val nativeState = playerController.playbackState.value
         val audioTarget =
-            expectedPlan.audioActivationTarget?.takeIf { target ->
-                expectedPlan.streamMode == StreamMode.DirectPlay &&
-                    expectedPlan.embeddedAudioTracks.none { track ->
-                        track.jellyfinStreamIndex == target.streamIndex &&
-                            (
-                                !includeInadmissibleAudio ||
-                                    track.directPlayAdmissible ||
-                                    audioRecoveryTarget != target ||
-                                    (nativeState.audioActivation as? AudioActivationState.Active)?.target == target
-                            )
-                    }
-            }
+            expectedPlan.installedAudioGap(
+                nativeActivation = nativeState.audioActivation,
+                audioRecoveryTarget = audioRecoveryTarget,
+                includeInadmissibleAudio = includeInadmissibleAudio,
+            )
         val unavailableSubtitle = expectedPlan.plannedSubtitle as? PlannedSubtitle.Unavailable
         val subtitleTarget = unavailableSubtitle?.activationTarget
         if (subtitleTarget != null) {

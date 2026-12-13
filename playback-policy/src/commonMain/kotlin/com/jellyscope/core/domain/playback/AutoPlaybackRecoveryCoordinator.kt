@@ -2,6 +2,9 @@
 
 package com.jellyscope.core.domain.playback
 
+import kotlin.experimental.ExperimentalObjCRefinement
+import kotlin.native.HiddenFromObjC
+
 /** Bounded reasons that can enter the automatic recovery state machine. */
 enum class AutoPlaybackRecoveryTrigger {
     DecoderFailure,
@@ -11,6 +14,20 @@ enum class AutoPlaybackRecoveryTrigger {
     RepeatedStalls,
     DroppedFrames,
 }
+
+/** SlowStartup and LongBuffering signals provide guidance only. */
+@OptIn(ExperimentalObjCRefinement::class)
+@HiddenFromObjC
+fun PlaybackHealthSignalKind.toAutoPlaybackRecoveryTrigger(): AutoPlaybackRecoveryTrigger? =
+    when (this) {
+        PlaybackHealthSignalKind.NoVideoOutput -> AutoPlaybackRecoveryTrigger.NoVideoOutput
+        PlaybackHealthSignalKind.CumulativeBuffering -> AutoPlaybackRecoveryTrigger.CumulativeBuffering
+        PlaybackHealthSignalKind.RepeatedStalls -> AutoPlaybackRecoveryTrigger.RepeatedStalls
+        PlaybackHealthSignalKind.DroppedFrames -> AutoPlaybackRecoveryTrigger.DroppedFrames
+        PlaybackHealthSignalKind.SlowStartup,
+        PlaybackHealthSignalKind.LongBuffering,
+        -> null
+    }
 
 /** Selects the one recovery trigger retained while PiP defers recovery. */
 fun strongestPendingRecoveryTrigger(
@@ -76,6 +93,21 @@ enum class PlaybackActionNoticeReason {
     NoLowerQualityAvailable,
 }
 
+/** Keep distinct recovery causes for diagnostics even when the notice is shared. */
+@OptIn(ExperimentalObjCRefinement::class)
+@HiddenFromObjC
+fun AutoPlaybackRecoveryPromptReason.toNoticeReason(): PlaybackActionNoticeReason =
+    when (this) {
+        AutoPlaybackRecoveryPromptReason.OriginalPlaybackFailed -> PlaybackActionNoticeReason.OriginalPlaybackFailed
+        AutoPlaybackRecoveryPromptReason.FixedQualityFailed -> PlaybackActionNoticeReason.FixedQualityFailed
+        AutoPlaybackRecoveryPromptReason.CompatibilityRecoveryExhausted ->
+            PlaybackActionNoticeReason.CompatibilityRecoveryExhausted
+        AutoPlaybackRecoveryPromptReason.QualityRecoveryExhausted,
+        AutoPlaybackRecoveryPromptReason.NoLowerQualityAvailable,
+        AutoPlaybackRecoveryPromptReason.AutoQualityRecoveryRequiresExplicitSessionChoice,
+        -> PlaybackActionNoticeReason.NoLowerQualityAvailable
+    }
+
 data class PlaybackActionNotice(
     val reason: PlaybackActionNoticeReason,
     val actions: Set<PlaybackAction>,
@@ -131,6 +163,29 @@ data class AutoPlaybackRecoveryResult(
     val decision: AutoPlaybackRecoveryDecision,
     val state: AutoPlaybackRecoveryState,
 )
+
+/** Compatibility forces video conversion while retaining the host's active bitrate constraint. */
+@OptIn(ExperimentalObjCRefinement::class)
+@HiddenFromObjC
+fun PlaybackSessionQuality.compatibilityRecoveryRequest(runtimeQualityCapBps: Long?): PlaybackInfoRequestPolicy =
+    PlaybackInfoRequestPolicy(
+        enableDirectPlay = false,
+        enableDirectStream = false,
+        allowVideoStreamCopy = false,
+        clientTrigger = PlaybackClientTrigger.PlayerFailureFallback,
+        bitrateConstraint = activeBitrateConstraint(runtimeQualityCapBps),
+        recoveryIntent = PlaybackRecoveryIntent.Compatibility,
+    )
+
+/** A lower Auto rung changes the session limit and leaves stream copy eligible. */
+@OptIn(ExperimentalObjCRefinement::class)
+@HiddenFromObjC
+fun AutoPlaybackRecoveryDecision.LowerTo.qualityRecoveryRequest(): PlaybackInfoRequestPolicy =
+    PlaybackInfoRequestPolicy(
+        clientTrigger = PlaybackClientTrigger.PlayerFailureFallback,
+        bitrateConstraint = PlaybackBitrateConstraint.AutoSessionLimit(maxBitrateBps),
+        recoveryIntent = PlaybackRecoveryIntent.Quality,
+    )
 
 /**
  * Pure, bounded Auto recovery. It does not launch work, touch a controller,

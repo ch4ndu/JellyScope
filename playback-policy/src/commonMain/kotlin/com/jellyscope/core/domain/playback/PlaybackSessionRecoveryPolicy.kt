@@ -2,6 +2,30 @@
 
 package com.jellyscope.core.domain.playback
 
+import kotlin.experimental.ExperimentalObjCRefinement
+import kotlin.native.HiddenFromObjC
+
+/** Only Retry treats an inadmissible descriptor as missing for an exact, unresolved audio fallback. */
+@OptIn(ExperimentalObjCRefinement::class)
+@HiddenFromObjC
+fun PlaybackPlan.installedAudioGap(
+    nativeActivation: AudioActivationState,
+    audioRecoveryTarget: AudioActivationTarget?,
+    includeInadmissibleAudio: Boolean,
+): AudioActivationTarget? {
+    if (streamMode != StreamMode.DirectPlay) return null
+    val target = audioActivationTarget ?: return null
+    val requiresAdmissibleTrack =
+        includeInadmissibleAudio &&
+            audioRecoveryTarget == target &&
+            (nativeActivation as? AudioActivationState.Active)?.target != target
+    val hasUsableDescriptor =
+        embeddedAudioTracks.any { track ->
+            track.jellyfinStreamIndex == target.streamIndex && (!requiresAdmissibleTrack || track.directPlayAdmissible)
+        }
+    return if (hasUsableDescriptor) null else target
+}
+
 /** Item/session-scoped one-shot facts for playback failure recovery. */
 data class PlaybackSessionRecoveryState(
     val generation: Long = 0L,

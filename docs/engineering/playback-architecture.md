@@ -64,8 +64,9 @@ Each host checks its own countdown and queue identity before asking
    subtitles. Off and Unavailable clear the embedded subtitle. A missing
    target or descriptor on a track leaves the current selection alone.
    The shared health coordinator evaluates sanitized observations.
-   The pure Auto coordinator decides the
-   notice or bounded replan, including typed manual choices for inherited Auto.
+   Shared policy maps health signals to triggers, checks for missing audio
+   and builds compatibility and quality requests. The Auto coordinator
+   chooses a notice or bounded replan, including manual choices for inherited Auto.
    The ViewModel or presenter owns lifecycle, position, reporting and when the
    recovery can run. See [runtime recovery](playback-runtime.md#error-and-audio-recovery).
 
@@ -78,8 +79,10 @@ succeeds. The caller releases any untransferred controller in `finally`.
 
 Compose and tvOS use `SeekReplacementState` to retain the original Stop
 position and replay the newest held seek. They share subtitle activation
-and `SegmentAutoSkip` decisions. Each host admits the request, validates the
-plan, installs the replacement and settles reporting and recovery in order.
+and `SegmentAutoSkip` decisions. A backend switch must preserve the item,
+source, explicit audio and subtitle intent. Each host checks admission,
+position and ownership before installing the replacement and settling
+reporting and recovery. tvOS also checks the returned quality policy.
 
 Share identical decisions in a tested `commonMain` kernel. Controllers own
 native verbs, event wiring, play intent, timing, offline leases and lifecycle.
