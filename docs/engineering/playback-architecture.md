@@ -18,7 +18,11 @@ decisions, typed planner failures, diagnostic vocabulary and formatting, and
 health and recovery decisions. Compose and tvOS share `PlaybackSessionQuality`,
 launch audio selection and PlaybackInfo request policy in `playback-policy`.
 Each host validates the source, owns the recovery budget and decides when to
-commit a proposed selection. Each host recorder uses its own
+commit a proposed selection. Derive the requested subtitle index from the
+proposal's intent when present, otherwise from the installed intent. Off and
+local files have no index. Keep native confirmation separate.
+
+Each host recorder uses its own
 `PlaybackTrackDiagnostics` to suppress repeated track facts within a session
 and prepare attempt. The host checks controller ownership again after an
 asynchronous failure probe. `diagnostics-runtime` captures safe reports and

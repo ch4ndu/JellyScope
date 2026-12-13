@@ -150,7 +150,7 @@ class TvPlaybackSessionPresenter(
     val showsClock: Boolean = true,
     initialItemId: String,
     private val requestedMediaSourceId: String?,
-    private val initialStartPositionTicks: Long,
+    initialStartPositionTicks: Long,
     private val playerControllerFactory: (PlayerBackend) -> PlayerController,
     private val playbackInfoPlanner: PlaybackInfoPlanner,
     private val reportingQueue: PlaybackReportingQueue,
@@ -193,9 +193,7 @@ class TvPlaybackSessionPresenter(
             }
 
     private var currentItemId: String = initialItemId
-    private var currentStartMediaSourceId: String? = requestedMediaSourceId
-    private var currentStartPositionTicks: Long = initialStartPositionTicks
-    private var currentStartResetsReporting = false
+    private var currentStart = TvItemStart(requestedMediaSourceId, initialStartPositionTicks, resetReporting = false)
     private val originalItemId: String = initialItemId
     private var initialRouteIntentConsumed = false
     private var plan: PlaybackPlan? = null
@@ -216,7 +214,6 @@ class TvPlaybackSessionPresenter(
     private var selectedMediaSourceId: String? = null
     private var selectedSourceContainer: String? = null
     private var mediaStreams: List<PlaybackMediaStream> = emptyList()
-    private var detailItem: MediaItem? = null
     private var title: String? = null
     private var seriesName: String? = null
     private var episodeLabel: String? = null
@@ -229,7 +226,6 @@ class TvPlaybackSessionPresenter(
     // A quality write must never turn an automatically resolved or substituted
     // audio stream into a durable per-title override.
     private var explicitAudioStreamIndex: Int? = null
-    private var requestedSubtitleStreamIndex: Int? = null
     private var requestedSubtitleSelection: SubtitleSelectionIntent = SubtitleSelectionIntent.Unspecified
     private var requestedLocalSubtitleAsset: LocalSubtitleAsset? = null
     private var selectedQuality = PlaybackSessionQuality()
@@ -467,14 +463,7 @@ class TvPlaybackSessionPresenter(
         startupJob =
             scope.launch {
                 try {
-                    if (
-                        startItem(
-                            itemId = currentItemId,
-                            mediaSourceId = currentStartMediaSourceId,
-                            startPositionTicks = currentStartPositionTicks,
-                            resetReporting = currentStartResetsReporting,
-                        )
-                    ) {
+                    if (startItem(currentItemId, currentStart)) {
                         observePlaybackState()
                     }
                 } catch (exception: CancellationException) {
@@ -831,9 +820,12 @@ class TvPlaybackSessionPresenter(
                 try {
                     startItem(
                         itemId = next.id,
-                        mediaSourceId = null,
-                        startPositionTicks = next.playbackPositionTicks ?: 0L,
-                        resetReporting = true,
+                        start =
+                            TvItemStart(
+                                mediaSourceId = null,
+                                startPositionTicks = next.playbackPositionTicks ?: 0L,
+                                resetReporting = true,
+                            ),
                     )
                 } finally {
                     if (expectedSwitch == itemSwitchGeneration) {
@@ -933,7 +925,7 @@ class TvPlaybackSessionPresenter(
         if (currentPlan != null && !canSwitchInPlayer) {
             // The accepted new plan applies Off natively; nothing changes before it commits.
             proposeChange(TvPlaybackChangeOperation.Subtitle, controller) {
-                copy(subtitleSelection = intent, subtitleStreamIndex = streamIndex, localSubtitleAsset = null)
+                copy(subtitleSelection = intent, localSubtitleAsset = null)
             }
             return
         }
@@ -964,7 +956,6 @@ class TvPlaybackSessionPresenter(
         replanJob?.cancel()
         replanJob = null
         invalidateSubtitleFallback()
-        requestedSubtitleStreamIndex = streamIndex
         requestedLocalSubtitleAsset = null
         subtitleNotice = null
         requestedSubtitleSelection = intent
@@ -1022,7 +1013,6 @@ class TvPlaybackSessionPresenter(
             openProposal(TvPlaybackChangeOperation.LocalSubtitle, controller) {
                 copy(
                     subtitleSelection = SubtitleSelectionIntent.LocalAsset(assetId),
-                    subtitleStreamIndex = null,
                     localSubtitleAsset = null,
                 )
             } ?: return
@@ -1290,7 +1280,7 @@ class TvPlaybackSessionPresenter(
                     }
                     val enriched =
                         replacement
-                            .withActivationTargets(proposal.subtitleStreamIndex)
+                            .withActivationTargets(proposal.subtitleSelection.selectedIndexOrNull())
                             .copy(
                                 chapters = outgoingPlan.chapters,
                                 mediaSegments = outgoingPlan.mediaSegments,
@@ -1514,14 +1504,7 @@ class TvPlaybackSessionPresenter(
                 scope.launch {
                     try {
                         if (closed || expectedGeneration != startupGeneration) return@launch
-                        if (
-                            startItem(
-                                itemId = currentItemId,
-                                mediaSourceId = currentStartMediaSourceId,
-                                startPositionTicks = currentStartPositionTicks,
-                                resetReporting = currentStartResetsReporting,
-                            )
-                        ) {
+                        if (startItem(currentItemId, currentStart)) {
                             observePlaybackState()
                         }
                     } catch (exception: CancellationException) {
@@ -1657,7 +1640,6 @@ class TvPlaybackSessionPresenter(
                 audioStreamIndex = requestedAudioStreamIndex,
                 explicitAudioStreamIndex = explicitAudioStreamIndex,
                 subtitleSelection = requestedSubtitleSelection,
-                subtitleStreamIndex = requestedSubtitleStreamIndex,
                 localSubtitleAsset = requestedLocalSubtitleAsset,
                 quality = selectedQuality,
                 qualityRecovery = TvQualityRecoveryEffect.Retain,
@@ -1782,7 +1764,6 @@ class TvPlaybackSessionPresenter(
         requestedAudioStreamIndex = proposal.audioStreamIndex
         explicitAudioStreamIndex = proposal.explicitAudioStreamIndex
         requestedSubtitleSelection = proposal.subtitleSelection
-        requestedSubtitleStreamIndex = proposal.subtitleStreamIndex
         requestedLocalSubtitleAsset = proposal.localSubtitleAsset
         selectedQuality = proposal.quality
         autoRecoveryState =
@@ -1879,18 +1860,12 @@ class TvPlaybackSessionPresenter(
         super.close()
     }
 
-    // Loads detail + segments, resolves selections, plans, decorates with
-    // activation targets, prepares, and starts. Shared by the initial start,
-    // and queue advancement. Returns false when the item cannot start.
     private suspend fun startItem(
         itemId: String,
-        mediaSourceId: String?,
-        startPositionTicks: Long,
-        resetReporting: Boolean,
+        start: TvItemStart,
     ): Boolean {
-        currentStartMediaSourceId = mediaSourceId
-        currentStartPositionTicks = startPositionTicks
-        currentStartResetsReporting = resetReporting
+        // A full Retry reuses this attempt's inputs even if loading fails before a plan installs.
+        currentStart = start
         // A stale replan finishing after the item identity changes would
         // install the previous episode's plan over the new one.
         cancelAndInvalidateSubtitleFallback()
@@ -1898,7 +1873,7 @@ class TvPlaybackSessionPresenter(
         startInFlight = true
         val startedOk: Boolean
         try {
-            startedOk = startItemLocked(itemId, mediaSourceId, startPositionTicks, resetReporting)
+            startedOk = startItemLocked(itemId, start)
         } finally {
             startInFlight = false
         }
@@ -1915,12 +1890,7 @@ class TvPlaybackSessionPresenter(
         return startedOk
     }
 
-    private suspend fun startItemLocked(
-        itemId: String,
-        mediaSourceId: String?,
-        startPositionTicks: Long,
-        resetReporting: Boolean,
-    ): Boolean {
+    private fun resetForItemStart(itemId: String) {
         seekReplacement = SeekReplacementState()
         hostTransportEpoch += 1L
         desiredPlayWhenReady = true
@@ -1954,6 +1924,13 @@ class TvPlaybackSessionPresenter(
         currentItemId = itemId
         nextEpisodeItem = null
         nextEpisodePresentation = null
+    }
+
+    private suspend fun startItemLocked(
+        itemId: String,
+        start: TvItemStart,
+    ): Boolean {
+        resetForItemStart(itemId)
         if (episodeQueue?.none { item -> item.id == itemId } == true) {
             episodeQueue = null
             queueShuffled = false
@@ -2000,12 +1977,11 @@ class TvPlaybackSessionPresenter(
                 publishFailure(PlaybackError.Network)
                 return false
             }
-        val version = detail.selectedVersion(mediaSourceId)
+        val version = detail.selectedVersion(start.mediaSourceId)
         if (version == null) {
             publishFailure(PlaybackError.UnsupportedMedia)
             return false
         }
-        detailItem = detail.item
         title = detail.item.name
         seriesName = detail.item.seriesName
         episodeLabel = detail.item.episodeLabel
@@ -2031,7 +2007,7 @@ class TvPlaybackSessionPresenter(
         if (!preferences.stillWatchingPrompt) {
             stillWatchingState = stillWatchingState.resetForDisabledPreference()
         }
-        val effectiveStartTicks = startPositionTicks
+        val effectiveStartTicks = start.startPositionTicks
 
         // Segments only feed the skip UI; fetch them concurrently with the
         // PlaybackInfo round-trip, parented to this start job.
@@ -2045,7 +2021,7 @@ class TvPlaybackSessionPresenter(
             !initialRouteIntentConsumed &&
                 itemId == originalItemId &&
                 (requestedMediaSourceId.isNullOrBlank() || requestedMediaSourceId == version.id) &&
-                (mediaSourceId.isNullOrBlank() || mediaSourceId == version.id)
+                (start.mediaSourceId.isNullOrBlank() || start.mediaSourceId == version.id)
         val durableAudioStreamIndex = launchContext.playbackSelection?.audioStreamIndex
         val launchAudio =
             resolveLaunchAudioSelection(
@@ -2132,8 +2108,6 @@ class TvPlaybackSessionPresenter(
         if (subtitleResolution.localAssetUnavailable) {
             publishLocalSubtitleUnavailableNotice()
         }
-        requestedSubtitleStreamIndex =
-            (requestedSubtitleSelection as? SubtitleSelectionIntent.Track)?.streamIndex
         if (launchAudio.explicitLaunchAudioStreamIndex != null) {
             saveAudioSelection()
         }
@@ -2183,7 +2157,7 @@ class TvPlaybackSessionPresenter(
         }
         val enrichedPlan =
             playbackPlan
-                .withActivationTargets(requestedSubtitleStreamIndex)
+                .withActivationTargets(requestedSubtitleSelection.selectedIndexOrNull())
                 .copy(
                     chapters = detail.chapters,
                     mediaSegments = segments,
@@ -2191,7 +2165,7 @@ class TvPlaybackSessionPresenter(
                     subtitleStyle = subtitleStyle,
                 )
         currentCoroutineContext().ensureActive()
-        installPlan(enrichedPlan, resetReporting = resetReporting)
+        installPlan(enrichedPlan, resetReporting = start.resetReporting)
         deriveEpisodeQueueIfNeeded(detail.item)
         installedPlayerController?.let { diagnostics.recordPrepare(it.diagnosticContext(), PlaybackDiagnosticEvent.PrepareRequested) }
         playerController.prepare(enrichedPlan)
@@ -2664,7 +2638,7 @@ class TvPlaybackSessionPresenter(
 
         admitReplan(reason)
         val proposal = reason as? TvChangeProposal
-        val subtitleIndex = if (proposal != null) proposal.subtitleStreamIndex else requestedSubtitleStreamIndex
+        val subtitleIndex = (proposal?.subtitleSelection ?: requestedSubtitleSelection).selectedIndexOrNull()
         val quality = proposal?.quality ?: selectedQuality
         val runtimeQualityCapBps =
             autoRecoveryState.runtimeQualityCapBps.takeIf {
@@ -3232,7 +3206,6 @@ class TvPlaybackSessionPresenter(
     }
 
     private fun markLocalSubtitleUnavailable() {
-        requestedSubtitleStreamIndex = null
         requestedLocalSubtitleAsset = null
         requestedSubtitleSelection = SubtitleSelectionIntent.Off
         reduce { TvPlaybackSessionChange.LocalSubtitleChanged(false) }
@@ -3309,7 +3282,7 @@ class TvPlaybackSessionPresenter(
             target.itemId == itemId &&
             currentItemId == itemId &&
             plan?.subtitleActivationTarget == target &&
-            (requestedSubtitleSelection as? SubtitleSelectionIntent.Track)?.streamIndex == target.streamIndex
+            requestedSubtitleSelection.selectedIndexOrNull() == target.streamIndex
 
     /**
      * Native exact Active resolves the recorded Audio fallback for the current plan and item. Retry also
@@ -3485,10 +3458,9 @@ class TvPlaybackSessionPresenter(
         diagnostics.recordSubtitle(
             context = context,
             subtitleRequested =
-                requestedSubtitleStreamIndex != null ||
-                    requestedSubtitleSelection is SubtitleSelectionIntent.Track ||
+                requestedSubtitleSelection is SubtitleSelectionIntent.Track ||
                     requestedSubtitleSelection is SubtitleSelectionIntent.LocalAsset,
-            requestedStreamIndex = requestedSubtitleStreamIndex,
+            requestedStreamIndex = requestedSubtitleSelection.selectedIndexOrNull(),
             confirmedStreamIndex = confirmedSubtitleStreamIndex(playbackState),
             activation = playbackState.subtitleActivation,
             renderInfo = renderInfo,
@@ -3697,6 +3669,12 @@ private data class TvPendingQueueCompletion(
     val verifiedEnd: Boolean,
 )
 
+private class TvItemStart(
+    val mediaSourceId: String?,
+    val startPositionTicks: Long,
+    val resetReporting: Boolean,
+)
+
 private data class TvResolvedSubtitleSelection(
     val selection: SubtitleSelectionIntent,
     val localAsset: LocalSubtitleAsset? = null,
@@ -3747,7 +3725,6 @@ private data class TvChangeProposal(
     val audioStreamIndex: Int?,
     val explicitAudioStreamIndex: Int?,
     val subtitleSelection: SubtitleSelectionIntent,
-    val subtitleStreamIndex: Int?,
     val localSubtitleAsset: LocalSubtitleAsset?,
     val quality: PlaybackSessionQuality,
     val qualityRecovery: TvQualityRecoveryEffect,
