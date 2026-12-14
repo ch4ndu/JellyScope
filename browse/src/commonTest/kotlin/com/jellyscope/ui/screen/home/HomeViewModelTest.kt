@@ -155,6 +155,49 @@ class HomeViewModelTest {
         }
 
     @Test
+    fun overlappingSilentRefreshesDiscardStaleResultsAndRetrySupersedesPendingWork() =
+        runTest {
+            Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+            try {
+                val loads = List(5) { CompletableDeferred<Result<List<MediaItem>>>() }
+                val repository = QueuedContinueWatchingRepository(ArrayDeque(loads))
+                val viewModel = repository.homeViewModel()
+                loads[0].complete(Result.success(listOf(mediaItem("initial"))))
+                runCurrent()
+                val initial = viewModel.state.value.continueWatching
+
+                repeat(3) {
+                    viewModel.accept(HomeIntent.RefreshSilently)
+                    runCurrent()
+                }
+                assertEquals(2, repository.continueCalls)
+                loads[1].complete(Result.success(listOf(mediaItem("stale"))))
+                runCurrent()
+                assertEquals(initial, viewModel.state.value.continueWatching)
+                assertEquals(3, repository.continueCalls)
+
+                loads[2].complete(Result.success(listOf(mediaItem("latest"))))
+                runCurrent()
+                assertEquals("latest", assertIs<RowState.Content>(viewModel.state.value.continueWatching).items.single().id)
+                assertEquals(3, repository.continueCalls)
+
+                repeat(2) {
+                    viewModel.accept(HomeIntent.RefreshSilently)
+                    runCurrent()
+                }
+                viewModel.accept(HomeIntent.Retry(HomeRow.ContinueWatching))
+                runCurrent()
+                loads[4].complete(Result.success(listOf(mediaItem("retry"))))
+                loads[3].complete(Result.success(listOf(mediaItem("obsolete"))))
+                advanceUntilIdle()
+                assertEquals("retry", assertIs<RowState.Content>(viewModel.state.value.continueWatching).items.single().id)
+                assertEquals(5, repository.continueCalls)
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+
+    @Test
     fun silentRefreshKeepsContentOnFailureAndReplacesOnSuccess() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)

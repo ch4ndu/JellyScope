@@ -67,6 +67,7 @@ internal fun TvHomeRow(
     onRowFocused: () -> Unit,
     onRetry: (HomeRow) -> Unit,
     onFocusedItem: (MediaCardUi) -> Unit,
+    onItemFocusLost: (HomeRow, String) -> Unit,
     onLoadingPlaceholderFocused: () -> Unit,
     onLoadingPlaceholderReplaced: () -> Unit,
     onRetryFocused: () -> Unit,
@@ -284,6 +285,10 @@ internal fun TvHomeRow(
                             item = item,
                             wide = row.wide,
                             focusRequester = itemRequester,
+                            focusChildModifier =
+                                Modifier.onFocusChanged { focus ->
+                                    if (!focus.isFocused) onItemFocusLost(row.row, item.id)
+                                },
                             onFocused = {
                                 rowFocusScope.onChildFocused(itemKey, TvFocusTargetKind.Item, index)
                                 onFocusedItem(item)

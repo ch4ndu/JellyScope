@@ -5,6 +5,7 @@ package com.jellyscope.tv.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,7 +36,7 @@ import com.jellyscope.ui.screen.home.HomeRow
 import com.jellyscope.ui.screen.home.HomeViewModel
 import com.jellyscope.ui.screen.home.RowState
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
 import org.koin.compose.koinInject
 import org.koin.core.parameter.parametersOf
 
@@ -64,19 +65,21 @@ internal fun TvHomeScreen(
     val heroEnabled by preferences.showLibraryGridHero.collectAsStateWithLifecycle()
     val showHero =
         heroEnabled &&
-            listOf(state.continueWatching, state.favorites, state.nextUp, state.recentlyAdded)
-                .any { it is RowState.Content && it.items.isNotEmpty() }
-    var focusedCard by remember { mutableStateOf<Pair<MediaCardUi, Boolean>?>(null) }
-    val focusedItem = focusedCard?.first
-    var focusedRow by remember { mutableStateOf<HomeRow?>(null) }
-    var heroCard by remember { mutableStateOf<Pair<MediaCardUi, Boolean>?>(null) }
+            HomeRow.entries.any { row ->
+                val rowState = state.rowState(row)
+                rowState is RowState.Content && rowState.items.isNotEmpty()
+            }
+    val accountKey = "${session.serverId}|${session.userId}"
+    var lastFocus by remember(accountKey, viewModel) { mutableStateOf<HomeCardFocus?>(null) }
+    var cardHasFocus by remember(accountKey, viewModel) { mutableStateOf(false) }
+    var heroCard by remember(accountKey, viewModel) { mutableStateOf<Pair<MediaCardUi, Boolean>?>(null) }
     val heroItem = heroCard?.first
     val ambientState =
         rememberTvHeroAmbientState(
             item = heroItem.takeIf { showHero },
             surface = TvHeroAmbientSurface.Home,
             wide = heroCard?.second == true,
-            accountKey = "${session.serverId}|${session.userId}",
+            accountKey = accountKey,
         )
     DisposableEffect(Unit) {
         onDispose { onAmbientPresentationChanged(TvHeroAmbientPresentation.Empty) }
@@ -85,55 +88,64 @@ internal fun TvHomeScreen(
     var heroSize by remember { mutableStateOf(IntSize.Zero) }
     val imageDecodeScale = LocalImageDecodeScale.current
 
-    if (LocalDemoPresentation.current == null) {
-        // Debounce backdrop prefetch so fast focus movement does no decode work.
+    // Keep the row identity for removal rescue even when detaching the card drops focus.
+    var focusRescueTick by remember(accountKey, viewModel) { mutableIntStateOf(0) }
+    val currentCard by remember(accountKey, viewModel) {
+        derivedStateOf {
+            val focus = lastFocus ?: return@derivedStateOf null
+            val row = state.rowState(focus.row) as? RowState.Content
+            row?.items?.firstOrNull { it.id == focus.itemId }?.let { it to focus.wide }
+        }
+    }
+    LaunchedEffect(accountKey, viewModel) {
+        snapshotFlow {
+            lastFocus?.takeIf { currentCard == null && state.rowState(it.row) != RowState.Loading }
+        }.collect { missing ->
+            if (missing != null) focusRescueTick++
+        }
+    }
+
+    LaunchedEffect(accountKey, viewModel, showHero) {
+        if (!showHero) return@LaunchedEffect
+        snapshotFlow { if (cardHasFocus) currentCard else null }.collectLatest { target ->
+            if (target == null) return@collectLatest
+            if (heroCard != null) delay(HERO_SETTLE_MS)
+            if (cardHasFocus && currentCard == target) heroCard = target
+        }
+    }
+
+    if (showHero && LocalDemoPresentation.current == null) {
         val platformContext = LocalPlatformContext.current
         val imageAuthHeaderProvider = koinInject<ImageAuthHeaderProvider>()
         val reducedHeroSize = if (imageDecodeScale < 1f) heroSize else null
-        LaunchedEffect(focusedItem, reducedHeroSize, imageDecodeScale, showHero) {
-            if (!showHero) return@LaunchedEffect
+        LaunchedEffect(session, viewModel, platformContext, imageAuthHeaderProvider, reducedHeroSize, imageDecodeScale) {
             if (reducedHeroSize == IntSize.Zero) return@LaunchedEffect
-            val backdropUrl = focusedItem?.backdropUrl ?: return@LaunchedEffect
-            delay(BACKDROP_PREFETCH_DEBOUNCE_MS)
-            val highRequest =
-                buildAuthenticatedImageRequest(
-                    context = platformContext,
-                    imageUrl = backdropUrl,
-                    session = session,
-                    imageAuthHeaderProvider = imageAuthHeaderProvider,
-                    decode = ImageDecode.Backdrop,
-                )
-            val request =
-                if (reducedHeroSize == null) {
-                    highRequest
-                } else {
-                    val reducedSize = scaledImageSize(reducedHeroSize, imageDecodeScale).limitedTo(highRequest.sizeResolver.size())
-                    highRequest
-                        .newBuilder()
-                        .size(reducedSize)
-                        .apply { extras[MeasuredImageRequestKey] = true }
-                        .build()
-                }
-            SingletonImageLoader.get(platformContext).enqueue(request)
+            snapshotFlow { if (cardHasFocus) currentCard?.first?.backdropUrl else null }.collectLatest { backdropUrl ->
+                if (backdropUrl == null) return@collectLatest
+                delay(BACKDROP_PREFETCH_DEBOUNCE_MS)
+                if (!cardHasFocus || currentCard?.first?.backdropUrl != backdropUrl) return@collectLatest
+                val highRequest =
+                    buildAuthenticatedImageRequest(
+                        context = platformContext,
+                        imageUrl = backdropUrl,
+                        session = session,
+                        imageAuthHeaderProvider = imageAuthHeaderProvider,
+                        decode = ImageDecode.Backdrop,
+                    )
+                val request =
+                    if (reducedHeroSize == null) {
+                        highRequest
+                    } else {
+                        val reducedSize = scaledImageSize(reducedHeroSize, imageDecodeScale).limitedTo(highRequest.sizeResolver.size())
+                        highRequest
+                            .newBuilder()
+                            .size(reducedSize)
+                            .apply { extras[MeasuredImageRequestKey] = true }
+                            .build()
+                    }
+                SingletonImageLoader.get(platformContext).execute(request)
+            }
         }
-    }
-
-    // Settle hero artwork after focus stops to avoid per-keypress decode work.
-    LaunchedEffect(focusedCard) {
-        val target = focusedCard ?: return@LaunchedEffect
-        if (heroItem != null) {
-            delay(HERO_SETTLE_MS)
-        }
-        heroCard = target
-    }
-
-    fun updateFocusedItem(
-        item: MediaCardUi,
-        row: HomeRow,
-        wide: Boolean,
-    ) {
-        focusedCard = item to wide
-        focusedRow = row
     }
 
     // Snapshot entry restore targets so browsing does not recompose the tree.
@@ -145,27 +157,6 @@ internal fun TvHomeScreen(
     // Show cached rows immediately, then refresh in the background.
     OnResumeEffect {
         if (refreshOnResume?.invoke() != false) viewModel.accept(HomeIntent.RefreshSilently)
-    }
-
-    // If refresh removes the focused card from its row, rescue within that row.
-    var focusRescueTick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
-        snapshotFlow {
-            val currentId = focusedCard?.first?.id ?: return@snapshotFlow null to null
-            val row = focusedRow ?: return@snapshotFlow currentId to null
-            when (val rowState = state.rowState(row)) {
-                // Loading may repopulate the row.
-                is RowState.Loading -> currentId to null
-                is RowState.Content -> currentId to rowState.items.any { item -> item.id == currentId }
-                // Empty and error states remove the focused card.
-                else -> currentId to false
-            }
-        }.distinctUntilChanged()
-            .collect { (_, present) ->
-                if (present == false) {
-                    focusRescueTick++
-                }
-            }
     }
 
     TvHomeContent(
@@ -181,7 +172,13 @@ internal fun TvHomeScreen(
         ambientPresentation = ambientState.presentation,
         onAmbientPresentationChanged = onAmbientPresentationChanged,
         onRetry = { value -> viewModel.accept(HomeIntent.Retry(value)) },
-        onFocusedItem = ::updateFocusedItem,
+        onFocusedItem = { item, row, wide ->
+            lastFocus = HomeCardFocus(row, item.id, wide)
+            cardHasFocus = true
+        },
+        onItemFocusLost = { row, id ->
+            if (lastFocus?.row == row && lastFocus?.itemId == id) cardHasFocus = false
+        },
         onPosterLoaded = if (showHero) ambientState.onPosterLoaded else null,
         onItemSelected = onItemSelected,
         onItemPlayDirect = onItemPlayDirect,
@@ -191,3 +188,9 @@ internal fun TvHomeScreen(
         modifier = modifier,
     )
 }
+
+private data class HomeCardFocus(
+    val row: HomeRow,
+    val itemId: String,
+    val wide: Boolean,
+)

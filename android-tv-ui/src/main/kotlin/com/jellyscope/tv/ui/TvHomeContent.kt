@@ -96,6 +96,7 @@ internal fun TvHomeContent(
     ambientPresentation: TvHeroAmbientPresentation,
     onRetry: (HomeRow) -> Unit,
     onFocusedItem: (MediaCardUi, HomeRow, Boolean) -> Unit,
+    onItemFocusLost: (HomeRow, String) -> Unit,
     onPosterLoaded: ((String, TvAmbientArtworkSample) -> Unit)?,
     onItemSelected: (MediaCardUi) -> Unit,
     onItemPlayDirect: (MediaCardUi) -> Unit,
@@ -452,15 +453,17 @@ internal fun TvHomeContent(
                 .tvHomeAmbientBackground(ambient, overlay = true, enabled = inApps || showHero),
     ) {
         if (showHero) {
-            TvHeroBackdrop(
-                session = session,
-                item = focusedItem,
-                modifier =
-                    Modifier.align(Alignment.TopEnd).then(
-                        if (launcher) Modifier.graphicsLayer { alpha = heroFraction.value } else Modifier,
-                    ),
-                onSizeChanged = onHeroSizeChanged,
-            )
+            key(session.serverId, session.userId) {
+                TvHeroBackdrop(
+                    session = session,
+                    item = focusedItem,
+                    modifier =
+                        Modifier.align(Alignment.TopEnd).then(
+                            if (launcher) Modifier.graphicsLayer { alpha = heroFraction.value } else Modifier,
+                        ),
+                    onSizeChanged = onHeroSizeChanged,
+                )
+            }
         }
         TvClock(
             modifier =
@@ -634,6 +637,7 @@ internal fun TvHomeContent(
                                     recordRowFocus(homeRow)
                                     onFocusedItem(item, homeRow, rowSpec.wide)
                                 },
+                                onItemFocusLost = onItemFocusLost,
                                 onLoadingPlaceholderFocused = {
                                     val target = focusTarget
                                     if (target == null ||

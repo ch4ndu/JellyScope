@@ -21,15 +21,22 @@ internal fun reduceHome(
     when (change) {
         HomeChange.Reset -> HomeUiState()
         is HomeChange.RowUpdated -> {
+            val previous = current.rowState(change.row)
+            val sameRow = previous == change.state
             val sameFeatured = change.featured == null || change.featured == current.featured
-            if (generations[change.row] != change.generation || (sameFeatured && current.rowState(change.row) == change.state)) {
+            if (generations[change.row] != change.generation || (sameRow && sameFeatured)) {
                 current
             } else {
                 when (change.row) {
                     HomeRow.ContinueWatching -> current.copy(continueWatching = change.state)
                     HomeRow.NextUp -> current.copy(nextUp = change.state)
-                    HomeRow.RecentlyAdded ->
-                        current.copy(recentlyAdded = change.state, featured = change.featured ?: change.state.toFeaturedState())
+                    HomeRow.RecentlyAdded -> {
+                        val featured = change.featured ?: change.state.toFeaturedState()
+                        current.copy(
+                            recentlyAdded = if (sameRow) previous else change.state,
+                            featured = if (featured == current.featured) current.featured else featured,
+                        )
+                    }
                     HomeRow.Favorites -> current.copy(favorites = change.state)
                 }
             }

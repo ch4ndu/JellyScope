@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -95,9 +94,10 @@ fun HomeContent(
     val title = stringResource(Res.string.home_title, session.serverName)
     val refreshContentDescription = stringResource(Res.string.home_refresh_button)
     val screenBottomContentPadding = adaptiveScreenPadding()
+    val featured = state.featured
     val featuredHeroAvailable =
-        state.featured is RowState.Loading ||
-            (state.featured as? RowState.Content)?.items.orEmpty().isNotEmpty()
+        featured is RowState.Loading ||
+            (featured as? RowState.Content)?.items.orEmpty().isNotEmpty()
     val hasFeaturedHeroSlot = shouldShowFeaturedHero(LocalWindowWidthTier.current, featuredHeroAvailable)
     // The featured carousel rests flush below the topBar: reserve the topBar
     // HEIGHT (status bar + bar) but NOT the extra screen-padding gap, so it's
@@ -116,7 +116,7 @@ fun HomeContent(
     // fresh account doesn't land on a blank screen. The visibility/fallback
     // policy is pure and tested (see HomeLayoutPolicy).
     val visibleRows = state.visibleHomeRows()
-    val showEmptyHome = state.shouldShowEmptyHome(hasFeaturedHeroSlot)
+    val showEmptyHome = state.shouldShowEmptyHome(hasFeaturedHeroSlot, visibleRows)
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -135,7 +135,7 @@ fun HomeContent(
             if (hasFeaturedHeroSlot) {
                 item(key = "featured-hero") {
                     FeaturedHeroCarousel(
-                        featured = state.featured,
+                        featured = featured,
                         session = session,
                         onPlayItem = onPlayItem,
                         onItemSelected = onItemSelected,
@@ -147,20 +147,20 @@ fun HomeContent(
                     HomeEmptyState(modifier = Modifier.fillParentMaxSize())
                 }
             } else {
-                items(
-                    items = visibleRows,
-                    key = { row -> row },
-                ) { row ->
-                    HomeRowSection(
-                        title = stringResource(row.titleResource()),
-                        row = row,
-                        rowState = state.rowState(row),
-                        session = session,
-                        onRetry = onRetry,
-                        onItemSelected = onItemSelected,
-                        onViewAllSelected = onViewAllSelected,
-                        onPlayItem = onPlayItem,
-                    )
+                visibleRows.forEach { row ->
+                    val rowState = state.rowState(row)
+                    item(key = row) {
+                        HomeRowSection(
+                            title = stringResource(row.titleResource()),
+                            row = row,
+                            rowState = rowState,
+                            session = session,
+                            onRetry = onRetry,
+                            onItemSelected = onItemSelected,
+                            onViewAllSelected = onViewAllSelected,
+                            onPlayItem = onPlayItem,
+                        )
+                    }
                 }
             }
         }
@@ -203,7 +203,10 @@ internal fun HomeUiState.visibleHomeRows(): List<HomeRow> = HOME_ROW_RENDER_ORDE
  * page. A still-loading or errored shelf counts as visible, so this only trips
  * once the account genuinely has no content.
  */
-internal fun HomeUiState.shouldShowEmptyHome(hasFeaturedHeroSlot: Boolean): Boolean = !hasFeaturedHeroSlot && visibleHomeRows().isEmpty()
+internal fun HomeUiState.shouldShowEmptyHome(
+    hasFeaturedHeroSlot: Boolean,
+    visibleRows: List<HomeRow> = visibleHomeRows(),
+): Boolean = !hasFeaturedHeroSlot && visibleRows.isEmpty()
 
 private fun HomeRow.titleResource() =
     when (this) {

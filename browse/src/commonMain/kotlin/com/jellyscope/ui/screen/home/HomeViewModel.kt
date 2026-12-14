@@ -14,13 +14,14 @@ import com.jellyscope.core.domain.usecase.GetNextUpUseCase
 import com.jellyscope.core.domain.usecase.GetRecentlyAddedUseCase
 import com.jellyscope.ui.component.toMediaCardUi
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -48,6 +49,7 @@ class HomeViewModel(
     private val _state = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
     private val rowGenerations = HomeRow.entries.associateWith { 0 }.toMutableMap()
+    private val silentLoads = mutableMapOf<HomeRow, Job>()
 
     fun accept(intent: HomeIntent) {
         when (intent) {
@@ -62,33 +64,39 @@ class HomeViewModel(
     }
 
     private fun refresh() {
-        viewModelScope.launch {
-            reduce(HomeChange.Reset)
-            HomeRow.entries
-                .map { row ->
-                    val generation = nextRowGeneration(row)
-                    async { loadRow(row, keepContentOnError = false, generation = generation) }
-                }.awaitAll()
+        silentLoads.values.forEach { it.cancel() }
+        silentLoads.clear()
+        reduce(HomeChange.Reset)
+        for (row in HomeRow.entries) {
+            val generation = nextRowGeneration(row)
+            viewModelScope.launch {
+                loadRow(row, keepContentOnError = false, generation = generation)
+            }
         }
     }
 
-    // Fired on every return to Home: the cached rows stay on screen while
-    // fresh data loads, a row only changes once its new data arrives, and a
-    // failed refresh never clobbers content that is already visible. Rows
-    // still Loading are skipped — the initial load owns them.
     private fun refreshSilently() {
-        val snapshot = _state.value
-        viewModelScope.launch {
-            HomeRow.entries
-                .filter { row -> snapshot.rowState(row) != RowState.Loading }
-                .map { row ->
-                    val generation = nextRowGeneration(row)
-                    async { loadRow(row, keepContentOnError = true, generation = generation) }
-                }.awaitAll()
+        for (row in HomeRow.entries) {
+            if (_state.value.rowState(row) == RowState.Loading) continue
+            // Invalidate immediately. The active load drains only the latest pending generation.
+            var generation = nextRowGeneration(row)
+            if (silentLoads[row]?.isActive == true) continue
+            val job =
+                viewModelScope.launch(start = CoroutineStart.LAZY) {
+                    while (isActive) {
+                        loadRow(row, keepContentOnError = true, generation = generation)
+                        val latest = rowGenerations.getValue(row)
+                        if (generation == latest) break
+                        generation = latest
+                    }
+                }
+            silentLoads[row] = job
+            job.start()
         }
     }
 
     private fun retry(row: HomeRow) {
+        silentLoads.remove(row)?.cancel()
         val generation = nextRowGeneration(row)
         updateRow(row, RowState.Loading, generation)
         viewModelScope.launch {
@@ -120,7 +128,7 @@ class HomeViewModel(
     ) {
         loader().fold(
             onSuccess = { items ->
-                // A1: project DTO->UI off the main thread (matches Grid/Library/etc.).
+                if (rowGenerations[row] != generation) return
                 val change =
                     withContext(workDispatcher) {
                         val featured =
