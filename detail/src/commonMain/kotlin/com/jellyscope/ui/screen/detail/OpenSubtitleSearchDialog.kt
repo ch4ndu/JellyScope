@@ -116,35 +116,15 @@ internal fun OpenSubtitleSearchDialog(
                             }
                         }
                         items(state.results, key = OpenSubtitleSearchResult::fileId) { result ->
-                            val row = localizedOpenSubtitleRow(result, state.downloadingFileId, rowLabels)
-                            var focused by remember(result.fileId) { mutableStateOf(false) }
-                            Column(
-                                Modifier
-                                    .then(
-                                        if (dpad) {
-                                            Modifier
-                                                .clip(MaterialTheme.shapes.small)
-                                                .background(
-                                                    if (focused) {
-                                                        Color.White.copy(alpha = 0.14f)
-                                                    } else {
-                                                        Color.Transparent
-                                                    },
-                                                )
-                                        } else {
-                                            Modifier
-                                        },
-                                    ).detailOnFocusChanged { focusState -> focused = focusState.isFocused }
-                                    .fillMaxWidth()
-                                    .clickable(enabled = result.selectable) {
-                                        viewModel.accept(OpenSubtitleSearchIntent.Install(result, currentSelectionToken))
-                                    }.detailFocusable(enabled = result.selectable)
-                                    .padding(Dimensions.contentSpacing),
-                            ) {
-                                Text(row.title)
-                                Text(row.metadata)
-                                if (row.downloading) CircularProgressIndicator()
-                            }
+                            SubtitleResultRow(
+                                result = result,
+                                downloadingFileId = state.downloadingFileId?.takeIf { it == result.fileId },
+                                labels = rowLabels,
+                                dpad = dpad,
+                                onInstall = { selected ->
+                                    viewModel.accept(OpenSubtitleSearchIntent.Install(selected, currentSelectionToken))
+                                },
+                            )
                         }
                     }
             }
@@ -157,6 +137,45 @@ internal fun OpenSubtitleSearchDialog(
             )
         },
     )
+}
+
+@Composable
+private fun SubtitleResultRow(
+    result: OpenSubtitleSearchResult,
+    downloadingFileId: String?,
+    labels: OpenSubtitleRowLabels,
+    dpad: Boolean,
+    onInstall: (OpenSubtitleSearchResult) -> Unit,
+) {
+    val row = localizedOpenSubtitleRow(result, downloadingFileId, labels)
+    var focused by remember(result.fileId) { mutableStateOf(false) }
+    Column(
+        Modifier
+            .then(
+                if (dpad) {
+                    Modifier
+                        .clip(MaterialTheme.shapes.small)
+                        .background(
+                            if (focused) {
+                                Color.White.copy(alpha = 0.14f)
+                            } else {
+                                Color.Transparent
+                            },
+                        )
+                } else {
+                    Modifier
+                },
+            ).detailOnFocusChanged { focusState -> focused = focusState.isFocused }
+            .fillMaxWidth()
+            .clickable(enabled = result.selectable) {
+                onInstall(result)
+            }.detailFocusable(enabled = result.selectable)
+            .padding(Dimensions.contentSpacing),
+    ) {
+        Text(row.title)
+        Text(row.metadata)
+        if (row.downloading) CircularProgressIndicator()
+    }
 }
 
 internal data class OpenSubtitleRowLabels(

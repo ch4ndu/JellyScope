@@ -144,36 +144,14 @@ fun DetailScreen(
             ambientColorExtractor = ambientColorExtractor,
         )
         if (originalDownloadVisible && detail != null) {
-            val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
-            val submitting by viewModel.downloadSubmitting.collectAsStateWithLifecycle()
-            OriginalDownloadDialog(
-                detail = detail,
+            DetailDownloadDialog(
+                viewModel = viewModel,
+                itemId = detail.itemId,
+                selectedMediaSourceId = detail.selectedMediaSourceId,
+                versions = detail.versions,
+                trackSelection = detail.trackSelection,
                 initialLocalAssetId = installedAssetId,
-                state = downloadState,
-                submitting = submitting,
-                onInvalidatePreview = { viewModel.accept(DetailIntent.ResetOriginalDownloadState) },
-                fixedAvailable = viewModel.isFixedDownloadAvailable,
-                onDismiss = {
-                    originalDownloadVisible = false
-                    viewModel.accept(DetailIntent.ResetOriginalDownloadState)
-                },
-                onPreview = {
-                    selectedAudioStreamIndex,
-                    subtitleSelection,
-                    ->
-                    viewModel.accept(DetailIntent.PreviewOriginalDownload(selectedAudioStreamIndex, subtitleSelection))
-                },
-                onConfirm = viewModel::enqueueOriginalDownload,
-                onPreviewFixed = {
-                    quality,
-                    selectedAudioStreamIndex,
-                    subtitleSelection,
-                    ->
-                    viewModel.accept(DetailIntent.PreviewFixedDownload(quality, selectedAudioStreamIndex, subtitleSelection))
-                },
-                onConfirmFixedBurnIn = { viewModel.accept(DetailIntent.ConfirmFixedBurnIn) },
-                onCancelFixedBurnIn = { viewModel.accept(DetailIntent.CancelFixedBurnIn) },
-                onConfirmFixed = viewModel::enqueueFixedDownload,
+                onDismiss = { originalDownloadVisible = false },
             )
         }
         if (detail != null && sourceId != null) {
@@ -203,6 +181,52 @@ fun DetailScreen(
             }
         }
     }
+}
+
+@Composable
+internal fun DetailDownloadDialog(
+    viewModel: DetailViewModel,
+    itemId: String,
+    selectedMediaSourceId: String?,
+    versions: List<MediaVersionUi>,
+    trackSelection: DetailTrackSelectionUi,
+    initialLocalAssetId: String?,
+    onDismiss: () -> Unit,
+) {
+    val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
+    val submitting by viewModel.downloadSubmitting.collectAsStateWithLifecycle()
+    OriginalDownloadDialog(
+        itemId = itemId,
+        selectedMediaSourceId = selectedMediaSourceId,
+        selectedVersion = versions.selectedMediaVersion(selectedMediaSourceId),
+        trackSelection = trackSelection,
+        initialLocalAssetId = initialLocalAssetId,
+        state = downloadState,
+        submitting = submitting,
+        onInvalidatePreview = { viewModel.accept(DetailIntent.ResetOriginalDownloadState) },
+        fixedAvailable = viewModel.isFixedDownloadAvailable,
+        onDismiss = {
+            onDismiss()
+            viewModel.accept(DetailIntent.ResetOriginalDownloadState)
+        },
+        onPreview = {
+            selectedAudioStreamIndex,
+            subtitleSelection,
+            ->
+            viewModel.accept(DetailIntent.PreviewOriginalDownload(selectedAudioStreamIndex, subtitleSelection))
+        },
+        onConfirm = viewModel::enqueueOriginalDownload,
+        onPreviewFixed = {
+            quality,
+            selectedAudioStreamIndex,
+            subtitleSelection,
+            ->
+            viewModel.accept(DetailIntent.PreviewFixedDownload(quality, selectedAudioStreamIndex, subtitleSelection))
+        },
+        onConfirmFixedBurnIn = { viewModel.accept(DetailIntent.ConfirmFixedBurnIn) },
+        onCancelFixedBurnIn = { viewModel.accept(DetailIntent.CancelFixedBurnIn) },
+        onConfirmFixed = viewModel::enqueueFixedDownload,
+    )
 }
 
 @Composable

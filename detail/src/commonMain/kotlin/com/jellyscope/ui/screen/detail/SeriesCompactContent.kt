@@ -99,7 +99,8 @@ fun SeriesBodyCompact(
         item(key = "header") {
             SeriesHeader(
                 session = session,
-                content = content,
+                series = content.series,
+                playEpisode = content.seriesPlayEpisode,
                 onToggleFavorite = onToggleSeriesFavorite,
                 onPlayClick = onPlayClick,
                 onSelectEpisodeMediaVersion = onSelectEpisodeMediaVersion,
@@ -158,12 +159,12 @@ fun SeriesBodyCompact(
 @Composable
 private fun SeriesHeader(
     session: Session,
-    content: SeriesContentUi,
+    series: SeriesHeaderUi,
+    playEpisode: EpisodeUi?,
     onToggleFavorite: () -> Unit,
     onPlayClick: (String, Long, String?, Int?, SubtitleSelectionIntent) -> Unit,
     onSelectEpisodeMediaVersion: (String, String) -> Unit,
 ) {
-    val series = content.series
     val horizontalContentPadding = adaptiveHorizontalContentPadding()
 
     Column(
@@ -225,7 +226,8 @@ private fun SeriesHeader(
             }
         }
         SeriesActions(
-            content = content,
+            series = series,
+            episode = playEpisode,
             onToggleFavorite = onToggleFavorite,
             onPlayClick = onPlayClick,
             onSelectEpisodeMediaVersion = onSelectEpisodeMediaVersion,
@@ -235,12 +237,12 @@ private fun SeriesHeader(
 
 @Composable
 private fun SeriesActions(
-    content: SeriesContentUi,
+    series: SeriesHeaderUi,
+    episode: EpisodeUi?,
     onToggleFavorite: () -> Unit,
     onPlayClick: (String, Long, String?, Int?, SubtitleSelectionIntent) -> Unit,
     onSelectEpisodeMediaVersion: (String, String) -> Unit,
 ) {
-    val episode = content.seriesPlayEpisode
     val action = episode?.playAction
     val trackSelectionState =
         episode?.let { nextEpisode ->
@@ -252,7 +254,7 @@ private fun SeriesActions(
     val actionLabel =
         action?.label?.let { label -> playLabel(label) }
             ?: stringResource(Res.string.detail_play_start)
-    val favoriteActive = content.series.isFavorite
+    val favoriteActive = series.isFavorite
     val favoriteLabel =
         if (favoriteActive) {
             stringResource(Res.string.detail_unfavorite)
@@ -261,11 +263,11 @@ private fun SeriesActions(
         }
     val favoriteContentDescription =
         if (favoriteActive) {
-            stringResource(Res.string.detail_unfavorite_cd, content.series.title)
+            stringResource(Res.string.detail_unfavorite_cd, series.title)
         } else {
-            stringResource(Res.string.detail_favorite_cd, content.series.title)
+            stringResource(Res.string.detail_favorite_cd, series.title)
         }
-    val playContentDescription = stringResource(Res.string.detail_play_cd, content.series.title)
+    val playContentDescription = stringResource(Res.string.detail_play_cd, series.title)
 
     Column(verticalArrangement = Arrangement.spacedBy(Dimensions.contentSpacing)) {
         PrimaryPlayButton(
@@ -310,7 +312,7 @@ private fun SeriesActions(
             icon = if (favoriteActive) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
             active = favoriteActive,
             onClick = onToggleFavorite,
-            enabled = !content.series.favoriteToggleInFlight,
+            enabled = !series.favoriteToggleInFlight,
             contentDescription = favoriteContentDescription,
             showLabel = false,
         )

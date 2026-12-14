@@ -207,7 +207,7 @@ internal fun AdaptiveSeasonContent(
         SeriesBackdrop(
             session = session,
             itemId = content.series.itemId,
-            imageUrl = content.series.backdropUrl ?: content.series.posterUrl,
+            imageUrl = selectedArtworkUrl,
             onPosterLoaded = ambient::onImageLoaded,
             modifier = Modifier.align(Alignment.TopEnd),
         )
@@ -255,15 +255,15 @@ internal fun AdaptiveSeasonContent(
                             onSeasonSelected = onSeasonSelected,
                         )
                         FocusedEpisodeMetadata(
-                            series = content.series,
-                            episodesState = content.episodesState,
-                            focusedEpisodeId = focusedEpisodeId,
-                            defaultEpisode = defaultFocusedEpisode,
+                            seriesTitle = content.series.title,
+                            title = actionEpisode?.title,
+                            metadataLine = actionEpisode?.metadataLine,
+                            overview = actionEpisode?.overview,
                         )
                         EpisodeStrip(
                             session = session,
                             episodesState = content.episodesState,
-                            focusedEpisodeId = focusedEpisodeId,
+                            focusedEpisodeId = currentFocusedEpisodeId,
                             defaultFocusedEpisodeId = defaultFocusedEpisode?.itemId,
                             selectedSeasonId = content.selectedSeasonId,
                             episodesFocusedOnce = episodesFocusedOnce,
@@ -273,10 +273,10 @@ internal fun AdaptiveSeasonContent(
                             episodeActionsRequester = episodeActionsRequester.takeIf { hasEpisodeActions },
                             horizontalBringIntoViewSpec = horizontalBringIntoViewSpec,
                             onFocusedEpisode = onFocusedEpisode,
-                            onEpisodeSelected = { episode, currentFocusedEpisodeId ->
+                            onEpisodeSelected = { episode, selectedId ->
                                 if (guest != null) {
                                     guest.openEpisode(episode.itemId)
-                                } else if (!dpad && currentFocusedEpisodeId != episode.itemId) {
+                                } else if (!dpad && selectedId != episode.itemId) {
                                     onFocusedEpisode(episode.itemId)
                                 } else {
                                     onPlayEpisode(

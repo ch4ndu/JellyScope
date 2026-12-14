@@ -36,7 +36,6 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.playback.SubtitleSelectionIntent
 import com.jellyscope.ui.adaptive.tileScaled
@@ -60,19 +59,15 @@ import com.jellyscope.ui.generated.resources.tv_restart
 import com.jellyscope.ui.generated.resources.tv_retry
 import com.jellyscope.ui.generated.resources.tv_row_error
 import com.jellyscope.ui.theme.LocalJellyfinPalette
-import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
 internal fun FocusedEpisodeMetadata(
-    series: SeriesHeaderUi,
-    episodesState: SeasonEpisodesUiState,
-    focusedEpisodeId: StateFlow<String?>,
-    defaultEpisode: EpisodeUi?,
+    seriesTitle: String,
+    title: String?,
+    metadataLine: String?,
+    overview: String?,
 ) {
-    val currentFocusedEpisodeId by focusedEpisodeId.collectAsStateWithLifecycle()
-    val episode = episodesState.focusedEpisodeOrDefault(currentFocusedEpisodeId, defaultEpisode)
-
     Column(
         modifier =
             Modifier
@@ -81,18 +76,18 @@ internal fun FocusedEpisodeMetadata(
         verticalArrangement = Arrangement.spacedBy(DetailDimens.seasonMetadataGap, Alignment.Top),
     ) {
         DetailText(
-            text = series.title,
+            text = seriesTitle,
             style = DetailBodyStyle.copy(fontWeight = FontWeight.SemiBold),
             color = LocalJellyfinPalette.current.textSecondary,
             maxLines = 1,
         )
         DetailText(
-            text = episode?.title ?: stringResource(Res.string.tv_episodes),
+            text = title ?: stringResource(Res.string.tv_episodes),
             style = DetailSeasonHeaderStyle,
             maxLines = 2,
             minLines = 2,
         )
-        episode?.metadataLine?.let { metadata ->
+        metadataLine?.let { metadata ->
             DetailText(
                 text = metadata,
                 color = LocalJellyfinPalette.current.textSecondary,
@@ -100,7 +95,7 @@ internal fun FocusedEpisodeMetadata(
             )
         }
         DetailText(
-            text = episode?.overview ?: stringResource(Res.string.tv_overview_fallback),
+            text = overview ?: stringResource(Res.string.tv_overview_fallback),
             style = DetailBodyStyle,
             color = LocalJellyfinPalette.current.textSecondary,
             maxLines = 3,
@@ -113,7 +108,7 @@ internal fun FocusedEpisodeMetadata(
 internal fun EpisodeStrip(
     session: Session,
     episodesState: SeasonEpisodesUiState,
-    focusedEpisodeId: StateFlow<String?>,
+    focusedEpisodeId: String?,
     defaultFocusedEpisodeId: String?,
     selectedSeasonId: String?,
     episodesFocusedOnce: Boolean,
@@ -176,10 +171,9 @@ internal fun EpisodeStrip(
                 remember(episodesState.episodes) {
                     episodesState.episodes.mapTo(mutableSetOf()) { episode -> episode.itemId }
                 }
-            val currentFocusedEpisodeId by focusedEpisodeId.collectAsStateWithLifecycle()
             val effectiveFocusedEpisodeId =
                 effectiveFocusedEpisodeId(
-                    focusedEpisodeId = currentFocusedEpisodeId,
+                    focusedEpisodeId = focusedEpisodeId,
                     validEpisodeIds = episodeIds,
                     defaultEpisodeId = defaultEntryEpisodeId,
                 )

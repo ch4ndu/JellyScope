@@ -209,55 +209,15 @@ private fun HeaderBlock(
                 ),
         verticalArrangement = Arrangement.spacedBy(Dimensions.formSpacing),
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(Dimensions.formSpacing),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Poster(
-                session = session,
-                imageUrl = detail.posterUrl,
-                contentDescription = stringResource(Res.string.detail_poster_cd, detail.title),
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(Dimensions.contentSpacing),
-            ) {
-                Text(
-                    text = detail.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                detail.headerLine?.let { headerLine ->
-                    Text(
-                        text = headerLine,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                detail.metadataLine?.let { metadataLine ->
-                    Text(
-                        text = metadataLine,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                detail.tagline?.let { tagline ->
-                    Text(
-                        text = tagline,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                BadgeRow(detail)
-            }
-        }
+        ItemMetadata(
+            session = session,
+            posterUrl = detail.posterUrl,
+            title = detail.title,
+            headerLine = detail.headerLine,
+            metadataLine = detail.metadataLine,
+            tagline = detail.tagline,
+            streamBadges = detail.streamBadges,
+        )
         DetailTrackSelectionControls(
             trackSelection = detail.trackSelection,
             selectionState = trackSelectionState,
@@ -282,13 +242,72 @@ private fun HeaderBlock(
 }
 
 @Composable
+private fun ItemMetadata(
+    session: Session,
+    posterUrl: String?,
+    title: String,
+    headerLine: String?,
+    metadataLine: String?,
+    tagline: String?,
+    streamBadges: List<String>,
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(Dimensions.formSpacing),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Poster(
+            session = session,
+            imageUrl = posterUrl,
+            contentDescription = stringResource(Res.string.detail_poster_cd, title),
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(Dimensions.contentSpacing),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (headerLine != null) {
+                Text(
+                    text = headerLine,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (metadataLine != null) {
+                Text(
+                    text = metadataLine,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (tagline != null) {
+                Text(
+                    text = tagline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BadgeRow(streamBadges)
+        }
+    }
+}
+
+@Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun BadgeRow(
-    detail: DetailUi,
+    badges: List<String>,
     modifier: Modifier = Modifier,
 ) {
-    val badges = detail.streamBadges
-
     if (badges.isEmpty()) {
         return
     }
@@ -400,11 +419,15 @@ private fun ActionButtons(
                 )
             }
             WatchedButton(
-                detail = detail,
+                title = detail.title,
+                active = detail.isWatched,
+                enabled = !detail.watchedToggleInFlight,
                 onToggleWatched = onToggleWatched,
             )
             FavoriteButton(
-                detail = detail,
+                title = detail.title,
+                active = detail.isFavorite,
+                enabled = !detail.favoriteToggleInFlight,
                 onToggleFavorite = onToggleFavorite,
             )
             downloadEntryState?.let { entryState ->
@@ -443,10 +466,11 @@ private fun ActionButtons(
 
 @Composable
 private fun WatchedButton(
-    detail: DetailUi,
+    title: String,
+    active: Boolean,
+    enabled: Boolean,
     onToggleWatched: () -> Unit,
 ) {
-    val active = detail.isWatched
     val label =
         if (active) {
             stringResource(Res.string.detail_mark_unwatched)
@@ -455,9 +479,9 @@ private fun WatchedButton(
         }
     val contentDescription =
         if (active) {
-            stringResource(Res.string.detail_mark_unwatched_cd, detail.title)
+            stringResource(Res.string.detail_mark_unwatched_cd, title)
         } else {
-            stringResource(Res.string.detail_mark_watched_cd, detail.title)
+            stringResource(Res.string.detail_mark_watched_cd, title)
         }
 
     SecondaryActionButton(
@@ -465,7 +489,7 @@ private fun WatchedButton(
         icon = if (active) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
         active = active,
         onClick = onToggleWatched,
-        enabled = !detail.watchedToggleInFlight,
+        enabled = enabled,
         contentDescription = contentDescription,
         showLabel = false,
     )
@@ -473,10 +497,11 @@ private fun WatchedButton(
 
 @Composable
 private fun FavoriteButton(
-    detail: DetailUi,
+    title: String,
+    active: Boolean,
+    enabled: Boolean,
     onToggleFavorite: () -> Unit,
 ) {
-    val active = detail.isFavorite
     val label =
         if (active) {
             stringResource(Res.string.detail_unfavorite)
@@ -485,9 +510,9 @@ private fun FavoriteButton(
         }
     val contentDescription =
         if (active) {
-            stringResource(Res.string.detail_unfavorite_cd, detail.title)
+            stringResource(Res.string.detail_unfavorite_cd, title)
         } else {
-            stringResource(Res.string.detail_favorite_cd, detail.title)
+            stringResource(Res.string.detail_favorite_cd, title)
         }
 
     SecondaryActionButton(
@@ -495,7 +520,7 @@ private fun FavoriteButton(
         icon = if (active) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
         active = active,
         onClick = onToggleFavorite,
-        enabled = !detail.favoriteToggleInFlight,
+        enabled = enabled,
         contentDescription = contentDescription,
         showLabel = false,
     )

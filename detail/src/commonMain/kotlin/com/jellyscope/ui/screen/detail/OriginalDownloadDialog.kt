@@ -148,7 +148,10 @@ internal fun AdaptiveDownloadEntryButton(
 
 @Composable
 internal fun OriginalDownloadDialog(
-    detail: DetailUi,
+    itemId: String,
+    selectedMediaSourceId: String?,
+    selectedVersion: MediaVersionUi?,
+    trackSelection: DetailTrackSelectionUi,
     initialLocalAssetId: String?,
     state: DetailDownloadState,
     submitting: Boolean,
@@ -164,27 +167,26 @@ internal fun OriginalDownloadDialog(
     modifier: Modifier = Modifier,
 ) {
     val requestNotificationPermission = LocalDownloadNotificationPermissionRequester.current
-    val fade = remember(detail.itemId, detail.selectedMediaSourceId) { Animatable(0f) }
+    val fade = remember(itemId, selectedMediaSourceId) { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val currentOnDismiss by rememberUpdatedState(onDismiss)
-    var dismissing by remember(detail.itemId, detail.selectedMediaSourceId) { mutableStateOf(false) }
-    var fixedMode by remember(detail.itemId, detail.selectedMediaSourceId, fixedAvailable) {
+    var dismissing by remember(itemId, selectedMediaSourceId) { mutableStateOf(false) }
+    var fixedMode by remember(itemId, selectedMediaSourceId, fixedAvailable) {
         mutableStateOf(false)
     }
-    var fixedQuality by remember(detail.itemId, detail.selectedMediaSourceId) {
+    var fixedQuality by remember(itemId, selectedMediaSourceId) {
         mutableStateOf<DownloadQuality.Fixed?>(null)
     }
-    var audioIndex by remember(detail.itemId, detail.selectedMediaSourceId) {
-        mutableStateOf(detail.trackSelection.defaultAudioStreamIndex)
+    var audioIndex by remember(itemId, selectedMediaSourceId) {
+        mutableStateOf(trackSelection.defaultAudioStreamIndex)
     }
-    var subtitleSelection by remember(detail.itemId, detail.selectedMediaSourceId, initialLocalAssetId) {
-        mutableStateOf(initialOriginalSubtitleSelection(detail, initialLocalAssetId))
+    var subtitleSelection by remember(itemId, selectedMediaSourceId, initialLocalAssetId) {
+        mutableStateOf(initialOriginalSubtitleSelection(trackSelection, initialLocalAssetId))
     }
-    var fixedSubtitleSelection by remember(detail.itemId, detail.selectedMediaSourceId) {
+    var fixedSubtitleSelection by remember(itemId, selectedMediaSourceId) {
         mutableStateOf<SubtitleSelectionIntent>(SubtitleSelectionIntent.Off)
     }
-    val selectedVersion = detail.versions.selectedMediaVersion(detail.selectedMediaSourceId)
-    val fixedChoices = fixedDownloadQualityChoices(selectedVersion)
+    val fixedChoices = remember(selectedVersion) { fixedDownloadQualityChoices(selectedVersion) }
     val selectedFixedQuality =
         fixedQuality ?: fixedChoices.firstOrNull()?.rung?.let { rung -> DownloadQuality.Fixed(rung.maxBitrateBps) }
     val draftEditable = !dismissing && !submitting && state != DetailDownloadState.Previewing
@@ -582,13 +584,13 @@ private fun RadioChoice(
 private const val DOWNLOAD_DIALOG_FADE_MS = 200
 
 private fun initialOriginalSubtitleSelection(
-    detail: DetailUi,
+    trackSelection: DetailTrackSelectionUi,
     localAssetId: String?,
 ): SubtitleSelectionIntent {
     if (localAssetId != null) return SubtitleSelectionIntent.LocalAsset(localAssetId)
-    return when (val selection = detail.trackSelection.initialSubtitleSelection) {
+    return when (val selection = trackSelection.initialSubtitleSelection) {
         SubtitleSelectionIntent.Unspecified ->
-            detail.trackSelection.defaultSubtitleStreamIndex?.let(SubtitleSelectionIntent::Track)
+            trackSelection.defaultSubtitleStreamIndex?.let(SubtitleSelectionIntent::Track)
                 ?: SubtitleSelectionIntent.Off
         else -> selection
     }

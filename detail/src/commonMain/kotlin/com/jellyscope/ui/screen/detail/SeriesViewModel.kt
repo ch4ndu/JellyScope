@@ -128,9 +128,9 @@ class SeriesViewModel(
             .map { state ->
                 ((state as? SeriesUiState.Content)?.content?.episodesState as? SeasonEpisodesUiState.Content)
                     ?.episodes
-                    ?.mapTo(mutableSetOf()) { episode -> episode.itemId }
-                    .orEmpty()
-            }.distinctUntilChanged()
+            }.distinctUntilChanged { previous, current -> previous === current }
+            .map { episodes -> episodes?.mapTo(mutableSetOf()) { it.itemId }.orEmpty() }
+            .distinctUntilChanged()
     private var highestObservedSettlementSequence = 0L
     private var highestRefreshedSettlementSequence = 0L
     private var activeEpisodeProjection: SeriesEpisodeProjectionRequest? = null
