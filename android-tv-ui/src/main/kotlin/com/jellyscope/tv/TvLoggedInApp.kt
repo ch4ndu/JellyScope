@@ -763,8 +763,9 @@ fun TvLoggedInApp(
             } else {
                 null
             }
+        val activeRequestsViewModel = if (route == TvRoute.Requests.name) seerrViewModel else null
         val seerrDetailActive =
-            seerrViewModel?.let { vm ->
+            activeRequestsViewModel?.let { vm ->
                 val flow = remember(vm) { vm.state.map { it.detail != null }.distinctUntilChanged() }
                 val active by flow.collectAsStateWithLifecycle(initialValue = vm.state.value.detail != null)
                 active
