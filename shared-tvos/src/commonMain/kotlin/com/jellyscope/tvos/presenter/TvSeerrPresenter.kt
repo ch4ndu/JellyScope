@@ -693,74 +693,109 @@ class TvSeerrPresenter(
         val generation = ++listGeneration
         val currentList = {
             generation == listGeneration &&
+                token == captured &&
                 state.value.section == current.section &&
                 state.value.browse.submittedQuery == current.browse.submittedQuery &&
                 state.value.browse.catalog == current.browse.catalog
         }
         val requestedPage = if (append) page + 1 else 1
         val skip = if (append) nextSkip else 0
+        val previousCards = if (append) cards else emptyList()
+        val previousRequests = requests
+
+        suspend fun <T> publishFeed(
+            response: SeerrResult<T>,
+            prepare: (T) -> FeedPage,
+        ) {
+            val result: SeerrResult<FeedPage> =
+                when (response) {
+                    is SeerrResult.Failure -> response
+                    is SeerrResult.Success -> {
+                        if (!currentList() || !canShowCatalog()) return
+                        val feed = withContext(workDispatcher) { prepare(response.value) }
+                        SeerrResult.Success(feed, response.token)
+                    }
+                }
+            publishResult(result, true, currentList, ::listFailure) { prepared ->
+                cards = prepared.cards
+                requests = prepared.requests
+                page = prepared.page
+                nextSkip = prepared.nextSkip
+                val rows = if (hideAvailable) prepared.filtered ?: prepared.all else prepared.all
+                val browse = state.value.browse
+                reduce(
+                    TvSeerrChange.Browse(
+                        browse.copy(
+                            hideAvailable = hideAvailable,
+                            cards = rows.cards,
+                            loading = false,
+                            loaded = true,
+                            errorKey = null,
+                            hasMore = prepared.hasMore,
+                            focusedCardId = browse.focusedCardId?.takeIf { it in rows.ids } ?: rows.cards.firstOrNull()?.id,
+                        ),
+                    ),
+                )
+            }
+        }
+
         reduce(TvSeerrChange.Browse(current.browse.copy(loading = true, errorKey = null)))
         listJob =
             scope.launch {
                 if (current.section == TvSeerrSection.Requests) {
-                    publishResult(getRequests(captured, skip), true, currentList, ::listFailure) { result ->
-                        requests = ((if (append) requests else emptyList()) + result.items.map { it.request }).distinctBy { it.id }
-                        publishCards(result.items.map { it.media }, append, result.page, result.hasMore, result.nextSkip)
+                    publishFeed(getRequests(captured, skip)) { incoming ->
+                        val mergedCards = (previousCards + incoming.items.map { it.media }).distinctBy { it.key }
+                        val existing = if (append) previousRequests else emptyList()
+                        val mergedRequests = (existing + incoming.items.map { it.request }).distinctBy { it.id }
+                        val cardsByKey = mergedCards.associateBy { it.key }
+                        val rows =
+                            mergedRequests.mapNotNull { request ->
+                                cardsByKey[request.key]?.toTvSeerr(listOf(request))?.copy(id = "request:${request.id}")
+                            }
+                        FeedPage(mergedCards, mergedRequests, incoming.page, incoming.hasMore, incoming.nextSkip, FeedRows(rows))
                     }
-                } else if (current.browse.catalog == SeerrCatalog.Search && current.browse.submittedQuery.isBlank()) {
-                    reduce(TvSeerrChange.Browse(current.browse.copy(loaded = false, loading = false)))
                 } else {
-                    publishResult(
-                        getCatalog(captured, current.browse.catalog, requestedPage, current.browse.submittedQuery),
-                        true,
-                        currentList,
-                        ::listFailure,
-                    ) { result ->
-                        publishCards(result.items, append, result.page, result.hasMore, 0)
+                    val response = getCatalog(captured, current.browse.catalog, requestedPage, current.browse.submittedQuery)
+                    val badges = submittedVisitRequests?.values?.toList() ?: previousRequests
+                    publishFeed(response) { incoming ->
+                        val mergedCards = (previousCards + incoming.items).distinctBy { it.key }
+                        val rows = projectCatalog(mergedCards, badges)
+                        // The filter may change while projection or publication is suspended.
+                        val filtered =
+                            if (current.section == TvSeerrSection.Discover) {
+                                FeedRows(rows.filterIndexed { index, _ -> !mergedCards[index].isFullyAvailable() })
+                            } else {
+                                null
+                            }
+                        FeedPage(mergedCards, previousRequests, incoming.page, incoming.hasMore, 0, FeedRows(rows), filtered)
                     }
                 }
             }
     }
 
-    private fun publishCards(
-        incoming: List<SeerrMediaCard>,
-        append: Boolean,
-        currentPage: Int,
-        hasMore: Boolean,
-        skip: Int,
+    private class FeedPage(
+        val cards: List<SeerrMediaCard>,
+        val requests: List<SeerrRequestSummary>,
+        val page: Int,
+        val hasMore: Boolean,
+        val nextSkip: Int,
+        val all: FeedRows,
+        val filtered: FeedRows? = null,
+    )
+
+    private class FeedRows(
+        val cards: List<TvSeerrCard>,
     ) {
-        cards = ((if (append) cards else emptyList()) + incoming).distinctBy { it.key }
-        page = currentPage
-        nextSkip = skip
-        val projected = projectCards()
-        val currentFocus = state.value.browse.focusedCardId
-        reduce(
-            TvSeerrChange.Browse(
-                state.value.browse.copy(
-                    hideAvailable = hideAvailable,
-                    cards = projected,
-                    loading = false,
-                    loaded = true,
-                    errorKey = null,
-                    hasMore = hasMore,
-                    focusedCardId = currentFocus?.takeIf { id -> projected.any { it.id == id } } ?: projected.firstOrNull()?.id,
-                ),
-            ),
-        )
+        val ids: Set<String> = cards.mapTo(mutableSetOf()) { it.id }
     }
 
-    private fun projectCards(): List<TvSeerrCard> =
-        if (state.value.section == TvSeerrSection.Requests) {
-            val cardsByKey = cards.associateBy { it.key }
-            requests.mapNotNull { request ->
-                cardsByKey[request.key]?.toTvSeerr(listOf(request))?.copy(id = "request:${request.id}")
-            }
-        } else {
-            val requestsByMedia = (submittedVisitRequests?.values ?: requests).groupBy { it.key }
-            cards
-                .filterNot { hideAvailable && state.value.browse.catalog != SeerrCatalog.Search && it.isFullyAvailable() }
-                .map { card -> card.toTvSeerr(requestsByMedia[card.key].orEmpty()) }
-        }
+    private fun projectCatalog(
+        media: List<SeerrMediaCard>,
+        summaries: Collection<SeerrRequestSummary>,
+    ): List<TvSeerrCard> {
+        val requestsByMedia = summaries.groupBy { it.key }
+        return media.map { card -> card.toTvSeerr(requestsByMedia[card.key].orEmpty()) }
+    }
 
     private fun listFailure(key: String) {
         reduce(TvSeerrChange.Browse(state.value.browse.copy(loading = false, errorKey = key)))
@@ -1076,7 +1111,9 @@ class TvSeerrPresenter(
 
     private fun reprojectCards(resetFocus: Boolean) {
         val before = state.value.browse
-        val projected = projectCards()
+        val visible =
+            if (hideAvailable && before.catalog != SeerrCatalog.Search) cards.filterNot { it.isFullyAvailable() } else cards
+        val projected = projectCatalog(visible, submittedVisitRequests?.values ?: requests)
         reduce(
             TvSeerrChange.Browse(
                 before.copy(

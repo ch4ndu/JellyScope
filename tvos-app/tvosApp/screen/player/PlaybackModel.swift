@@ -66,7 +66,7 @@ final class PlaybackModel: ObservableObject {
         self.showsClock = presenter.showsClock
         self.onlineState = nil
         self.offlineState = presenter.state.value as? TvOfflinePlaybackUiState
-        self.handle = presenter.watchState { [weak self] state in
+        self.handle = presenter.watchControls { [weak self] state in
             guard let self else { return }
             self.offlineState = state
             self.refreshNativeHost()
@@ -84,7 +84,7 @@ final class PlaybackModel: ObservableObject {
     var seriesName: String? { onlineState?.seriesName ?? offlineState?.seriesName }
     var episodeLabel: String? { onlineState?.episodeLabel ?? offlineState?.episodeLabel }
     var durationMs: Int64? { (onlineState?.durationMs ?? offlineState?.durationMs)?.int64Value }
-    var bufferedPositionMs: Int64 { onlineState?.bufferedPositionMs ?? offlineState?.bufferedPositionMs ?? 0 }
+    var bufferedPositionMs: Int64 { onlineState?.bufferedPositionMs ?? currentOfflineState?.bufferedPositionMs ?? 0 }
     var chapters: [TvChapter] { onlineState?.chapters ?? offlineState?.chapters ?? [] }
     var audioTracks: [TvTrackChoice] { onlineState?.audioTracks ?? offlineState?.audioTracks ?? [] }
     var subtitleTracks: [TvTrackChoice] { onlineState?.subtitleTracks ?? offlineState?.subtitleTracks ?? [] }
@@ -157,20 +157,30 @@ final class PlaybackModel: ObservableObject {
     func pause() { onlinePresenter?.accept(intent: TvPlaybackSessionIntentPause.shared); offlinePresenter?.accept(intent: TvOfflinePlaybackIntentPause.shared) }
     func togglePlayPause() { onlinePresenter?.accept(intent: TvPlaybackSessionIntentTogglePlayPause.shared); offlinePresenter?.accept(intent: TvOfflinePlaybackIntentTogglePlayPause.shared) }
 
-    func watchVlcPosition(for identity: PlaybackActionIdentity, onChange: @escaping (Int64) -> Void) -> WatchHandle? {
-        onlinePresenter?.watchVlcPosition(playerIdentity: identity.playerIdentity, planEpoch: identity.planEpoch) {
+    func watchVlcPosition(for identity: PlaybackActionIdentity?, onChange: @escaping (Int64) -> Void) -> WatchHandle? {
+        guard !closed, identity == playbackActionIdentity else { return nil }
+        if let offlinePresenter {
+            let expectedPlayer = playerIdentity
+            return offlinePresenter.watchState { state in
+                guard state.playerInstalled, state.playerIdentity == expectedPlayer else { return }
+                onChange(state.positionMs)
+            }
+        }
+        guard let identity else { return nil }
+        return onlinePresenter?.watchVlcPosition(playerIdentity: identity.playerIdentity, planEpoch: identity.planEpoch) {
             onChange($0.int64Value)
         }
     }
 
     func transportPosition(for identity: PlaybackActionIdentity?) -> Int64? {
         guard !closed, identity == playbackActionIdentity else { return nil }
-        if isOffline { return offlineState?.positionMs }
+        if isOffline { return currentOfflineState?.positionMs }
         return currentOnlineState?.positionMs
     }
 
     func seek(to positionMs: Int64, identity: PlaybackActionIdentity? = nil) {
         guard accepts(identity) else { return }
+        if isOffline && currentOfflineState == nil { return }
         onlinePresenter?.accept(intent: TvPlaybackSessionIntentSeekTo(positionMs: positionMs))
         offlinePresenter?.accept(intent: TvOfflinePlaybackIntentSeekTo(positionMs: positionMs))
     }
@@ -265,7 +275,14 @@ final class PlaybackModel: ObservableObject {
         ))
     }
 
-    // Clock ticks bypass onlineState. A new player or plan can also arrive before SwiftUI redraws.
+    // Clock ticks bypass the published control states. A replacement can arrive before SwiftUI redraws.
+    private var currentOfflineState: TvOfflinePlaybackUiState? {
+        guard !closed, let visible = offlineState,
+              let current = offlinePresenter?.state.value as? TvOfflinePlaybackUiState,
+              current.playerInstalled, current.playerIdentity == visible.playerIdentity else { return nil }
+        return current
+    }
+
     private var currentOnlineState: TvPlaybackUiState? {
         guard !closed, let visible = onlineState,
               let current = onlinePresenter?.state.value as? TvPlaybackUiState,

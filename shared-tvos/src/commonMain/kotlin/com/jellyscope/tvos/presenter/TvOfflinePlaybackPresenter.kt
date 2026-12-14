@@ -153,6 +153,16 @@ class TvOfflinePlaybackPresenter(
 
     fun watchState(onChange: (TvOfflinePlaybackUiState) -> Unit): WatchHandle = state.watchIn(scope, onChange)
 
+    fun watchControls(onChange: (TvOfflinePlaybackUiState) -> Unit): WatchHandle {
+        var previous: TvOfflinePlaybackUiState? = null
+        return state.watchIn(scope) { current ->
+            if (previous?.copy(positionMs = current.positionMs, bufferedPositionMs = current.bufferedPositionMs) != current) {
+                previous = current
+                onChange(current)
+            }
+        }
+    }
+
     private fun start() {
         if (started || closed) return
         started = true

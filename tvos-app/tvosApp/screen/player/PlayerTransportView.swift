@@ -10,8 +10,9 @@ struct PlayerTransportView: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            PlayerTimeline(model: model, identity: identity)
+            PlayerTimeline(model: model, identity: identity, playerIdentity: model.playerIdentity)
                 .id(identity)
+                .id(model.playerIdentity)
             HStack(spacing: 22) {
                 Button { model.playPreviousEpisode() } label: {
                     Label("Previous", systemImage: "backward.end.fill")
@@ -53,6 +54,7 @@ struct PlayerTransportView: View {
 private struct PlayerTimeline: View {
     @ObservedObject var model: PlaybackModel
     let identity: PlaybackActionIdentity?
+    let playerIdentity: Int64
     @State private var positionWatch: WatchHandle?
     @State private var observedPositionMs: Int64?
     @State private var pendingPositionMs: Int64?
@@ -75,14 +77,15 @@ private struct PlayerTimeline: View {
                 .monospacedDigit()
         }
         .onAppear {
-            guard let identity, positionWatch == nil else { return }
+            guard playerIdentity == model.playerIdentity, positionWatch == nil else { return }
             positionWatch = model.watchVlcPosition(for: identity) { [position = $observedPositionMs] value in
-                position.wrappedValue = value
+                if position.wrappedValue != value { position.wrappedValue = value }
             }
         }
         .onDisappear {
             positionWatch?.close()
             positionWatch = nil
+            observedPositionMs = nil
         }
     }
 
@@ -93,7 +96,7 @@ private struct PlayerTimeline: View {
     }
 
     private func commitPendingPosition() {
-        guard let pendingPositionMs else { return }
+        guard let pendingPositionMs, playerIdentity == model.playerIdentity else { return }
         self.pendingPositionMs = nil
         model.seek(to: pendingPositionMs, identity: identity)
     }
