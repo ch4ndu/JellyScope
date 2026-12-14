@@ -17,11 +17,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -43,15 +46,22 @@ import androidx.tv.material3.Text
 
 @Composable
 internal fun LauncherAppActions(
-    state: LauncherUiState,
+    launcher: State<LauncherUiState>,
     model: LauncherViewModel,
     open: () -> Unit,
 ) {
-    val edit = state.appEdit as? LauncherAppEdit.Menu ?: return
-    val app = state.editedApp ?: return
+    val menu by remember(launcher) {
+        derivedStateOf(structuralEqualityPolicy()) { launcher.value.appEdit as? LauncherAppEdit.Menu }
+    }
+    val edit = menu ?: return
+    val catalog by remember(launcher) { derivedStateOf(structuralEqualityPolicy()) { launcher.value.apps.catalog } }
+    val saving by remember(launcher) { derivedStateOf(structuralEqualityPolicy()) { launcher.value.orderWriting } }
+    val label = remember(catalog, edit.target.componentKey) {
+        catalog.firstOrNull { it.componentKey == edit.target.componentKey }?.label
+    } ?: return
     val focus = remember(edit) { LauncherFocus() }
-    val actions = if (state.apps.catalog.size > 1) listOf("open", "move") else listOf("open")
-    val enabled = actions.filter { it == "open" || !state.orderWriting }
+    val actions = if (catalog.size > 1) listOf("open", "move") else listOf("open")
+    val enabled = actions.filter { it == "open" || !saving }
     Dialog(
         onDismissRequest = { model.accept(LauncherIntent.DismissAppEdit) },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
@@ -80,7 +90,7 @@ internal fun LauncherAppActions(
             val width = minOf(LauncherStyle.menuWidth, maxWidth - LauncherStyle.menuPadding * 2)
             val height =
                 LauncherStyle.menuTitle + LauncherStyle.menuRow * actions.size + LauncherStyle.menuPadding * 2 +
-                    if (state.orderWriting) LauncherStyle.menuRow else 0.dp
+                    if (saving) LauncherStyle.menuRow else 0.dp
             val anchor = edit.target.anchor
             val x =
                 with(density) { anchor.left.toDp() }.coerceIn(
@@ -102,7 +112,7 @@ internal fun LauncherAppActions(
                     .focusGroup(),
             ) {
                 Text(
-                    app.label,
+                    label,
                     Modifier.height(LauncherStyle.menuTitle).padding(horizontal = LauncherStyle.menuPadding),
                     color = LauncherStyle.menuText,
                     style = LauncherStyle.body,
@@ -119,7 +129,7 @@ internal fun LauncherAppActions(
                         ) { if (action == "open") open() else model.accept(LauncherIntent.StartMoving) }
                     }
                 }
-                if (state.orderWriting) {
+                if (saving) {
                     Text(
                         stringResource(R.string.saving_app_order),
                         Modifier.height(LauncherStyle.menuRow),

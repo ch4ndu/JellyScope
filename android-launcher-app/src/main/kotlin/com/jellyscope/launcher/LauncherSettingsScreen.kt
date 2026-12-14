@@ -3,28 +3,47 @@
 package com.jellyscope.launcher
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.res.stringResource
 import com.jellyscope.tv.ui.TvLauncherSetting
 import com.jellyscope.tv.ui.TvLauncherSetting.Icon
 import com.jellyscope.tv.ui.TvSettingsDetailDialog
 import com.jellyscope.tv.ui.tvLauncherServerDetail
 
+private data class AccountSettingsState(
+    val busy: Boolean,
+    val restoring: Boolean,
+    val backgroundSuppressed: Boolean,
+    val signedIn: Boolean,
+    val cleanupPending: Boolean,
+    val canTryDemo: Boolean,
+)
+
 @Composable
 internal fun launcherAccountSettings(
-    state: LauncherUiState,
+    launcher: State<LauncherUiState>,
     model: LauncherViewModel,
     isDefaultHome: Boolean,
     online: Boolean,
 ): List<TvLauncherSetting> {
+    val state by remember(launcher) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            with(launcher.value) {
+                AccountSettingsState(busy, restoring, backgroundSuppressed, signedIn, cleanupPending, canTryDemo)
+            }
+        }
+    }
     val available = !state.busy && !state.restoring && !state.backgroundSuppressed
     val cleanup = !state.signedIn && state.cleanupPending
     var showConnection by remember { mutableStateOf(false) }
     if (showConnection) {
-        val url = state.serverUrl
+        val url by remember(launcher) { derivedStateOf(structuralEqualityPolicy()) { launcher.value.serverUrl } }
         val detail = if (url.isBlank()) stringResource(R.string.signed_out) else tvLauncherServerDetail(url)
         TvSettingsDetailDialog(stringResource(R.string.connection_details), detail, onDismiss = { showConnection = false })
     }

@@ -110,18 +110,31 @@ internal data class LauncherUiState(
 
     val canTryDemo: Boolean
         get() = !backgroundSuppressed && !demoActive && !busy && !restoring && appEdit == null
-
-    val editedApp: LauncherApp?
-        get() {
-            val key =
-                when (val edit = appEdit) {
-                    is LauncherAppEdit.Menu -> edit.target.componentKey
-                    is LauncherAppEdit.Moving -> edit.componentKey
-                    else -> null
-                }
-            return apps.catalog.firstOrNull { it.componentKey == key }
-        }
 }
+
+internal data class LauncherHostState(
+    val signedIn: Boolean,
+    val boundaryKey: String?,
+    val cleanupPending: Boolean,
+    val demoActive: Boolean,
+    val presentationGeneration: Long,
+    val homeResetGeneration: Int,
+    val route: LauncherRoute,
+    val loginVisit: Int,
+    val dialogVisible: Boolean,
+    val backgroundSuppressed: Boolean,
+    val editing: Boolean,
+    val returnTarget: LauncherAppFocusTarget.SignIn?,
+)
+
+internal data class LauncherAppsRowState(
+    val apps: LauncherAppsState,
+    val appEdit: LauncherAppEdit?,
+    val appEditEpoch: Int,
+    val appFocusTarget: LauncherAppFocusTarget?,
+    val orderWriting: Boolean,
+    val backgroundSuppressed: Boolean,
+)
 
 internal fun launcherHash(value: String): String =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }

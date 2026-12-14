@@ -19,12 +19,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
@@ -60,7 +63,8 @@ import org.koin.core.parameter.parametersOf
 /** Apps, the account panel and the installation's Seerr account have no Jellyfin route owner. */
 @Composable
 internal fun SignedOutLauncher(
-    state: LauncherUiState,
+    launcher: State<LauncherUiState>,
+    state: LauncherHostState,
     model: LauncherViewModel,
     openApp: (String) -> Unit,
     systemSettings: () -> Unit,
@@ -73,8 +77,10 @@ internal fun SignedOutLauncher(
     val bannerRequester = remember { FocusRequester() }
     var appsFocused by remember { mutableStateOf(false) }
     var artwork by remember { mutableStateOf<ImageBitmap?>(null) }
+    val selectedTab by remember(launcher) { derivedStateOf(structuralEqualityPolicy()) { launcher.value.selectedTab } }
+    val loaded by remember(launcher) { derivedStateOf(structuralEqualityPolicy()) { launcher.value.apps.loaded } }
     val selected =
-        when (state.selectedTab) {
+        when (selectedTab) {
             LauncherTab.Settings -> TvRailTarget.Settings
             LauncherTab.Seerr -> TvRailTarget.Requests
             LauncherTab.Home -> TvRailTarget.Home
@@ -109,7 +115,7 @@ internal fun SignedOutLauncher(
     }
 
     val modal = state.backgroundSuppressed
-    LaunchedEffect(entry, selected, windowFocused, modal, railFocused, requestsEntry, showRail, bodyPlaced, state.apps.loaded) {
+    LaunchedEffect(entry, selected, windowFocused, modal, railFocused, requestsEntry, showRail, bodyPlaced, loaded) {
         val pending = entry ?: return@LaunchedEffect
         if (pending.first != selected || pending.second != generation || modal || !windowFocused) return@LaunchedEffect
         if (selected == TvRailTarget.Requests) {
@@ -126,7 +132,7 @@ internal fun SignedOutLauncher(
         entry = target to generation
     }
 
-    val returnTarget = state.appFocusTarget as? LauncherAppFocusTarget.SignIn
+    val returnTarget = state.returnTarget
     LaunchedEffect(returnTarget, windowFocused, modal, bodyPlaced, selected) {
         if (returnTarget == null || !windowFocused || modal || !bodyPlaced) return@LaunchedEffect
         val target = if (selected == TvRailTarget.Home) bannerRequester else bodyRequester
@@ -142,7 +148,7 @@ internal fun SignedOutLauncher(
             returnToRail()
         }
     }
-    BackHandler(enabled = !modal && !railFocused && selected == TvRailTarget.Home && state.appEdit == null) {
+    BackHandler(enabled = !modal && !railFocused && selected == TvRailTarget.Home && !state.editing) {
         if (appsFocused) returnToRail() else appsRequester.requestFocusSafely()
     }
     TvNavigationDrawer(
@@ -192,7 +198,7 @@ internal fun SignedOutLauncher(
             when (selected) {
                 TvRailTarget.Settings ->
                     TvLauncherAccountSettings(
-                        settings = launcherAccountSettings(state, model, isDefaultHome, online = false),
+                        settings = launcherAccountSettings(launcher, model, isDefaultHome, online = false),
                         railFocused = railFocused,
                         returnToRail = ::returnToRail,
                     )
@@ -241,12 +247,10 @@ internal fun SignedOutLauncher(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Box(Modifier.focusRequester(appsRequester).onFocusChanged { appsFocused = it.hasFocus }.focusGroup()) {
-                                LauncherAppsRow(state, model, openApp, systemSettings, { artwork = it }, ::returnToRail)
+                                LauncherAppsEntry(launcher, model, openApp, systemSettings, { artwork = it }, ::returnToRail)
                             }
-                            if (!state.restoring && !state.signedIn && !state.cleanupPending) {
-                                SignInBanner(bannerRequester, onFocused = { artwork = null }, enabled = !state.busy) {
-                                    model.accept(LauncherIntent.BeginLogin)
-                                }
+                            SignInBanner(launcher, bannerRequester, onFocused = { artwork = null }) {
+                                model.accept(LauncherIntent.BeginLogin)
                             }
                         }
                     }
@@ -257,11 +261,17 @@ internal fun SignedOutLauncher(
 
 @Composable
 private fun SignInBanner(
+    launcher: State<LauncherUiState>,
     requester: FocusRequester,
     onFocused: () -> Unit,
-    enabled: Boolean,
     onSignIn: () -> Unit,
 ) {
+    val available by remember(launcher) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            with(launcher.value) { if (restoring || signedIn || cleanupPending) null else !busy }
+        }
+    }
+    val enabled = available ?: return
     Row(
         Modifier
             .padding(horizontal = LauncherStyle.inset)

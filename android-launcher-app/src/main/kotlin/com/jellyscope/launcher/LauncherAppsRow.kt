@@ -15,12 +15,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.key.Key
@@ -29,11 +32,30 @@ import androidx.compose.ui.res.stringResource
 import androidx.tv.material3.Text
 import com.jellyscope.ui.focus.rememberCenterPivotBringIntoViewSpec
 
+@Composable
+internal fun LauncherAppsEntry(
+    launcher: State<LauncherUiState>,
+    model: LauncherViewModel,
+    onApp: (String) -> Unit,
+    systemSettings: () -> Unit,
+    onArtworkFocused: (ImageBitmap?) -> Unit,
+    returnToRail: () -> Unit,
+) {
+    val state by remember(launcher) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            with(launcher.value) {
+                LauncherAppsRowState(apps, appEdit, appEditEpoch, appFocusTarget, orderWriting, backgroundSuppressed)
+            }
+        }
+    }
+    LauncherAppsRow(state, model::accept, onApp, systemSettings, onArtworkFocused, returnToRail)
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun LauncherAppsRow(
-    state: LauncherUiState,
-    model: LauncherViewModel,
+private fun LauncherAppsRow(
+    state: LauncherAppsRowState,
+    onIntent: (LauncherIntent) -> Unit,
     onApp: (String) -> Unit,
     systemSettings: () -> Unit,
     onArtworkFocused: (ImageBitmap?) -> Unit,
@@ -59,7 +81,7 @@ internal fun LauncherAppsRow(
                 else -> return@LaunchedEffect
             }
         focus.request(target)
-        model.accept(LauncherIntent.AppFocusHandled(request))
+        onIntent(LauncherIntent.AppFocusHandled(request))
     }
 
     fun move(index: Int): Boolean {
@@ -67,7 +89,7 @@ internal fun LauncherAppsRow(
         return true
     }
     BackHandler(enabled = moving != null && !state.backgroundSuppressed) {
-        model.accept(LauncherIntent.FinishMoving)
+        onIntent(LauncherIntent.FinishMoving)
     }
     Column(
         Modifier.padding(top = LauncherStyle.appRowPadding).launcherFocusScope(focus) { appKeys },
@@ -101,11 +123,11 @@ internal fun LauncherAppsRow(
                                 if (moving != null) {
                                     when (it) {
                                         Key.DirectionLeft -> {
-                                            model.accept(LauncherIntent.MoveApp(-1))
+                                            onIntent(LauncherIntent.MoveApp(-1))
                                             true
                                         }
                                         Key.DirectionRight -> {
-                                            model.accept(LauncherIntent.MoveApp(1))
+                                            onIntent(LauncherIntent.MoveApp(1))
                                             true
                                         }
                                         Key.DirectionUp, Key.DirectionDown -> true
@@ -121,15 +143,15 @@ internal fun LauncherAppsRow(
                             },
                             onClick = {
                                 if (moving != null) {
-                                    model.accept(LauncherIntent.FinishMoving)
+                                    onIntent(LauncherIntent.FinishMoving)
                                 } else {
-                                    model.accept(LauncherIntent.RememberInvoker(appKeys[index]))
+                                    onIntent(LauncherIntent.RememberInvoker(appKeys[index]))
                                     onApp(app.componentKey)
                                 }
                             },
                             onLongClick =
                                 if (moving == null) {
-                                    { anchor -> model.accept(LauncherIntent.ShowAppMenu(app.componentKey, anchor)) }
+                                    { anchor -> onIntent(LauncherIntent.ShowAppMenu(app.componentKey, anchor)) }
                                 } else {
                                     null
                                 },
@@ -157,15 +179,18 @@ internal fun LauncherAppsRow(
                         }
                     },
                     onClick = {
-                        model.accept(LauncherIntent.RememberInvoker(SYSTEM_SETTINGS_KEY))
+                        onIntent(LauncherIntent.RememberInvoker(SYSTEM_SETTINGS_KEY))
                         systemSettings()
                     },
                 )
             }
         }
         if (moving != null) {
+            val label = remember(state.apps.catalog, moving.componentKey) {
+                state.apps.catalog.firstOrNull { it.componentKey == moving.componentKey }?.label.orEmpty()
+            }
             Text(
-                stringResource(R.string.moving_app, state.editedApp?.label.orEmpty()),
+                stringResource(R.string.moving_app, label),
                 Modifier.padding(horizontal = LauncherStyle.inset),
                 color = LauncherStyle.text,
                 style = LauncherStyle.body,

@@ -14,10 +14,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -57,7 +60,7 @@ import org.koin.compose.koinInject
 @Composable
 internal fun LauncherTvHost(
     model: LauncherViewModel,
-    state: LauncherUiState,
+    launcher: State<LauncherUiState>,
     openApp: (String) -> Unit,
     systemSettings: () -> Unit,
     isDefaultHome: Boolean,
@@ -68,16 +71,32 @@ internal fun LauncherTvHost(
     val session by sessions.sessionState.collectAsStateWithLifecycle()
     val media = koinInject<LauncherMediaRepository>()
     val rejected by media.rejectedSession.collectAsStateWithLifecycle()
-    val loggedIn =
-        (session as? SessionState.LoggedIn)?.takeIf {
-            val boundary = LauncherBoundary(it.session.accountIdentity(), it.boundaryEpoch)
-            state.signedIn && state.boundaryKey == boundary.key
+    val state by remember(launcher) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            with(launcher.value) {
+                LauncherHostState(
+                    signedIn = signedIn,
+                    boundaryKey = boundaryKey,
+                    cleanupPending = cleanupPending,
+                    demoActive = demoActive,
+                    presentationGeneration = presentationGeneration,
+                    homeResetGeneration = homeResetGeneration,
+                    route = route,
+                    loginVisit = loginVisit,
+                    dialogVisible = dialog != null,
+                    backgroundSuppressed = backgroundSuppressed,
+                    editing = appEdit != null,
+                    returnTarget = appFocusTarget as? LauncherAppFocusTarget.SignIn,
+                )
+            }
         }
-    val online =
-        loggedIn != null &&
-            !loggedIn.session.onlineAccessRejected &&
-            !state.cleanupPending &&
-            rejected != LauncherBoundary(loggedIn.session.accountIdentity(), loggedIn.boundaryEpoch)
+    }
+    val account = session as? SessionState.LoggedIn
+    val boundary = account?.let { LauncherBoundary(it.session.accountIdentity(), it.boundaryEpoch) }
+    val boundaryKey = remember(boundary) { boundary?.key }
+    val loggedIn = account?.takeIf { state.signedIn && state.boundaryKey == boundaryKey }
+    val cleanupPending = state.cleanupPending
+    val online = loggedIn != null && !loggedIn.session.onlineAccessRejected && !cleanupPending && rejected != boundary
     val context = LocalContext.current
     val application = context.applicationContext as LauncherApplication
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -100,14 +119,14 @@ internal fun LauncherTvHost(
             state = session,
             visitingDemo = state.demoActive,
             onlineAvailable = { owner ->
-                !state.cleanupPending &&
+                !cleanupPending &&
                     rejected != LauncherBoundary(owner.session.accountIdentity(), owner.boundaryEpoch) &&
                     application.permitsOnlineMedia(owner)
             },
             onPlaybackStopped = {},
         ) { accountEntry ->
             val link = accountEntry?.pendingPlaybackLink
-            if (link != null && (state.backgroundSuppressed || state.appEdit != null)) {
+            if (link != null && (state.backgroundSuppressed || state.editing)) {
                 SideEffect {
                     val current = model.state.value
                     if (current.dialog != null) model.accept(LauncherIntent.DismissDialog)
@@ -131,17 +150,19 @@ internal fun LauncherTvHost(
                 val signingIn = state.route == LauncherRoute.Login && link == null
                 Box(
                     Modifier.fillMaxSize().onPreviewKeyEvent {
-                        if (signingIn) state.dialog != null || it.isRepeatedLauncherActivation else state.backgroundSuppressed
+                        if (signingIn) state.dialogVisible || it.isRepeatedLauncherActivation else state.backgroundSuppressed
                     },
                 ) {
                     when {
-                        signingIn -> key(state.loginVisit) { LauncherAccountLogin(state, model) }
+                        signingIn -> key(state.loginVisit) { LauncherAccountLogin(launcher, state.loginVisit, model) }
                         state.demoActive ->
                             key(state.presentationGeneration) {
                                 DemoVisitHost(onExit = { model.accept(LauncherIntent.ExitDemo) }, dpad = true) { visit, exit ->
                                     LauncherMediaHost(
                                         TvAppEntry.Demo(visit, exit),
-                                        state,
+                                        launcher,
+                                        state.homeResetGeneration,
+                                        state.returnTarget,
                                         model,
                                         openApp,
                                         systemSettings,
@@ -149,14 +170,13 @@ internal fun LauncherTvHost(
                                     )
                                 }
                             }
-                        loggedIn != null && accountEntry != null ->
-                            key(loggedIn.session.accountIdentity()) {
+                        loggedIn != null && boundary != null && accountEntry != null ->
+                            key(boundary.account) {
                                 // Restore local routes by durable owner. Rotate all screen stores on a live token replacement.
                                 val renderedEpoch = remember { mutableLongStateOf(loggedIn.boundaryEpoch) }
                                 if (renderedEpoch.longValue != loggedIn.boundaryEpoch) {
                                     SideEffect { renderedEpoch.longValue = loggedIn.boundaryEpoch }
                                 } else {
-                                    val boundary = LauncherBoundary(loggedIn.session.accountIdentity(), loggedIn.boundaryEpoch)
                                     if (online && application.permitsOnlineMedia(loggedIn)) {
                                         InstallJellyfinImageLoader(
                                             httpClient = koinInject(),
@@ -167,7 +187,9 @@ internal fun LauncherTvHost(
                                     }
                                     LauncherMediaHost(
                                         accountEntry,
-                                        state,
+                                        launcher,
+                                        state.homeResetGeneration,
+                                        state.returnTarget,
                                         model,
                                         openApp,
                                         systemSettings,
@@ -189,7 +211,7 @@ internal fun LauncherTvHost(
                         }
                         else ->
                             key(state.homeResetGeneration) {
-                                SignedOutLauncher(state, model, openApp, systemSettings, isDefaultHome)
+                                SignedOutLauncher(launcher, state, model, openApp, systemSettings, isDefaultHome)
                             }
                     }
                 }
@@ -202,7 +224,9 @@ internal fun LauncherTvHost(
 @Composable
 private fun LauncherMediaHost(
     entry: TvAppEntry,
-    state: LauncherUiState,
+    launcher: State<LauncherUiState>,
+    homeResetGeneration: Int,
+    returnTarget: LauncherAppFocusTarget.SignIn?,
     model: LauncherViewModel,
     openApp: (String) -> Unit,
     systemSettings: () -> Unit,
@@ -212,23 +236,33 @@ private fun LauncherMediaHost(
     val sessionRepository = koinInject<SessionRepository>()
     val media = koinInject<LauncherMediaRepository>()
 
-    fun onlineAvailable(): Boolean {
-        if (entry is TvAppEntry.Demo) return true
-        val current = sessionRepository.sessionState.value as? SessionState.LoggedIn ?: return false
-        val boundary = LauncherBoundary(entry.session.accountIdentity(), entry.boundaryEpoch)
-        return online &&
-            !model.state.value.cleanupPending &&
-            current.session.accountIdentity() == boundary.account &&
-            current.boundaryEpoch == boundary.epoch &&
-            !media.isRejected(current)
-    }
-    key(state.homeResetGeneration) {
+    key(homeResetGeneration) {
         val railRequester = remember { FocusRequester() }
-        val returnTarget = state.appFocusTarget as? LauncherAppFocusTarget.SignIn
         if (returnTarget != null) SideEffect { model.accept(LauncherIntent.AppFocusHandled(returnTarget)) }
-        TvLoggedInApp(
-            entry,
-            launcher =
+        val host =
+            remember(
+                entry,
+                railRequester,
+                returnTarget,
+                isDefaultHome,
+                online,
+                launcher,
+                model,
+                sessionRepository,
+                media,
+                openApp,
+                systemSettings,
+            ) {
+                fun onlineAvailable(): Boolean {
+                    if (entry is TvAppEntry.Demo) return true
+                    val current = sessionRepository.sessionState.value as? SessionState.LoggedIn ?: return false
+                    return online &&
+                        !model.state.value.cleanupPending &&
+                        current.session.accountIdentity() == entry.session.accountIdentity() &&
+                        current.boundaryEpoch == entry.boundaryEpoch &&
+                        !media.isRejected(current)
+                }
+
                 TvLauncherHost(
                     onHomeVisibilityChanged = model::mediaHomeChanged,
                     refreshHomeOnResume = { !model.repeatedHome },
@@ -238,11 +272,14 @@ private fun LauncherMediaHost(
                     onDrawerBack = if (isDefaultHome) ({ model.accept(LauncherIntent.HomeInvoked) }) else null,
                     apps = { onArtworkFocused ->
                         LauncherTheme {
-                            LauncherAppsRow(state, model, openApp, systemSettings, onArtworkFocused) { railRequester.requestFocusSafely() }
+                            LauncherAppsEntry(launcher, model, openApp, systemSettings, onArtworkFocused) {
+                                railRequester.requestFocusSafely()
+                            }
                         }
                     },
-                    launcherSettings = { launcherAccountSettings(state, model, isDefaultHome, online) },
-                ),
-        )
+                    launcherSettings = { launcherAccountSettings(launcher, model, isDefaultHome, online) },
+                )
+            }
+        TvLoggedInApp(entry, launcher = host)
     }
 }

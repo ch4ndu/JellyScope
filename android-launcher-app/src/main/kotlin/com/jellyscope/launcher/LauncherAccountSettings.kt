@@ -10,11 +10,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
@@ -47,25 +50,27 @@ import org.koin.core.parameter.parametersOf
 
 @Composable
 internal fun LauncherAccountLogin(
-    state: LauncherUiState,
+    launcher: State<LauncherUiState>,
+    loginVisit: Int,
     model: LauncherViewModel,
 ) {
     val sessions = koinInject<SessionRepository>()
     val owner = remember { sessions.sessionState.value as? SessionState.LoggedIn }
-    val savedUrl = state.serverUrl.takeIf { it.isNotBlank() }
+    val serverUrl by remember(launcher) { derivedStateOf(structuralEqualityPolicy()) { launcher.value.serverUrl } }
+    val savedUrl = serverUrl.takeIf { it.isNotBlank() }
     var checkingSaved by remember { mutableStateOf(owner != null && savedUrl != null) }
     var server by remember { mutableStateOf<ServerInfo?>(null) }
     var wrongServer by remember { mutableStateOf(false) }
 
     fun select(candidate: ServerInfo) {
         wrongServer = owner != null && (candidate.serverId != owner.session.serverId || candidate.serverUrl != owner.session.serverUrl)
-        if (!wrongServer && candidate != server && model.isLoginVisit(state.loginVisit)) {
+        if (!wrongServer && candidate != server && model.isLoginVisit(loginVisit)) {
             if (server != null) model.cancelLoginWork()
             server = candidate
         }
     }
 
-    val cancelLogin = { model.accept(LauncherIntent.CancelLogin(state.loginVisit)) }
+    val cancelLogin = { model.accept(LauncherIntent.CancelLogin(loginVisit)) }
     BackHandler(onBack = cancelLogin)
     AmbientLaunchScaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0), imeAware = false) {
         TvSafeAreaContent(drawAppBackground = false) {
@@ -98,7 +103,7 @@ internal fun LauncherAccountLogin(
                                 }
                             var ready by remember(jobs) { mutableStateOf(false) }
                             DisposableEffect(jobs) { onDispose { jobs.forEach { it.cancel() } } }
-                            LaunchedEffect(jobs) { ready = model.attachLogin(state.loginVisit, jobs) }
+                            LaunchedEffect(jobs) { ready = model.attachLogin(loginVisit, jobs) }
                             if (ready) {
                                 TvLoginScreen(
                                     serverInfo = selected,

@@ -18,8 +18,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -53,7 +56,7 @@ internal fun LauncherShell(
     homeSettings: () -> Unit,
     delivery: TvPlaybackLinkDelivery,
 ) {
-    val state by model.state.collectAsStateWithLifecycle()
+    val state = model.state.collectAsStateWithLifecycle()
     val theme by koinInject<ObserveAppThemeUseCase>()().collectAsStateWithLifecycle()
     JellyScopeTheme(theme = theme.toAppColorTheme()) {
         LauncherTvHost(model, state, openApp, systemSettings, isDefaultHome, delivery) {
@@ -64,7 +67,7 @@ internal fun LauncherShell(
 
 @Composable
 private fun LauncherDialogs(
-    state: LauncherUiState,
+    state: State<LauncherUiState>,
     model: LauncherViewModel,
     openApp: (String) -> Unit,
     isDefaultHome: Boolean,
@@ -72,7 +75,8 @@ private fun LauncherDialogs(
 ) {
     LauncherTheme {
         LauncherAppActions(state, model) { model.accept(LauncherIntent.MenuAppToOpen)?.let(openApp) }
-        state.dialog?.let {
+        val dialog by remember(state) { derivedStateOf(structuralEqualityPolicy()) { state.value.dialog } }
+        dialog?.let {
             LauncherDialogContent(it, {
                 model.accept(LauncherIntent.DismissDialog)
             }, isDefaultHome, homeSettings)
