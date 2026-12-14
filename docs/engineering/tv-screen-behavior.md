@@ -335,7 +335,9 @@ Transfer and storage semantics belong to
   capability as Unknown.
 - Switch Users lists accounts and marks active, or instructs adding an account.
   Add account opens credentials with the first account's server URL prefilled;
-  Logout is the only sign-out surface. Account, clear-subtitle, and refresh
+  Logout is the only sign-out surface. TV signs out all accounts. The
+  [launcher removes the active account](launcher.md#finish-logout-and-account-removal)
+  when another account is saved. Account, clear-subtitle, and refresh
   actions gate duplicates and keep progress/error in their dialog.
 - All TV text fields use click-to-edit: focus highlights a non-editable display;
   Select mounts `BasicTextField` and opens IME; Done/Search/Next/Go or Back returns
@@ -357,16 +359,18 @@ Transfer and storage semantics belong to
 
 ## Watch Next
 
-- TV and the launcher each reconcile their own Watch Next rows by Jellyfin
-  item ID in WorkManager off Main. Schedule sync on eligible foreground entry
-  and playback stop. Target the publishing app's Activity explicitly and
+- Only JellyScope TV publishes to Android Watch Next. Reconcile rows by
+  Jellyfin item ID in WorkManager off Main on eligible foreground entry
+  and playback stop. Target the TV Activity explicitly and
   [handle clicks on cold and warm entry](tv-ux-behaviors.md#playback-links).
+- Launcher Home loads Continue Watching and Next Up directly from Jellyfin.
+  A leftover launcher sync job cancels itself without touching TV's feed.
 - On passive sync, stamp only new inserts so unchanged programs keep their
   engagement time and are not promoted as new activity.
 - Persist Home dismissals per Jellyfin account across sync and switches. Clear
   them when erasing that account's data.
-- Each installation serves posters under `${applicationId}.watchnext.poster`.
-  Only that installation and the current default Android Home app may open
+- JellyScope TV serves posters under `${applicationId}.watchnext.poster`.
+  Only JellyScope TV and the current default Android Home app may open
   its files. Changing the default changes access.
 
 ## Mandatory mpv playback recovery

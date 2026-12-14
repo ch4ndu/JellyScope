@@ -6,9 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -29,10 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -70,7 +65,6 @@ import com.jellyscope.tv.ui.TvLibraryScreen
 import com.jellyscope.tv.ui.TvNavigationDrawer
 import com.jellyscope.tv.ui.TvPersonScreen
 import com.jellyscope.tv.ui.TvPlayerScreen
-import com.jellyscope.tv.ui.TvRailDestination
 import com.jellyscope.tv.ui.TvRailTarget
 import com.jellyscope.tv.ui.TvRouteScope
 import com.jellyscope.tv.ui.TvSeerrScreen
@@ -188,7 +182,7 @@ fun TvLoggedInApp(
     var route by rememberSaveable {
         mutableStateOf(
             when (preview?.kind) {
-                null -> if (launcher?.startOnCustomShelves == true) TvRoute.CustomShelves else TvRoute.Home
+                null -> if (launcher?.returnToSignIn == true) TvRoute.Settings else TvRoute.Home
                 MediaKind.Series -> TvRoute.Series
                 else -> TvRoute.Detail
             }.name,
@@ -229,9 +223,8 @@ fun TvLoggedInApp(
     var playerQueues by remember(accountIdentity, boundaryEpoch) {
         mutableStateOf(emptyMap<TvRouteEntryId, List<String>>())
     }
-    var initialLibraries by remember(session.serverId, session.userId, online) { mutableStateOf(emptyList<Library>()) }
-    val refreshedLibraries = launcher?.refreshedLibraries?.takeIf { online }
-    val navigationLibraries = refreshedLibraries ?: initialLibraries
+    var loadedLibraries by remember(session.serverId, session.userId, online) { mutableStateOf<List<Library>?>(null) }
+    val navigationLibraries = loadedLibraries.orEmpty()
 
     LaunchedEffect(deliveryGeneration, online) {
         if (phaseGeneration != deliveryGeneration) {
@@ -268,14 +261,14 @@ fun TvLoggedInApp(
         onDispose { seriesStore.clear() }
     }
 
-    if (preview == null && online && refreshedLibraries == null) {
+    if (preview == null && online) {
         val getUserLibraries =
             when (entry) {
                 is TvAppEntry.Account -> koinInject<GetUserLibrariesUseCase>()
                 is TvAppEntry.Demo -> remember(entry.visit) { GetUserLibrariesUseCase(entry.visit.media) }
             }
         LaunchedEffect(session.serverId, session.userId, getUserLibraries) {
-            initialLibraries = getUserLibraries().getOrElse { emptyList() }
+            loadedLibraries = getUserLibraries().getOrNull()
         }
     }
 
@@ -489,10 +482,8 @@ fun TvLoggedInApp(
         }
     }
 
-    LaunchedEffect(downloadsVisible, online, route, launcher?.onLogoutDialogOpened != null) {
-        if (account != null && launcher?.onLogoutDialogOpened != null && route != TvRoute.Settings.name) {
-            resetRoute(TvRoute.Settings)
-        } else if ((!online && !localLauncherRoute(route, playerOfflineDownloadId.toTvOfflineDownloadIdOrNull())) ||
+    LaunchedEffect(downloadsVisible, online, route) {
+        if ((!online && !localLauncherRoute(route, playerOfflineDownloadId.toTvOfflineDownloadIdOrNull())) ||
             (!downloadsVisible && (route == TvRoute.Downloads.name || route == TvRoute.DownloadDetail.name))
         ) {
             resetRoute(TvRoute.Home)
@@ -724,6 +715,15 @@ fun TvLoggedInApp(
         return
     }
 
+    // Use the actual route, outside AnimatedContent, so an outgoing Home cannot
+    // mask a detail, player or external entry when the remote sends HOME.
+    if (launcher != null && route == TvRoute.Home.name) {
+        DisposableEffect(launcher.onHomeVisibilityChanged) {
+            launcher.onHomeVisibilityChanged(true)
+            onDispose { launcher.onHomeVisibilityChanged(false) }
+        }
+    }
+
     TvRoutePresentation(
         demo = demo,
         onOpenEpisode = { openTvItem(it, MediaCardKind.Episode) },
@@ -772,22 +772,20 @@ fun TvLoggedInApp(
         val railEnabled =
             preview == null &&
                 isTvRailRoute(route, downloadsVisible) &&
-                !(route == TvRoute.Requests.name && seerrDetailActive) &&
-                (launcher == null || routeHistory.entries.isEmpty())
+                !(route == TvRoute.Requests.name && seerrDetailActive)
         val selectedRailDestination = selectedTvRailDestination(route, downloadsVisible)
         val selectedRailLibraryId = libraryParentId.takeIf { route == TvRoute.Library.name }
         val selectedRailTarget =
             selectedRailLibraryId
                 ?.let { libraryId -> TvRailTarget.Library(libraryId) }
                 ?: selectedRailDestination?.toRailTarget()
-                ?: TvRailTarget.CustomShelves.takeIf { route == TvRoute.CustomShelves.name }
         val selectedRailLibraryLoaded =
             selectedRailLibraryId != null && navigationLibraries.any { library -> library.id == selectedRailLibraryId }
-        val railFocusFallbackDestination =
-            TvRailDestination.Home.takeIf {
-                route == TvRoute.Library.name && !selectedRailLibraryLoaded
-            }
-        val railSelectedTabRequester = remember { FocusRequester() }
+        if (launcher != null && online && selectedRailLibraryId != null && loadedLibraries != null && !selectedRailLibraryLoaded) {
+            // A successful reload can retire a restored destination. A failed load is not evidence of removal.
+            LaunchedEffect(selectedRailLibraryId) { selectTopLevelRoute(TvRoute.Home) }
+        }
+        val railSelectedTabRequester = launcher?.railRequester ?: remember { FocusRequester() }
         val drawerState = rememberDrawerState(DrawerValue.Closed)
         var railHasFocus by remember { mutableStateOf(false) }
         val activeContentRegistrationKey =
@@ -837,7 +835,7 @@ fun TvLoggedInApp(
             if (!railEnabled) {
                 return false
             }
-            if (launcher == null) drawerState.setValue(DrawerValue.Open)
+            drawerState.setValue(DrawerValue.Open)
             return railSelectedTabRequester.requestFocusSafely()
         }
 
@@ -859,11 +857,10 @@ fun TvLoggedInApp(
             if (target == selectedRailTarget) {
                 return
             }
-            if (focusOnlyFallback && launcher == null) {
+            if (focusOnlyFallback) {
                 return
             }
             when (target) {
-                TvRailTarget.CustomShelves -> if (launcher != null) selectTopLevelRoute(TvRoute.CustomShelves, TvRailSelectionOrigin.Rail)
                 TvRailTarget.Find -> selectTopLevelRoute(TvRoute.Find, TvRailSelectionOrigin.Rail)
                 TvRailTarget.Discover -> selectTopLevelRoute(TvRoute.Discover, TvRailSelectionOrigin.Rail)
                 TvRailTarget.Requests -> selectTopLevelRoute(TvRoute.Requests, TvRailSelectionOrigin.Rail)
@@ -886,7 +883,7 @@ fun TvLoggedInApp(
                 when (target) {
                     TvRailTarget.Downloads -> downloadsVisible
                     is TvRailTarget.Library -> navigationLibraries.any { it.id == target.id }
-                    TvRailTarget.Home -> launcher != null || !(route == TvRoute.Library.name && !selectedRailLibraryLoaded)
+                    TvRailTarget.Home -> !(route == TvRoute.Library.name && !selectedRailLibraryLoaded)
                     else -> true
                 }
             if (allowed) {
@@ -896,8 +893,7 @@ fun TvLoggedInApp(
         }
 
         val hostedRailEnabledState = rememberUpdatedState(true)
-        val hostedRailVisibleState = rememberUpdatedState(railEnabled && launcher == null)
-        val navigationVisibleState = rememberUpdatedState(railEnabled)
+        val hostedRailVisibleState = rememberUpdatedState(railEnabled)
         val hostedRailHasFocusState = rememberUpdatedState(railEnabled && railHasFocus)
         val hostedRailAutofocusSuppressedState = rememberUpdatedState(contentAutofocusSuppressed)
         val hostedRailRegistrationKeyState = rememberUpdatedState(activeContentRegistrationKey)
@@ -917,13 +913,11 @@ fun TvLoggedInApp(
                 }
             }
         val hostedRailController =
-            remember(launcher != null) {
+            remember {
                 TvHostedRailController(
                     inputGenerationState = railInputGenerationState,
                     enabledState = hostedRailEnabledState,
                     visibleState = hostedRailVisibleState,
-                    navigationVisibleState = navigationVisibleState,
-                    topNavigation = launcher != null,
                     railHasFocusState = hostedRailHasFocusState,
                     contentAutofocusSuppressedState = hostedRailAutofocusSuppressedState,
                     contentRegistrationKeyState = hostedRailRegistrationKeyState,
@@ -942,7 +936,7 @@ fun TvLoggedInApp(
             // Hoisted so the rail underlay can read settle state in draw. Keyed
             // by railEnabled to keep the lifetime of routeContent's two call sites.
             val routeTransition =
-                key(launcher == null && railEnabled) {
+                key(railEnabled) {
                     val entryId = focusCoordinator.activeRouteEntryId
                     updateTransition(
                         targetState =
@@ -1107,7 +1101,11 @@ fun TvLoggedInApp(
                     ) {
                         when {
                             !online && !localLauncherRoute(animatedRoute, renderKey.player?.options?.offlineDownloadId) -> Unit
-                            !online && animatedRoute == TvRoute.Home.name && launcher != null -> TvLauncherContent { launcher.apps() }
+                            !online && animatedRoute == TvRoute.Home.name && launcher != null ->
+                                TvLauncherContent(launcher.apps) {
+                                    drawerAmbientPresentation =
+                                        it
+                                }
                             !downloadsVisible &&
                                 launcher != null &&
                                 (animatedRoute == TvRoute.Downloads.name || animatedRoute == TvRoute.DownloadDetail.name) -> Unit
@@ -1531,42 +1529,13 @@ fun TvLoggedInApp(
                                     )
                                 }
                             }
-                            animatedRoute == TvRoute.CustomShelves.name && launcher != null -> {
-                                homeStateHolder.SaveableStateProvider(presentationStateKey) {
-                                    TvLauncherContent {
-                                        launcher.shelves(
-                                            { id, kind ->
-                                                if (route == TvRoute.CustomShelves.name &&
-                                                    focusCoordinator.activeRouteEntryId == renderKey.entryId &&
-                                                    (demo != null || isCurrentSession())
-                                                ) {
-                                                    val cardKind =
-                                                        when (kind) {
-                                                            MediaKind.Series -> MediaCardKind.Series
-                                                            MediaKind.Movie -> MediaCardKind.Movie
-                                                            MediaKind.Episode -> MediaCardKind.Episode
-                                                            MediaKind.Other -> MediaCardKind.Other
-                                                        }
-                                                    openTvItem(id, cardKind)
-                                                }
-                                            },
-                                            renderKey.entryId != focusCoordinator.activeRouteEntryId ||
-                                                railHasFocus ||
-                                                contentAutofocusSuppressed,
-                                        )
-                                    }
-                                }
-                            }
-                            animatedRoute == TvRoute.Settings.name && launcher != null && demo != null -> {
-                                TvLauncherContent { launcher.launcherSettings() }
-                            }
                             animatedRoute == TvRoute.Settings.name && account != null -> {
                                 TvRouteScope(key = "settings") {
                                     TvSettingsScreen(
                                         session = session,
                                         onLogoutComplete = { resetRoute(TvRoute.Home) },
-                                        launcherSettings = launcher?.launcherSettings,
-                                        onLauncherLogoutOpened = launcher?.onLogoutDialogOpened,
+                                        launcherSettings = launcher?.launcherSettings?.invoke().orEmpty(),
+                                        returnToSignIn = launcher?.returnToSignIn == true,
                                         onlineAvailable = launcher?.onlineAvailable,
                                     )
                                 }
@@ -1606,6 +1575,7 @@ fun TvLoggedInApp(
                                         )
                                     TvHomeScreen(
                                         appsRow = launcher?.apps,
+                                        refreshOnResume = launcher?.refreshHomeOnResume,
                                         session = session,
                                         restoredFocusItemId =
                                             entryHomePath
@@ -1645,82 +1615,26 @@ fun TvLoggedInApp(
                     }
                 }
             }
-            if (launcher != null) {
-                val showHeader = railEnabled && !focusCoordinator.focusTrapActive
-                Column(
-                    Modifier.fillMaxSize().onPreviewKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown &&
-                            (
-                                event.key == Key.DirectionLeft ||
-                                    event.key == Key.DirectionRight ||
-                                    event.key == Key.DirectionUp ||
-                                    event.key == Key.DirectionDown
-                            )
-                        ) {
-                            launcher.cancelShelfReveal()
-                        }
-                        false
-                    },
-                ) {
-                    if (showHeader) {
-                        launcher.header(
-                            TvLauncherNavigation(
-                                selected = selectedRailTarget ?: TvRailTarget.Home,
-                                libraries = navigationLibraries,
-                                downloadsVisible = downloadsVisible,
-                                returnFocus = railSelectedTabRequester,
-                                select = { target ->
-                                    cancelRailEntry()
-                                    selectRailTarget(target)
-                                },
-                                enter = { target -> enterContent(target) },
-                                focusChanged = { focused ->
-                                    railHasFocus = focused
-                                    contentAutofocusSuppressed = focused
-                                    if (!focused) pendingRailEntry = null
-                                },
-                                cancelPendingEntry = ::cancelRailEntry,
-                            ),
-                        )
-                    }
-                    val boundary =
-                        if (showHeader) {
-                            Modifier
-                                .focusProperties {
-                                    onExit = {
-                                        when (requestedFocusDirection) {
-                                            FocusDirection.Up -> railSelectedTabRequester.requestFocusSafely()
-                                            FocusDirection.Left, FocusDirection.Right -> cancelFocusChange()
-                                            else -> Unit
-                                        }
-                                    }
-                                }.focusGroup()
-                        } else {
-                            Modifier
-                        }
-                    Box(Modifier.weight(1f).then(boundary)) {
-                        if (account != null && route == TvRoute.Settings.name) TvSettingsBackdrop()
-                        routeContent()
-                    }
-                }
-            } else if (railEnabled) {
+            if (railEnabled) {
                 TvNavigationDrawer(
-                    session = session,
                     drawerState = drawerState,
-                    selected = selectedRailDestination,
-                    onSearchSelected = { selectRailTarget(TvRailTarget.Find) },
-                    onDiscoverSelected = { selectRailTarget(TvRailTarget.Discover) },
-                    onRequestsSelected = { selectRailTarget(TvRailTarget.Requests) },
-                    onFavoritesSelected = { selectRailTarget(TvRailTarget.Favorites) },
-                    onHomeSelected = { selectRailTarget(TvRailTarget.Home) },
-                    onDownloadsSelected = { selectRailTarget(TvRailTarget.Downloads) },
-                    onSettingsSelected = { selectRailTarget(TvRailTarget.Settings) },
+                    selected = selectedRailTarget,
+                    onSelect = ::selectRailTarget,
+                    userName = session.userName,
+                    mediaAvailable = online,
+                    downloadsVisible = downloadsVisible,
                     onExitDemo = demo?.onExit,
+                    onDrawerBack =
+                        if (launcher != null && selectedRailTarget == TvRailTarget.Home) {
+                            {
+                                enterContent(TvRailTarget.Home)
+                                Unit
+                            }
+                        } else {
+                            launcher?.onDrawerBack
+                        },
                     modifier = Modifier.fillMaxSize(),
                     libraries = navigationLibraries,
-                    onLibrarySelected = { library -> selectRailTarget(TvRailTarget.Library(library.id)) },
-                    selectedLibraryId = selectedRailLibraryId,
-                    focusFallbackDestination = railFocusFallbackDestination,
                     onFocusStateChanged = { hasFocus ->
                         railHasFocus = hasFocus
                         if (!hasFocus) pendingRailEntry = null

@@ -3,8 +3,7 @@
 `network` owns auth syntax, URL normalization and credential-origin policy.
 `transport` owns HTTP execution, its auth-header interface and shared client
 policies. `auth-session` supplies session identity. `shared-core` owns the client
-factory and engine overloads. The launcher composes its own clients with these
-policies. `jellyfin-api` owns wire DTOs, metadata and device-profile mapping,
+factory and engine overloads. `jellyfin-api` owns wire DTOs, metadata and device-profile mapping,
 typed API failures, and JSON and media-mapping tests. See
 [architecture](architecture.md) for dependency and export rules.
 
@@ -20,13 +19,24 @@ typed API failures, and JSON and media-mapping tests. See
   same repository boundary and meet target, wire compatibility and license needs.
 - Normalize server URLs consistently before composing API and image endpoints,
   typically by trimming trailing slashes.
+- TV and the launcher use the shared Jellyfin client's redirect policy.
+  Ktor drops Authorization when the authority changes and refuses HTTPS to
+  HTTP downgrades. Only the launcher opts into strict account checks. Its
+  current-user lookup requires authorization on the final request before
+  interpreting the response, including a 401 or 403.
 
 ### Discover servers and authenticate
 
 - Automatic network discovery is a `ServerDiscovery.isAvailable` capability.
-  Android mobile/TV, desktop, and the existing tvOS graph use
-  `KtorUdpServerDiscovery` UDP broadcast; iOS overrides it unavailable, so its
-  logged-out flow makes no automatic or retry UDP call. iOS deliberately does
+  Android mobile, TV, the launcher, desktop and tvOS use
+  `KtorUdpServerDiscovery` for UDP broadcast. Run the whole discovery flow,
+  including socket setup, on the I/O dispatcher.
+- The three Android release builds preserve Ktor’s
+  `DatagramSendChannel.trySendImpl(Datagram)`. An R8 optimization can drop the
+  argument and make Android reject the class before the first broadcast.
+  Recheck the minified APKs when upgrading Ktor or R8.
+- iOS disables discovery. Its logged-out flow makes no automatic or retry
+  UDP call. iOS deliberately does
   not request the multicast entitlement required for UDP broadcast/multicast.
   Keep `NSLocalNetworkUsageDescription` and `NSAllowsLocalNetworking`: manual
   server entry and restored sessions/accounts remain supported. The ATS

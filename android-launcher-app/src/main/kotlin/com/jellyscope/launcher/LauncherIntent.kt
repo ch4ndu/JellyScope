@@ -7,7 +7,6 @@ import androidx.compose.ui.geometry.Rect
 internal sealed interface LauncherIntent {
     data class RestoreSelectedTab(
         val tab: LauncherTab?,
-        val seerrReturnTab: LauncherTab? = null,
         val homeResetGeneration: Int = 0,
     ) : LauncherIntent
 
@@ -23,16 +22,7 @@ internal sealed interface LauncherIntent {
 
     data object TryDemo : LauncherIntent
 
-    data object RetryDemo : LauncherIntent
-
-    data class DemoFavoritesChanged(
-        val generation: Long,
-        val ids: Set<String>,
-    ) : LauncherIntent
-
     data object ExitDemo : LauncherIntent
-
-    data object ToggleHero : LauncherIntent
 
     data class RememberInvoker(
         val key: String,
@@ -42,20 +32,7 @@ internal sealed interface LauncherIntent {
         val tab: LauncherTab,
     ) : LauncherIntent
 
-    data class OpenSettings(
-        val account: Boolean,
-        val invoker: String,
-    ) : LauncherIntent
-
-    data class SettingsFocusHandled(
-        val target: LauncherSettingsFocusTarget,
-    ) : LauncherIntent
-
-    data object HomeContentEntered : LauncherIntent
-
-    data class BeginLogin(
-        val origin: LauncherLoginOrigin,
-    ) : LauncherIntent
+    data object BeginLogin : LauncherIntent
 
     data object AppUnavailable : LauncherIntent
 

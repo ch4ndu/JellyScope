@@ -107,7 +107,7 @@ internal fun TvLoginContent(
     val passwordRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
-        loginRequester.requestFocusSafely()
+        requestTvFocusWithRetry { loginRequester.requestFocusSafely() }
     }
 
     Column(

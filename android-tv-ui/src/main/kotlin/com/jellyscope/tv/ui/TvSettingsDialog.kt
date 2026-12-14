@@ -62,7 +62,7 @@ internal data class TvSettingsDialogOption<T>(
 
 /** Window-backed dialog so the Settings grid and drawer cannot receive focus. */
 @Composable
-internal fun TvSettingsDialogFrame(
+fun TvSettingsDialogFrame(
     title: String,
     onDismiss: () -> Unit,
     dismissFocusRequester: FocusRequester? = null,
@@ -323,7 +323,7 @@ fun TvSettingsDetailDialog(
 }
 
 @Composable
-internal fun TvSettingsDialogAction(
+fun TvSettingsDialogAction(
     text: String,
     focusRequester: FocusRequester,
     onClick: () -> Unit,

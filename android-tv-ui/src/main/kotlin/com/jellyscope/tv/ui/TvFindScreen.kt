@@ -120,7 +120,7 @@ internal fun TvFindContent(
     val resultsFocusRequester = remember { FocusRequester() }
     val hostedRailController = LocalTvHostedRailController.current
     val hostedRail = hostedRailController.enabled
-    val navigationVisible = hostedRailController.navigationVisible
+    val navigationVisible = hostedRailController.visible
     val requestInitialContentFocus = !hostedRailController.contentAutofocusSuppressed
     val hostedRailContentRegistrationKey = remember { hostedRailController.contentRegistrationKey }
     val resultScrollState = rememberScrollState()
@@ -204,7 +204,7 @@ internal fun TvFindContent(
                             if (searchFieldEditing) {
                                 false
                             } else if (!railHasFocus) {
-                                if (!hostedRailController.requestNavigationFocus()) {
+                                if (!hostedRailController.requestRailFocus()) {
                                     onBack()
                                 }
                                 true

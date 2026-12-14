@@ -39,10 +39,10 @@ and physical playback qualifications are tracked separately in the
 [native dependency runbook](docs/operations/android-native-dependencies.md).
 
 [JellyScope Launcher](docs/launcher/README.md) is an Android TV Home app in
-development. It runs independently of JellyScope TV, with installed apps first
-on Home, top tabs for browsing and Seerr, and its own playback and downloads.
-The [optional plugin](docs/launcher/README.md#install-the-jellyfin-plugin)
-customizes the Jellyfin tab. Only local builds are available.
+development. It shares JellyScope TV’s navigation drawer, library screens and
+player. Home starts with installed apps and ends that row with Android system
+settings. Accounts and downloads stay in the app that saved them. Only local
+builds are available.
 
 ## Getting started
 

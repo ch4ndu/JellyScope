@@ -3,18 +3,37 @@
 package com.jellyscope.tv.ui
 
 import androidx.compose.ui.focus.FocusDirection
+import com.jellyscope.core.domain.model.AccountSession
+import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.playback.DeviceDecodingCapabilities
 import com.jellyscope.core.domain.playback.PlayerAudioMode
 import com.jellyscope.core.domain.playback.PlayerBackend
 import com.jellyscope.core.domain.playback.PlayerHdrMode
+import com.jellyscope.ui.screen.account.AccountUiState
 import com.jellyscope.ui.screen.settings.SettingsIcons
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class TvSettingsGridTest {
+    @Test
+    fun launcherLogoutTargetsOnlyTheDisplayedActiveAccountWhenAnotherIsSaved() {
+        val session = Session("https://example.test", "server", "Server", "one", "One", "token", "device")
+        val active = AccountSession("id-1", session.serverUrl, "server", "Server", "one", "One", "one", isActive = true)
+        val other = active.copy(accountId = "id-2", userId = "two", isActive = false)
+        val state = AccountUiState(accounts = listOf(other, active))
+
+        assertEquals(LauncherLogout.ActiveAccount("id-1"), state.launcherLogout(session))
+        assertEquals(LauncherLogout.LastAccount, state.copy(accounts = listOf(active)).launcherLogout(session))
+        assertNull(state.launcherLogout(session.copy(serverId = "another")))
+        assertNull(state.launcherLogout(session.copy(userId = "two")))
+        assertNull(state.copy(switchingAccountId = other.accountId).launcherLogout(session))
+        assertNull(AccountUiState().launcherLogout(session))
+    }
+
     @Test
     fun matrixContainsTheSevenRowsAndFortyUniqueStableTileIds() {
         assertEquals(TV_SETTINGS_GRID_ROWS, tvSettingsGridRows.size)

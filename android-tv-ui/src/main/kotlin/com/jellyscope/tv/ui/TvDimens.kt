@@ -276,4 +276,6 @@ internal object TvDimens {
     val ribbonContentTopPadding = 10.dp
     val ribbonContentBottomPadding = 12.dp
     val cardTitleGap = 8.dp
+    val posterTitleGap = ChromeDimens.dpadPosterTitleGap
+    val posterSubtitleGap = ChromeDimens.dpadPosterSubtitleGap
 }

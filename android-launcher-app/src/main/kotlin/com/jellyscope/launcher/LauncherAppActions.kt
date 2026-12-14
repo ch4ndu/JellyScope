@@ -31,6 +31,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,7 +56,10 @@ internal fun LauncherAppActions(
         onDismissRequest = { model.accept(LauncherIntent.DismissAppEdit) },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
     ) {
-        LaunchedEffect(enabled) { focus.request(focus.current?.takeIf { it in enabled } ?: enabled.first()) }
+        val windowFocused = LocalWindowInfo.current.isWindowFocused
+        LaunchedEffect(enabled, windowFocused) {
+            if (windowFocused) focus.request(focus.current?.takeIf { it in enabled } ?: enabled.first())
+        }
         BoxWithConstraints(
             Modifier.fillMaxSize().background(LauncherStyle.scrim).onPreviewKeyEvent {
                 if (it.isRepeatedLauncherActivation) {

@@ -264,7 +264,7 @@ private fun TvDownloadsContent(
             }
         }
 
-    LaunchedEffect(hostedRail.navigationVisible, registrationKey, focusContent) {
+    LaunchedEffect(hostedRail.visible, registrationKey, focusContent) {
         hostedRail.setContentRightFocusRequester(registrationKey, null)
         hostedRail.setContentRightFocusAction(registrationKey, focusContent)
     }
@@ -336,7 +336,7 @@ private fun TvDownloadsContent(
     }
 
     BackHandler(enabled = !hostedRail.railHasFocus && !modalVisible) {
-        if (!hostedRail.requestNavigationFocus()) {
+        if (!hostedRail.requestRailFocus()) {
             onBack()
         }
     }
@@ -351,20 +351,7 @@ private fun TvDownloadsContent(
             requestFocusOnAttach = requestInitialContentFocus,
             modifier =
                 Modifier
-                    .then(
-                        if (hostedRail.topNavigation) {
-                            Modifier.onPreviewKeyEvent { event ->
-                                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
-                                    pendingLoadingEntry = false
-                                    hostedRail.requestNavigationFocus()
-                                } else {
-                                    false
-                                }
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ).fillMaxSize()
+                    .fillMaxSize()
                     .padding(
                         start = if (hostedRail.visible) TvDimens.drawerContentStartPadding else TvDimens.overscanHorizontal,
                         top = TvDimens.overscanVertical,

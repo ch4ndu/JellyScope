@@ -33,7 +33,8 @@ import com.jellyscope.ui.component.FocusableBox as TvFocusableBox
 
 @Composable
 internal fun TvSettingsGridTile(
-    id: TvSettingsTileId,
+    icon: ImageVector,
+    coral: Boolean,
     title: String,
     value: String,
     focusRequester: FocusRequester,
@@ -43,7 +44,7 @@ internal fun TvSettingsGridTile(
     enabled: Boolean = true,
 ) {
     val palette = com.jellyscope.ui.theme.LocalJellyfinPalette.current
-    val iconColor = if (id.usesCoralIcon()) palette.accentCoral else palette.cyan
+    val iconColor = if (coral) palette.accentCoral else palette.cyan
     val focusedScale = if (LocalTvFocusZoomEnabled.current) TvDimens.SETTINGS_TILE_FOCUSED_SCALE else 1f
     var isFocused by remember { mutableStateOf(false) }
     Column(
@@ -74,7 +75,7 @@ internal fun TvSettingsGridTile(
             contentAlignment = Alignment.Center,
         ) {
             androidx.compose.foundation.Image(
-                imageVector = settingsTileIcon(id),
+                imageVector = icon,
                 contentDescription = null,
                 colorFilter = ColorFilter.tint(iconColor),
                 modifier = Modifier.size(TvDimens.settingsGridTileIconSize).alpha(if (enabled) 1f else 0.62f),
@@ -104,7 +105,7 @@ internal fun TvSettingsGridTile(
     }
 }
 
-private fun TvSettingsTileId.usesCoralIcon(): Boolean =
+internal fun TvSettingsTileId.usesCoralIcon(): Boolean =
     when (this) {
         TvSettingsTileId.Logout,
         TvSettingsTileId.Intros,

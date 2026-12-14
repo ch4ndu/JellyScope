@@ -37,6 +37,7 @@ import com.jellyscope.ui.component.launch.JellyScopeBrandMark
 import com.jellyscope.ui.component.launch.LaunchIcons
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.demo_try
+import com.jellyscope.ui.generated.resources.server_entry_discovered_none
 import com.jellyscope.ui.screen.detail.requestFocusSafely
 import com.jellyscope.ui.screen.serverentry.DiscoveredServerUi
 import com.jellyscope.ui.screen.serverentry.ServerEntryError
@@ -57,6 +58,7 @@ fun TvServerEntryScreen(
     viewModel: ServerEntryViewModel = koinViewModel(),
     onTryDemo: (() -> Unit)? = null,
     focusDemoOnEntry: Boolean = false,
+    showEmptyDiscovery: Boolean = false,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
@@ -82,6 +84,7 @@ fun TvServerEntryScreen(
         onDiscoveredServerClick = { value -> viewModel.accept(ServerEntryIntent.SelectDiscoveredServer(value)) },
         onTryDemo = onTryDemo,
         focusDemoOnEntry = focusDemoOnEntry,
+        showEmptyDiscovery = showEmptyDiscovery,
         modifier = modifier,
     )
 }
@@ -96,20 +99,24 @@ internal fun TvServerEntryContent(
     modifier: Modifier = Modifier,
     onTryDemo: (() -> Unit)? = null,
     focusDemoOnEntry: Boolean = false,
+    showEmptyDiscovery: Boolean = false,
 ) {
     val firstServerRequester = remember { FocusRequester() }
     val validateRequester = remember { FocusRequester() }
     val demoRequester = remember { FocusRequester() }
     var demoFocused by remember { mutableStateOf(false) }
+    var addressFocused by remember { mutableStateOf(false) }
     val hasDiscoveryContent = state.discoveredServers.isNotEmpty() || state.isScanning
 
     LaunchedEffect(if (focusDemoOnEntry) null else state.discoveredServers.firstOrNull()?.id) {
         if (focusDemoOnEntry && onTryDemo != null) {
             demoRequester.requestFocusSafely()
-        } else if (!demoFocused && state.discoveredServers.isNotEmpty()) {
-            firstServerRequester.requestFocusSafely()
-        } else if (!demoFocused) {
-            validateRequester.requestFocusSafely()
+        } else {
+            val initial = if (state.discoveredServers.isEmpty()) validateRequester else firstServerRequester
+            requestTvFocusWithRetry {
+                // A discovery reply can arrive while the user is already entering a URL.
+                demoFocused || addressFocused || initial.requestFocusSafely()
+            }
         }
     }
     Column(
@@ -137,7 +144,7 @@ internal fun TvServerEntryContent(
         Spacer(modifier = Modifier.height(TvDimens.launchSectionGap))
 
         // Discovered servers as a horizontal list (matches the landscape mockup).
-        if (hasDiscoveryContent) {
+        if (hasDiscoveryContent || (showEmptyDiscovery && state.isDiscoveryAvailable)) {
             TvAmbientSectionTitle(
                 text = stringResource(R.string.tv_discovered_title),
                 leadingIcon = LaunchIcons.Lan,
@@ -152,6 +159,20 @@ internal fun TvServerEntryContent(
                 horizontalArrangement = Arrangement.spacedBy(TvDimens.formGap),
                 modifier = Modifier.fillMaxWidth(),
             ) {
+                if (!hasDiscoveryContent) {
+                    item(key = "none") {
+                        Text(
+                            text =
+                                if (state.scanFailed) {
+                                    stringResource(R.string.tv_discovery_failed)
+                                } else {
+                                    sharedStringResource(Res.string.server_entry_discovered_none)
+                                },
+                            color = AmbientLaunchTokens.textSecondary,
+                            style = AmbientTvBodyTextStyle,
+                        )
+                    }
+                }
                 if (state.isScanning) {
                     item(key = "scanning") {
                         Row(
@@ -226,6 +247,7 @@ internal fun TvServerEntryContent(
                 },
                 modifier =
                     Modifier
+                        .onFocusChanged { addressFocused = it.hasFocus }
                         .requiredWidthIn(max = 320.dp)
                         .align(Alignment.CenterVertically),
                 colors = AmbientTvInputFieldColors,
@@ -252,7 +274,10 @@ internal fun TvServerEntryContent(
             )
             TvAmbientSecondaryButton(
                 text = stringResource(R.string.tv_scan_again),
-                onClick = onScanAgain,
+                onClick = {
+                    validateRequester.requestFocusSafely()
+                    onScanAgain()
+                },
                 enabled = !state.isScanning,
                 modifier =
                     Modifier

@@ -65,9 +65,9 @@ internal fun AdaptiveMediaCard(
                 height = DetailDimens.posterHeight.tileScaled(),
             )
         }
+    val dpadPoster = !wide && isDetailDpadMode()
     Column(
         modifier = Modifier.width((if (wide) DetailDimens.seasonEpisodeCardWidth else DetailDimens.posterWidth).tileScaled()),
-        verticalArrangement = Arrangement.spacedBy(DetailDimens.detailPersonTextGap),
     ) {
         FocusableBox(
             onClick = onClick,
@@ -136,11 +136,13 @@ internal fun AdaptiveMediaCard(
         }
         DetailText(
             text = item.title,
+            modifier = Modifier.padding(top = if (dpadPoster) DetailDimens.dpadPosterTitleGap else DetailDimens.detailPersonTextGap),
             style = DetailCaptionStyle,
             maxLines = 1,
         )
         DetailText(
             text = item.subtitle ?: mediaCardKindLabel(item.kind),
+            modifier = Modifier.padding(top = if (dpadPoster) DetailDimens.dpadPosterSubtitleGap else DetailDimens.detailPersonTextGap),
             style = DetailSecondaryStyle,
             maxLines = 1,
         )

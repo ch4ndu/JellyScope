@@ -5,7 +5,6 @@ package com.jellyscope.tv.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -13,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
@@ -50,7 +50,8 @@ internal fun TvHomeScreen(
     onItemPlayDirect: (MediaCardUi) -> Unit,
     onViewAllSelected: (HomeRow) -> Unit,
     modifier: Modifier = Modifier,
-    appsRow: (@Composable () -> Unit)? = null,
+    appsRow: (@Composable ((ImageBitmap?) -> Unit) -> Unit)? = null,
+    refreshOnResume: (() -> Boolean)? = null,
     onAmbientPresentationChanged: (TvHeroAmbientPresentation) -> Unit = {},
     viewModel: HomeViewModel =
         tvRouteViewModel(
@@ -77,9 +78,6 @@ internal fun TvHomeScreen(
             wide = heroCard?.second == true,
             accountKey = "${session.serverId}|${session.userId}",
         )
-    SideEffect {
-        onAmbientPresentationChanged(ambientState.presentation)
-    }
     DisposableEffect(Unit) {
         onDispose { onAmbientPresentationChanged(TvHeroAmbientPresentation.Empty) }
     }
@@ -146,7 +144,7 @@ internal fun TvHomeScreen(
 
     // Show cached rows immediately, then refresh in the background.
     OnResumeEffect {
-        viewModel.accept(HomeIntent.RefreshSilently)
+        if (refreshOnResume?.invoke() != false) viewModel.accept(HomeIntent.RefreshSilently)
     }
 
     // If refresh removes the focused card from its row, rescue within that row.
@@ -181,6 +179,7 @@ internal fun TvHomeScreen(
         restoredFocusIndex = initialFocusIndex,
         restoredFocusViewAll = initialFocusViewAll,
         ambientPresentation = ambientState.presentation,
+        onAmbientPresentationChanged = onAmbientPresentationChanged,
         onRetry = { value -> viewModel.accept(HomeIntent.Retry(value)) },
         onFocusedItem = ::updateFocusedItem,
         onPosterLoaded = if (showHero) ambientState.onPosterLoaded else null,

@@ -25,68 +25,13 @@ internal class LauncherFocus {
     private var pending by mutableStateOf<String?>(null)
     private var focusedKey by mutableStateOf<String?>(null)
     private var remembered by mutableStateOf<String?>(null)
-    private var header: LauncherFocus? = null
-    private var content: LauncherFocus? = null
-    private var headerKeys: Set<String> = emptySet()
     var enabled by mutableStateOf(true)
     val entryRequester = FocusRequester()
     val hasFocus: Boolean get() = focusedKey != null
-    val parentFocused: Boolean get() = header?.hasFocus == true
-
-    // Only Home content shares header restoration. Modal owners remain isolated.
-    val current: String? get() = if (parentFocused) header?.current else remembered
-    var homeRow by mutableStateOf("apps")
-    var homeRowIndex by mutableStateOf(0)
-    private val rows = mutableMapOf<String, Pair<String, Int>>()
-
-    fun bindHeader(
-        owner: LauncherFocus,
-        keys: Set<String>,
-    ) {
-        header = owner
-        headerKeys = keys
-        owner.content = this
-    }
-
-    fun unbindHeader() {
-        val owner = header
-        if (owner != null && owner.content === this) owner.content = null
-        header = null
-        headerKeys = emptySet()
-        clearPending()
-    }
-
-    fun isParentTarget(key: String?): Boolean = key != null && key in headerKeys
-
-    fun pendingIn(keys: List<String>): String? = pending?.takeIf { it in keys }
-
-    fun awaitingTarget(keys: List<String>): Boolean = pendingIn(keys) != null
-
-    fun cancelContentReveal() {
-        content?.clearPending()
-    }
-
-    fun clearPending() {
-        pending = null
-    }
-
-    fun retainPending(keys: List<String>): String? {
-        val removed = pending?.takeIf { it !in keys } ?: return null
-        clearPending()
-        return removed
-    }
-
-    fun retryPending() {
-        pending?.let(::attempt)
-    }
+    val current: String? get() = remembered
 
     fun request(key: String) {
         if (!enabled) return
-        if (isParentTarget(key)) {
-            pending = null
-            header?.request(key)
-            return
-        }
         pending = key
         Log.i("Launcher", "stage=focus-handoff event=requested attached=${attached.containsKey(key)}")
         attempt(key)
@@ -98,32 +43,6 @@ internal class LauncherFocus {
         val accepted = candidates.firstOrNull { key -> runCatching { attached[key]?.requestFocus() ?: false }.getOrDefault(false) }
         if (accepted != null && accepted == pending) pending = null
         return accepted != null
-    }
-
-    fun enter(): Boolean = enabled && runCatching { entryRequester.requestFocus() }.getOrDefault(false) && hasFocus
-
-    fun rememberRow(
-        row: String,
-        id: String,
-        index: Int,
-        verticalIndex: Int? = null,
-    ) {
-        homeRow = row
-        if (verticalIndex != null) homeRowIndex = verticalIndex
-        rows[row] = id to index
-    }
-
-    fun rowTarget(
-        row: String,
-        ids: List<String>,
-    ): String? {
-        if (ids.isEmpty()) return null
-        val previous = rows[row]
-        return previous?.first?.takeIf { it in ids } ?: ids[(previous?.second ?: 0).coerceIn(ids.indices)]
-    }
-
-    fun retainRows(validRows: Set<String>) {
-        rows.keys.retainAll(validRows)
     }
 
     fun attach(
@@ -143,15 +62,7 @@ internal class LauncherFocus {
         if (focusedKey == key) focusedKey = null
     }
 
-    fun reset() {
-        attached.clear()
-        pending = null
-        focusedKey = null
-        remembered = null
-    }
-
     fun focused(key: String) {
-        cancelContentReveal()
         focusedKey = key
         remembered = key
         if (pending == key) {
@@ -161,7 +72,7 @@ internal class LauncherFocus {
     }
 
     private fun attempt(key: String) {
-        if (enabled && !parentFocused && pending == key) {
+        if (enabled && pending == key) {
             val accepted = runCatching { attached[key]?.requestFocus() ?: false }.getOrDefault(false)
             // A container's onEnter may redirect and clear this request itself.
             // Do not reinstate it just because the outer request was redirected.
@@ -174,29 +85,8 @@ internal class LauncherFocus {
     companion object {
         val saver =
             listSaver<LauncherFocus, String>(
-                save = { focus ->
-                    buildList {
-                        add(focus.remembered.orEmpty())
-                        add(focus.homeRow)
-                        add("v2:${focus.homeRowIndex}")
-                        focus.rows.forEach { (row, position) ->
-                            add(row)
-                            add(position.first)
-                            add(position.second.toString())
-                        }
-                    }
-                },
-                restore = { saved ->
-                    LauncherFocus().apply {
-                        remembered = saved.getOrNull(0)?.takeIf(String::isNotEmpty)
-                        homeRow = saved.getOrNull(1) ?: "apps"
-                        val versioned = saved.getOrNull(2)?.startsWith("v2:") == true
-                        homeRowIndex = if (versioned) saved[2].substringAfter(':').toIntOrNull()?.coerceAtLeast(0) ?: 0 else 0
-                        saved.drop(if (versioned) 3 else 2).chunked(3).filter { it.size == 3 }.forEach { entry ->
-                            rows[entry[0]] = entry[1] to (entry[2].toIntOrNull() ?: 0)
-                        }
-                    }
-                },
+                save = { focus -> listOf(focus.remembered.orEmpty()) },
+                restore = { saved -> LauncherFocus().apply { remembered = saved.firstOrNull()?.takeIf(String::isNotEmpty) } },
             )
     }
 }
@@ -213,7 +103,6 @@ internal fun Modifier.launcherFocusScope(
 internal fun Modifier.launcherFocus(
     focus: LauncherFocus,
     key: String,
-    onFocused: () -> Unit = {},
 ): Modifier =
     composed {
         val windowInfo = LocalWindowInfo.current
@@ -225,7 +114,6 @@ internal fun Modifier.launcherFocus(
             .onFocusChanged {
                 if (it.isFocused && windowInfo.isWindowFocused) {
                     focus.focused(key)
-                    onFocused()
                 } else {
                     focus.blurred(key)
                 }

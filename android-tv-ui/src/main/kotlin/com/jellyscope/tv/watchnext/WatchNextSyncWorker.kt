@@ -4,6 +4,7 @@ package com.jellyscope.tv.watchnext
 
 import android.content.Context
 import androidx.work.CoroutineWorker
+import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.jellyscope.core.data.local.ServerScopedStoreRegistry
 import com.jellyscope.core.domain.model.SessionState
@@ -21,13 +22,18 @@ class WatchNextSyncWorker(
     workerParameters: WorkerParameters,
 ) : CoroutineWorker(appContext, workerParameters) {
     override suspend fun doWork(): Result {
-        if (!WatchNextSupport.isSupported(applicationContext)) {
-            return Result.failure()
-        }
-
         val koin =
             runCatching { GlobalContext.get() }
                 .getOrElse { return Result.retry() }
+        val scheduler = koin.getOrNull<WatchNextScheduler>()
+        if (scheduler == null) {
+            // A launcher upgrade can leave a periodic request in its own WorkManager.
+            WorkManager.getInstance(applicationContext).cancelWorkById(id)
+            return Result.success()
+        }
+        if (!WatchNextSupport.isSupported(applicationContext)) {
+            return Result.failure()
+        }
         val observeSession = koin.get<ObserveSessionStateUseCase>()
         val loggedIn =
             when (val state = awaitSessionState(observeSession)) {
@@ -35,7 +41,6 @@ class WatchNextSyncWorker(
                 is SessionState.LoggedOut -> return Result.success()
                 SessionState.Restoring -> return Result.retry()
             }
-        val scheduler = koin.get<WatchNextScheduler>()
         val account = loggedIn.session.accountIdentity()
 
         fun isEligible(): Boolean {

@@ -63,7 +63,6 @@ internal inline fun <reified T : ViewModel> tvRouteViewModel(
 
 internal enum class TvRoute {
     Home,
-    CustomShelves,
     Settings,
     Detail,
     Grid,

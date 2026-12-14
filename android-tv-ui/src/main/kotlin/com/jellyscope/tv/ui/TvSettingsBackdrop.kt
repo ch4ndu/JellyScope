@@ -20,7 +20,7 @@ import com.jellyscope.ui.theme.LocalJellyfinPalette
  * same physical backdrop without a second decode or a transition seam.
  */
 @Composable
-internal fun TvSettingsBackdrop(modifier: Modifier = Modifier) {
+fun TvSettingsBackdrop(modifier: Modifier = Modifier) {
     val palette = LocalJellyfinPalette.current
     Box(
         modifier =

@@ -57,7 +57,7 @@ internal fun TvLoadingFocusPark(
     }
 }
 
-internal suspend fun requestTvFocusWithRetry(
+suspend fun requestTvFocusWithRetry(
     attempts: Int = TV_FOCUS_REQUEST_ATTEMPTS,
     requestFocus: () -> Boolean,
 ): Boolean {

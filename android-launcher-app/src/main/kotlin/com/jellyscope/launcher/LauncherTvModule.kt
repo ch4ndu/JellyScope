@@ -33,7 +33,6 @@ import com.jellyscope.core.domain.usecase.GetSeerrRequestsUseCase
 import com.jellyscope.core.domain.usecase.GetSeerrSimilarUseCase
 import com.jellyscope.core.domain.usecase.ResolveSeerrLibraryItemUseCase
 import com.jellyscope.core.domain.usecase.ValidateSeerrPublicationUseCase
-import com.jellyscope.tv.watchnext.WatchNextScheduler
 import com.jellyscope.ui.AppInfo
 import com.jellyscope.ui.screen.seerr.SeerrViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -46,7 +45,6 @@ internal fun launcherTvModule(
     scope: CoroutineScope,
 ) = module {
     single { ClientInfo(BuildConfig.VERSION_NAME, "JellyScope Launcher") }
-    single { WatchNextScheduler(context, MainActivity::class.java, context::permitsOnlineMedia) }
     single<AuthHeaderProvider> {
         val headers = SessionAuthHeaderProvider(get(), get(), get())
         object : AuthHeaderProvider {
@@ -67,16 +65,14 @@ internal fun launcherTvModule(
     }
     single { AppInfo(versionName = get<ClientInfo>().versionName) }
     single { PlaybackHealthGuidancePolicy.Actionable }
-    single { LauncherSnapshotStore(context, get(), get()) }
-    single { LauncherImages(context, get(), get()) }
     single {
         LauncherAccountStoreCleaner(
             sessionStore = get(),
             registry = get(),
             removals = get(),
             persistent = get(),
-            snapshots = get(),
-            images = get(),
+            context = context,
+            signedOut = { get<SessionRepository>().sessionState.value is SessionState.LoggedOut },
         ).also {
             get<ServerScopedStoreRegistry>().register(it.runtimeCaches)
         }
@@ -96,21 +92,16 @@ internal fun launcherTvModule(
             scope = scope,
         )
     }
-    single { LauncherConfigurationRepository(get(), get(), get()) }
     single {
         LauncherMediaRepository(
             api = get(),
             sessions = get(),
             registry = get(),
-            snapshots = get(),
-            images = get(),
-            configurations = get(),
             downloads = get(),
             scope = scope,
         )
     }
     single { LauncherAppsRepository(context, get()) }
-    single { LauncherPreferences(context, scope) }
     viewModel { parameters ->
         val session = parameters.getOrNull<Session>()
         val owner = session?.let { SeerrOwner(it.accountIdentity(), parameters.get<Long>()) } ?: parameters.get<SeerrOwner>()
@@ -155,7 +146,6 @@ internal fun launcherTvModule(
             observeSessionState = get(),
             visit = null,
             presentationCurrent = visitCurrent,
-            allowEmptyJellyfinPassword = true,
         ).apply {
             addCloseable(AutoCloseable { open.set(false) })
         }
@@ -166,8 +156,6 @@ internal fun launcherTvModule(
             media = get(),
             apps = get(),
             cleaner = get(),
-            preferences = get(),
-            loadDemoCatalog = { loadLauncherDemoCatalog(context.assets) },
         )
     }
 }

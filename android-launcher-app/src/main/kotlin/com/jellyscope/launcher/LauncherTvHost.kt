@@ -12,31 +12,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.tv.material3.Button
-import androidx.tv.material3.Text
 import com.jellyscope.core.data.repository.SessionRepository
-import com.jellyscope.core.domain.model.MediaKind
 import com.jellyscope.core.domain.model.SessionState
 import com.jellyscope.core.domain.model.accountIdentity
-import com.jellyscope.core.domain.usecase.GetItemDetailUseCase
 import com.jellyscope.core.domain.usecase.ObserveImageQualityUseCase
 import com.jellyscope.core.domain.usecase.ObserveTileSizeUseCase
 import com.jellyscope.tv.ObserveTvFocusedCardZoomUseCase
@@ -46,9 +39,7 @@ import com.jellyscope.tv.TvLoggedInApp
 import com.jellyscope.tv.TvMediaEntry
 import com.jellyscope.tv.TvPlaybackLinkDelivery
 import com.jellyscope.tv.ui.LocalTvFocusZoomEnabled
-import com.jellyscope.tv.ui.TvRailTarget
 import com.jellyscope.tv.ui.TvSafeAreaContent
-import com.jellyscope.tv.watchnext.WatchNextScheduler
 import com.jellyscope.ui.adaptive.LocalTileScale
 import com.jellyscope.ui.adaptive.tvTileScaleFor
 import com.jellyscope.ui.component.AdaptiveSpinner
@@ -56,7 +47,10 @@ import com.jellyscope.ui.component.LocalImageDecodeScale
 import com.jellyscope.ui.demo.DemoVisitHost
 import com.jellyscope.ui.image.InstallJellyfinImageLoader
 import com.jellyscope.ui.platform.LocalDownloadNotificationPermissionRequester
+import com.jellyscope.ui.screen.detail.DetailInteractionMode
 import com.jellyscope.ui.screen.detail.LocalDetailFocusZoomEnabled
+import com.jellyscope.ui.screen.detail.LocalDetailInteractionMode
+import com.jellyscope.ui.screen.detail.requestFocusSafely
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -64,7 +58,6 @@ import org.koin.compose.koinInject
 internal fun LauncherTvHost(
     model: LauncherViewModel,
     state: LauncherUiState,
-    images: LauncherImages,
     openApp: (String) -> Unit,
     systemSettings: () -> Unit,
     isDefaultHome: Boolean,
@@ -87,15 +80,10 @@ internal fun LauncherTvHost(
             rejected != LauncherBoundary(loggedIn.session.accountIdentity(), loggedIn.boundaryEpoch)
     val context = LocalContext.current
     val application = context.applicationContext as LauncherApplication
-    val watchNext = koinInject<WatchNextScheduler>()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(lifecycle, loggedIn?.boundaryEpoch, online, state.demoVisit != null) {
-        if (loggedIn != null && state.demoVisit == null) {
+    LaunchedEffect(lifecycle, loggedIn?.boundaryEpoch, online, state.demoActive) {
+        if (loggedIn != null && !state.demoActive) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                if (online && application.permitsOnlineMedia(loggedIn)) {
-                    runCatching { watchNext.schedulePeriodic() }
-                    runCatching { watchNext.enqueueImmediate() }
-                }
                 application.startSignedInForegroundWork(online)
             }
         }
@@ -105,20 +93,18 @@ internal fun LauncherTvHost(
     val quality by koinInject<ObserveImageQualityUseCase>()().collectAsStateWithLifecycle()
     val zoom by koinInject<ObserveTvFocusedCardZoomUseCase>()().collectAsStateWithLifecycle()
     // HOME resets the nested media host without disposing the demo session.
-    key(state.homeResetGeneration.takeIf { state.demoVisit == null }) {
+    key(state.homeResetGeneration.takeIf { !state.demoActive }) {
         TvMediaEntry(
             delivery = delivery,
             sessions = sessions.sessionState,
             state = session,
-            visitingDemo = state.demoVisit != null,
+            visitingDemo = state.demoActive,
             onlineAvailable = { owner ->
                 !state.cleanupPending &&
                     rejected != LauncherBoundary(owner.session.accountIdentity(), owner.boundaryEpoch) &&
                     application.permitsOnlineMedia(owner)
             },
-            onPlaybackStopped = { owner ->
-                if (application.permitsOnlineMedia(owner)) runCatching { watchNext.enqueueImmediate() }
-            },
+            onPlaybackStopped = {},
         ) { accountEntry ->
             val link = accountEntry?.pendingPlaybackLink
             if (link != null && (state.backgroundSuppressed || state.appEdit != null)) {
@@ -133,6 +119,7 @@ internal fun LauncherTvHost(
                 LocalImageDecodeScale provides quality.decodeScale,
                 LocalTvFocusZoomEnabled provides zoom,
                 LocalDetailFocusZoomEnabled provides zoom,
+                LocalDetailInteractionMode provides DetailInteractionMode.Dpad,
                 LocalDownloadNotificationPermissionRequester provides {
                     if (Build.VERSION.SDK_INT >= 33 &&
                         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -141,22 +128,21 @@ internal fun LauncherTvHost(
                     }
                 },
             ) {
-                Box(Modifier.fillMaxSize().onPreviewKeyEvent { state.backgroundSuppressed }) {
+                val signingIn = state.route == LauncherRoute.Login && link == null
+                Box(
+                    Modifier.fillMaxSize().onPreviewKeyEvent {
+                        if (signingIn) state.dialog != null || it.isRepeatedLauncherActivation else state.backgroundSuppressed
+                    },
+                ) {
                     when {
-                        state.demoVisit != null ->
+                        signingIn -> key(state.loginVisit) { LauncherAccountLogin(state, model) }
+                        state.demoActive ->
                             key(state.presentationGeneration) {
                                 DemoVisitHost(onExit = { model.accept(LauncherIntent.ExitDemo) }, dpad = true) { visit, exit ->
-                                    val generation = state.presentationGeneration
-                                    LaunchedEffect(visit, generation) {
-                                        visit.favoriteIds.collect { ids ->
-                                            model.accept(LauncherIntent.DemoFavoritesChanged(generation, ids))
-                                        }
-                                    }
                                     LauncherMediaHost(
                                         TvAppEntry.Demo(visit, exit),
                                         state,
                                         model,
-                                        images,
                                         openApp,
                                         systemSettings,
                                         isDefaultHome,
@@ -183,7 +169,6 @@ internal fun LauncherTvHost(
                                         accountEntry,
                                         state,
                                         model,
-                                        images,
                                         openApp,
                                         systemSettings,
                                         isDefaultHome,
@@ -192,7 +177,7 @@ internal fun LauncherTvHost(
                                 }
                             }
                         link != null || (state.signedIn && sessions.sessionState.value is SessionState.LoggedIn) -> {
-                            // The two collectors can observe the new account in either order. Keep its header focus for that account.
+                            // The two collectors can observe the new account in either order. Wait for the correct account before requesting focus.
                             TvSafeAreaContent { AdaptiveSpinner(Modifier.align(Alignment.Center)) }
                             if (accountEntry != null && link != null) {
                                 BackHandler {
@@ -208,8 +193,8 @@ internal fun LauncherTvHost(
                             }
                     }
                 }
+                if (link == null) dialogs()
             }
-            if (link == null) dialogs()
         }
     }
 }
@@ -219,7 +204,6 @@ private fun LauncherMediaHost(
     entry: TvAppEntry,
     state: LauncherUiState,
     model: LauncherViewModel,
-    images: LauncherImages,
     openApp: (String) -> Unit,
     systemSettings: () -> Unit,
     isDefaultHome: Boolean,
@@ -239,152 +223,25 @@ private fun LauncherMediaHost(
             !media.isRejected(current)
     }
     key(state.homeResetGeneration) {
-        val header = rememberSaveable(saver = LauncherFocus.saver) { LauncherFocus() }
+        val railRequester = remember { FocusRequester() }
+        val returnTarget = state.appFocusTarget as? LauncherAppFocusTarget.SignIn
+        if (returnTarget != null) SideEffect { model.accept(LauncherIntent.AppFocusHandled(returnTarget)) }
         TvLoggedInApp(
             entry,
             launcher =
                 TvLauncherHost(
+                    onHomeVisibilityChanged = model::mediaHomeChanged,
+                    refreshHomeOnResume = { !model.repeatedHome },
                     onlineAvailable = ::onlineAvailable,
-                    startOnCustomShelves =
-                        entry is TvAppEntry.Account &&
-                            online &&
-                            entry.pendingPlaybackLink == null &&
-                            when (state.loginOrigin) {
-                                LauncherLoginOrigin.Jellyfin -> true
-                                null -> state.selectedTab == LauncherTab.Jellyfin && state.homeInvoker == LauncherTab.Jellyfin.focusKey
-                                else -> false
-                            },
-                    cancelShelfReveal = header::cancelContentReveal,
-                    refreshedLibraries =
-                        state.media.navigationLibraries.takeIf {
-                            entry is TvAppEntry.Account && online && state.media.boundaryKey == state.boundaryKey
-                        },
-                    onLogoutDialogOpened =
-                        if (entry is TvAppEntry.Account && entry.pendingPlaybackLink == null && state.dialog == LauncherDialog.Logout) {
-                            { model.accept(LauncherIntent.DismissDialog) }
-                        } else {
-                            null
-                        },
-                    header = { navigation ->
-                        val tab = if (navigation.selected == TvRailTarget.CustomShelves) LauncherTab.Jellyfin else LauncherTab.Essentials
-                        LaunchedEffect(tab, state.route, state.presentationGeneration) {
-                            val latest = model.state.value
-                            if (latest.route == LauncherRoute.Home &&
-                                latest.presentationGeneration == state.presentationGeneration &&
-                                latest.homeResetGeneration == state.homeResetGeneration &&
-                                latest.selectedTab != tab
-                            ) {
-                                model.accept(LauncherIntent.SelectTab(tab))
-                            }
-                        }
+                    railRequester = railRequester,
+                    returnToSignIn = returnTarget != null,
+                    onDrawerBack = if (isDefaultHome) ({ model.accept(LauncherIntent.HomeInvoked) }) else null,
+                    apps = { onArtworkFocused ->
                         LauncherTheme {
-                            LauncherTvHeader(navigation, online, header, isDefaultHome, state, model) {
-                                model.accept(LauncherIntent.RememberInvoker("settings"))
-                                systemSettings()
-                            }
+                            LauncherAppsRow(state, model, openApp, systemSettings, onArtworkFocused) { railRequester.requestFocusSafely() }
                         }
                     },
-                    apps = { LauncherTheme { LauncherAppsRow(state, model, openApp, isDefaultHome) } },
-                    shelves = { openItem, headerFocused ->
-                        val shelfFocus = rememberSaveable(state.presentationKey, saver = LauncherFocus.saver) { LauncherFocus() }
-                        DisposableEffect(shelfFocus, header) {
-                            shelfFocus.bindHeader(header, launcherHeaderKeys)
-                            onDispose { shelfFocus.unbindHeader() }
-                        }
-                        val scope = rememberCoroutineScope()
-                        val imageScope by images.active.collectAsStateWithLifecycle()
-                        val demo = entry as? TvAppEntry.Demo
-                        val detail = if (demo == null) koinInject<GetItemDetailUseCase>() else null
-                        val demoImages = if (demo != null) rememberLauncherPublicImages(state.presentationKey) else null
-                        LauncherTheme {
-                            LauncherCustomShelves(
-                                state,
-                                shelfFocus,
-                                model,
-                                imageScope?.takeIf { demo == null && it.isActive && it.boundary.key == state.boundaryKey },
-                                demoImages,
-                                state.backgroundSuppressed,
-                                onMedia = { rowId, itemId, presentation ->
-                                    fun selection(): LauncherCard? {
-                                        val latest = model.state.value
-                                        if (!latest.hasMediaSelection(rowId, itemId, presentation)) return null
-                                        if (!onlineAvailable()) return null
-                                        if (demo == null) {
-                                            val current = sessionRepository.sessionState.value as? SessionState.LoggedIn ?: return null
-                                            if (LauncherBoundary(current.session.accountIdentity(), current.boundaryEpoch).key !=
-                                                latest.boundaryKey
-                                            ) {
-                                                return null
-                                            }
-                                        }
-                                        return latest.homeRows
-                                            .first { it.id == rowId }
-                                            .cards
-                                            .first { it.id == itemId }
-                                    }
-                                    val card = selection()
-                                    if (card != null) {
-                                        scope.launch {
-                                            val kind =
-                                                demo?.visit?.previewItem(itemId)?.kind
-                                                    ?: MediaKind.entries.firstOrNull { it.name == card.mediaKind }
-                                                    ?: detail
-                                                        ?.invoke(itemId)
-                                                        ?.getOrNull()
-                                                        ?.item
-                                                        ?.kind
-                                            if (selection() != null) {
-                                                if (kind != null) {
-                                                    openItem(itemId, kind)
-                                                } else {
-                                                    model.accept(LauncherIntent.ShowDialog(LauncherDialog.PlaybackStale))
-                                                }
-                                            }
-                                        }
-                                    }
-                                },
-                                headerFocused = headerFocused,
-                                onContentEntry = { if (state.homeTabActivation) model.accept(LauncherIntent.HomeContentEntered) },
-                                onConnect = { model.accept(LauncherIntent.BeginLogin(LauncherLoginOrigin.Jellyfin)) },
-                                onSettings = {
-                                    model.accept(
-                                        LauncherIntent.OpenSettings(
-                                            account = true,
-                                            invoker =
-                                                shelfFocus.current ?: JELLYFIN_SETTINGS,
-                                        ),
-                                    )
-                                },
-                                onRefresh = { model.accept(LauncherIntent.Refresh) },
-                            )
-                        }
-                    },
-                    launcherSettings = {
-                        LauncherTheme {
-                            if (entry is TvAppEntry.Demo) {
-                                val focus = rememberSaveable(saver = LauncherFocus.saver) { LauncherFocus() }
-                                LauncherSettingsScreen(
-                                    state,
-                                    focus,
-                                    model,
-                                    isDefaultHome,
-                                    Modifier.fillMaxSize(),
-                                    tabHeaderFocused = header.hasFocus,
-                                    returnToHeader = { header.enter() },
-                                )
-                            } else {
-                                Button(
-                                    onClick = {
-                                        model.accept(
-                                            LauncherIntent.OpenSettings(account = true, invoker = "launcher-preferences"),
-                                        )
-                                    },
-                                ) {
-                                    Text(stringResource(if (online) R.string.launcher_preferences else R.string.recovery_settings))
-                                }
-                            }
-                        }
-                    },
+                    launcherSettings = { launcherAccountSettings(state, model, isDefaultHome, online) },
                 ),
         )
     }

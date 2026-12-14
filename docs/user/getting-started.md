@@ -24,9 +24,8 @@ before choosing a package.
 ## Try the demo
 
 Choose **Try demo** on the opening server screen. In the launcher, open
-**JellyScope Settings** and choose **Try demo** if signed out, or
-**Launcher preferences → Try demo** if signed in. If Jellyfin rejected
-your sign-in, open **Sign-in and launcher preferences → Try demo**.
+**Settings** in the left drawer and select **Try demo** in the Account row.
+This works with or without a Jellyfin sign-in.
 
 The usual Home, library, search and detail screens use a bundled snapshot
 of 60 movies and 20 series from TMDB.
@@ -48,7 +47,7 @@ macOS; **Switch Users** on Android TV; or **Settings → Manage Accounts** on
 Apple TV. The TV tile opens **Switch account**.
 
 Choose a library from the **Library** title on phones, tablets, and macOS, or
-from the JellyScope TV drawer or the launcher's top tabs.
+from the left drawer in JellyScope TV or the launcher.
 Movie and show libraries offer **Recommended** and
 **Library**. In **Library**, use **Sort** and **Filters**; deselect filters and
 choose **Apply**, or use Android TV's **Clear filters**. Available choices vary

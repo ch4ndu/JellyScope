@@ -6,10 +6,7 @@ import android.app.Application
 import com.jellyscope.core.data.local.LogCollectionPreferenceStore
 import com.jellyscope.core.data.local.PreviousRunFailurePlatform
 import com.jellyscope.core.data.local.PreviousRunFailureStore
-import com.jellyscope.core.data.local.ServerScopedStoreRegistry
-import com.jellyscope.core.data.local.SessionStore
-import com.jellyscope.core.data.local.WatchNextSyncStore
-import com.jellyscope.core.data.remote.configureJellyfinApi
+import com.jellyscope.core.data.remote.JellyfinClientFactory
 import com.jellyscope.core.data.repository.SessionRepository
 import com.jellyscope.core.di.androidCoreModule
 import com.jellyscope.core.di.coreModuleWithDeferredLocalSubtitleSync
@@ -18,6 +15,7 @@ import com.jellyscope.core.di.startLocalSubtitleSync
 import com.jellyscope.core.domain.model.SessionState
 import com.jellyscope.core.domain.model.accountIdentity
 import com.jellyscope.core.domain.platform.NativeDiagnosticLogSource
+import com.jellyscope.core.domain.playback.DeviceProfileProvider
 import com.jellyscope.core.download.DownloadLifecycleHost
 import com.jellyscope.core.playback.AndroidLibVlcFontCache
 import com.jellyscope.core.playback.androidPlaybackModule
@@ -27,10 +25,8 @@ import com.jellyscope.core.util.consumePreviousRunFailure
 import com.jellyscope.core.util.installPreviousRunFailureHandler
 import com.jellyscope.core.util.reportLatestAndroidProcessExit
 import com.jellyscope.tv.tvUiPreferencesModule
-import com.jellyscope.tv.watchnext.WatchNextScheduler
 import com.jellyscope.ui.di.sharedUiModule
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.okhttp.OkHttp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +55,10 @@ class LauncherApplication : Application() {
                 androidContext(this@LauncherApplication)
                 modules(
                     androidCoreModule(this@LauncherApplication),
-                    coreModuleWithDeferredLocalSubtitleSync(::launcherApiClient, preserveForbiddenStatus = true),
+                    coreModuleWithDeferredLocalSubtitleSync(
+                        jellyfinClient = { JellyfinClientFactory(enableHttpLogging = false).create() },
+                        strictAccountChecks = true,
+                    ),
                     downloadsModule { account ->
                         val active = get<SessionRepository>().sessionState.value as? SessionState.LoggedIn
                         active != null &&
@@ -105,11 +104,6 @@ class LauncherApplication : Application() {
         )
 
         // Register the existing launcher cleanup owners before session restoration starts.
-        val registry = koin.get<ServerScopedStoreRegistry>()
-        registry.register(koin.get<WatchNextSyncStore>())
-        koin.get<WatchNextScheduler>().registerStores(registry) { account ->
-            koin.get<SessionStore>().readAccounts().any { it.serverId == account.serverId && it.userId == account.userId }
-        }
         koin.get<LauncherSeerrConnection>()
         koin.get<LauncherMediaRepository>()
         scope.launch {
@@ -135,6 +129,10 @@ class LauncherApplication : Application() {
             val scope = koin.get<CoroutineScope>()
             scope.launch { koin.get<DownloadLifecycleHost>().start() }
             scope.launch { AndroidLibVlcFontCache.warmUp(this@LauncherApplication) }
+            scope.launch {
+                runCatching { koin.get<HttpClient>() }
+                runCatching { koin.get<DeviceProfileProvider>().capabilities() }
+            }
         }
         if (online) withContext(Dispatchers.Default) { koin.startLocalSubtitleSync() }
     }
@@ -146,19 +144,8 @@ class LauncherApplication : Application() {
         return current.boundaryEpoch == boundary.epoch &&
             current.session.accountIdentity() == boundary.account &&
             !current.session.onlineAccessRejected &&
-            activityState?.value?.demoVisit == null &&
+            activityState?.value?.demoActive != true &&
             !koin.get<LauncherAccountStoreCleaner>().isCleanupPending &&
             koin.get<LauncherMediaRepository>().rejectedSession.value != boundary
     }
 }
-
-internal fun launcherApiClient() =
-    HttpClient(OkHttp) {
-        configureJellyfinApi(followRedirects = false, enableHttpLogging = false)
-        engine {
-            config {
-                followRedirects(false)
-                followSslRedirects(false)
-            }
-        }
-    }

@@ -207,7 +207,7 @@ val coreModule: Module by lazy { createCoreModule(startLocalSubtitleSyncAtStartu
 internal fun createCoreModule(
     startLocalSubtitleSyncAtStartup: Boolean,
     jellyfinClient: (() -> HttpClient)? = null,
-    preserveForbiddenStatus: Boolean = false,
+    strictAccountChecks: Boolean = false,
 ): Module =
     module {
         single {
@@ -321,7 +321,7 @@ internal fun createCoreModule(
                 client = get(),
                 authHeaderProvider = get(),
                 downloadClient = getOrNull<HttpClient>(downloadTransferClientQualifier) ?: get(),
-                preserveForbiddenStatus = preserveForbiddenStatus,
+                strictAccountChecks = strictAccountChecks,
             )
         }
         single {

@@ -114,7 +114,7 @@ private fun TvLibraryAlternateContent(
         }
     }
     BackHandler(enabled = !railHasFocus) {
-        if (!hostedRailController.requestNavigationFocus()) onBack()
+        if (!hostedRailController.requestRailFocus()) onBack()
     }
 
     Box(
@@ -185,7 +185,7 @@ internal fun TvLibraryScreen(
     }
 
     val hostedRailController = LocalTvHostedRailController.current
-    val navigationVisible = hostedRailController.navigationVisible
+    val navigationVisible = hostedRailController.visible
     val railHasFocus = hostedRailController.railHasFocus
     val registrationKey = remember { hostedRailController.contentRegistrationKey }
     val tabRequesters = remember { LibraryInnerView.entries.associateWith { FocusRequester() } }
@@ -205,18 +205,12 @@ internal fun TvLibraryScreen(
             hostedRailController.setContentRightFocusRequester(registrationKey, selectedTabRequester)
             hostedRailController.setContentRightFocusAction(registrationKey) {
                 val focused = currentContentFocusAction.value?.invoke() == true
-                if (hostedRailController.topNavigation) {
-                    focused || (currentContentFocusAction.value == null && selectedTabRequester.requestFocusSafely())
-                } else {
-                    if (!focused) {
-                        railEntryFocusScope.launch {
-                            requestTvFocusWithRetry {
-                                currentContentFocusAction.value?.invoke() == true
-                            }
-                        }
+                if (!focused) {
+                    railEntryFocusScope.launch {
+                        requestTvFocusWithRetry { currentContentFocusAction.value?.invoke() == true }
                     }
-                    true
                 }
+                true
             }
         }
     }
@@ -451,15 +445,11 @@ internal fun TvLibraryContent(
     val gridInitialFocusRequested = remember { mutableStateOf(false) }
     val hostedRailController = LocalTvHostedRailController.current
     val hostedRail = hostedRailController.enabled
-    val navigationVisible = hostedRailController.navigationVisible
+    val navigationVisible = hostedRailController.visible
     val requestInitialContentFocus =
         contentAutofocusEnabled && !hostedRailController.contentAutofocusSuppressed
     val hostedRailContentRegistrationKey = remember { hostedRailController.contentRegistrationKey }
     val railHasFocus = hostedRailController.railHasFocus
-    if (hostedRailController.topNavigation && (sortPickerOpen || filterPickerOpen)) {
-        com.jellyscope.tv.ui.focus
-            .TvFocusTrapEffect()
-    }
     var sortPickerWasOpen by remember { mutableStateOf(false) }
     var filterPickerWasOpen by remember { mutableStateOf(false) }
     val loadingFocusParkActive = navigationVisible && state.isLoading && state.items.isEmpty()
@@ -516,10 +506,10 @@ internal fun TvLibraryContent(
                         loadingFocusRequester = loadingFocusRequester,
                         requestGridFocus = currentRequestGridFocus.value,
                         sortButtonRequester = sortButtonRequester,
-                        allowSortFallback = hostedRailController.topNavigation && !currentLibraryHasItems.value,
+                        allowSortFallback = false,
                     )
-                if (!focused && !hostedRailController.topNavigation) contentEntryFocusRequests.value += 1
-                focused || !hostedRailController.topNavigation
+                if (!focused) contentEntryFocusRequests.value += 1
+                true
             }
         }
 
@@ -557,7 +547,7 @@ internal fun TvLibraryContent(
         filterPickerOpen = false
     }
     BackHandler(enabled = navigationVisible && !railHasFocus && !sortPickerOpen && !filterPickerOpen) {
-        if (!hostedRailController.requestNavigationFocus()) {
+        if (!hostedRailController.requestRailFocus()) {
             onBack()
         }
     }
@@ -656,7 +646,7 @@ internal fun TvLibraryContent(
                                 true
                             }
                             navigationVisible && !railHasFocus -> {
-                                if (!hostedRailController.requestNavigationFocus()) {
+                                if (!hostedRailController.requestRailFocus()) {
                                     onBack()
                                 }
                                 true
@@ -767,18 +757,7 @@ internal fun TvLibraryContent(
                 onItemFocused = { item, wide -> focusedCard = item to wide },
                 onFocusRegionChanged = onFocusRegionChanged,
                 onPosterLoaded = if (heroVisible) ambientState.onPosterLoaded else null,
-                modifier =
-                    Modifier.weight(1f).then(
-                        if (hostedRailController.topNavigation && loadingFocusParkActive) {
-                            Modifier.onPreviewKeyEvent { event ->
-                                event.type == KeyEventType.KeyDown &&
-                                    event.key == Key.DirectionUp &&
-                                    (headerUpRequester ?: sortButtonRequester).requestFocusSafely()
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
+                modifier = Modifier.weight(1f),
             )
         }
 

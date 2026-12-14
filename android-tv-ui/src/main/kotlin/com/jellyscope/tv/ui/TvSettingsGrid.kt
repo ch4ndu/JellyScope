@@ -3,9 +3,11 @@
 package com.jellyscope.tv.ui
 
 import androidx.compose.ui.focus.FocusDirection
+import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.playback.DeviceDecodingCapabilities
 import com.jellyscope.core.domain.playback.PlayerAudioMode
 import com.jellyscope.core.domain.playback.PlayerHdrMode
+import com.jellyscope.ui.screen.account.AccountUiState
 
 /**
  * Stable identity and traversal policy for the fully composed, horizontally
@@ -283,4 +285,20 @@ private fun tileInAdjacentRow(
 ): TvSettingsGridDestination.Tile {
     val targetRow = tvSettingsGridRows[row]
     return TvSettingsGridDestination.Tile(focusedTileByRow[row] ?: targetRow.first())
+}
+
+internal sealed interface LauncherLogout {
+    data object LastAccount : LauncherLogout
+
+    data class ActiveAccount(
+        val id: String,
+    ) : LauncherLogout
+}
+
+// Never interpret an empty, stale or transitioning account list as permission to log out everyone.
+internal fun AccountUiState.launcherLogout(session: Session): LauncherLogout? {
+    if (isAddingAccount || switchingAccountId != null || signingOutAccountId != null) return null
+    val active = accounts.singleOrNull { it.isActive } ?: return null
+    if (active.serverId != session.serverId || active.userId != session.userId) return null
+    return if (accounts.size == 1) LauncherLogout.LastAccount else LauncherLogout.ActiveAccount(active.accountId)
 }

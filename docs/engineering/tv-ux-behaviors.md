@@ -1,9 +1,11 @@
 # TV UX Behavior Contract
 
 JellyScope TV and the launcher share the Android TV screens and focus groups.
-Rail and drawer instructions describe JellyScope TV. The launcher uses
-[top tabs](launcher.md#launcher-tabs-and-connection-flow) and enters the
-same content with Down.
+Both use the left drawer and the same content-entry actions. The launcher
+adds [Apps and signed-out access](launcher.md#independent-android-launcher).
+On launcher Home, Back moves from a media ribbon or sign-in banner to Apps,
+then opens the drawer. Back from the Home drawer returns to content.
+The ordinary TV app keeps its existing first-row and exit rules.
 
 <a id="why"></a>
 
@@ -209,8 +211,9 @@ For Detail-family traversal, use [Related shelf focus](tv-screen-behavior.md#rel
   During a demo visit, consume account links silently and keep the demo open.
   Neither path selects an account, signs in or replays the link after an
   account change. Notices reset on session changes and omit identifiers.
-- All supported `play`, `details` and account-bound Watch Next deliveries open
-  typed standalone details without autoplay. A link received while a player is
+- Both apps open `play` and `details` links as standalone details without autoplay.
+  JellyScope TV targets itself for account-bound Watch Next deliveries.
+  A link received while a player is
   open is consumed with a notice, preserving that player. Repeated identical
   links have distinct delivery identities; the latest actual intent wins.
 - External `jellyscope://details/ITEM_ID?serverId=SERVER_ID&userId=USER_ID`
@@ -226,7 +229,7 @@ For Detail-family traversal, use [Related shelf focus](tv-screen-behavior.md#rel
   route-entry ID and empty history, rather than pushing Home.
 - Accepted lookup renders a neutral loading surface before Home, rail, drawer or
   outgoing animation content composes. It does not instantiate HomeViewModel;
-  existing shared library/Watch Next work and warm ViewModels may continue.
+  warm ViewModels, library work and TV's Watch Next sync may continue.
   Loading Back consumes the current delivery and finishes the Activity. Lookup
   failure owns a saveable error dialog over that neutral surface; dismissal
   finishes only if its delivery generation and account/epoch are still current.
@@ -280,9 +283,9 @@ keep sample IDs out of account-bound lookups.
 
 See the dedicated [launcher navigation contract](launcher.md#independent-android-launcher).
 
-### Launcher tabs and connection flow
+### Launcher sign-in
 
-See [launcher tabs and connection flow](launcher.md#launcher-tabs-and-connection-flow).
+See [launcher account recovery](launcher.md#connect-or-recover-a-session).
 
 ### Standard Home integration
 

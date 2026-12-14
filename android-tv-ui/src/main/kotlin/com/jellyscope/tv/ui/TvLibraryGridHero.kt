@@ -54,7 +54,7 @@ internal fun TvLibraryGridHero(
                     (secondaryStyle.lineHeight.takeIf { it.isSp } ?: (secondaryStyle.fontSize * 1.3f)).toDp()
             }
         val gridReserve =
-            TvDimens.posterHeight.tileScaled() + labelHeight + TvDimens.cardTitleGap * 2 +
+            TvDimens.posterHeight.tileScaled() + labelHeight + TvDimens.posterTitleGap + TvDimens.posterSubtitleGap +
                 gridTopReserve + gridBottomReserve
         val resolvedHeight =
             if (reserveGridViewport) height.coerceAtMost((maxHeight - gridReserve).coerceAtLeast(0.dp)) else height

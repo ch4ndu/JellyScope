@@ -135,13 +135,17 @@ class ServerEntryViewModelTest {
             try {
                 val validateResult = CompletableDeferred(Result.failure<ServerInfo>(AuthError.InvalidUrl))
                 val authRepository = FakeAuthRepository(validateResult)
+                var firstScan = true
                 val viewModel =
                     serverEntryViewModel(
                         authRepository = authRepository,
                         discovery =
                             FakeServerDiscovery {
                                 flow {
-                                    throw IllegalStateException("network unavailable")
+                                    if (firstScan) {
+                                        firstScan = false
+                                        throw IllegalStateException("network unavailable")
+                                    }
                                 }
                             },
                     )
@@ -150,6 +154,13 @@ class ServerEntryViewModelTest {
                 advanceUntilIdle()
 
                 assertEquals("not-a-url", viewModel.state.value.input)
+                assertFalse(viewModel.state.value.isScanning)
+                assertTrue(viewModel.state.value.scanFailed)
+                assertEquals(emptyList(), viewModel.state.value.discoveredServers)
+
+                viewModel.accept(ServerEntryIntent.ScanAgain)
+                advanceUntilIdle()
+                assertFalse(viewModel.state.value.scanFailed)
                 assertFalse(viewModel.state.value.isScanning)
                 assertEquals(emptyList(), viewModel.state.value.discoveredServers)
 

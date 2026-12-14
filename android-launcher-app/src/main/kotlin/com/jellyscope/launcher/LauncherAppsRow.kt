@@ -3,10 +3,8 @@
 package com.jellyscope.launcher
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
@@ -37,26 +35,27 @@ internal fun LauncherAppsRow(
     state: LauncherUiState,
     model: LauncherViewModel,
     onApp: (String) -> Unit,
-    isDefaultHome: Boolean,
+    systemSettings: () -> Unit,
+    onArtworkFocused: (ImageBitmap?) -> Unit,
+    returnToRail: () -> Unit,
 ) {
     val focus = rememberSaveable(saver = LauncherFocus.saver) { LauncherFocus() }
-    val appKeys = remember(state.apps.catalog) { state.apps.catalog.map { "apps:${it.componentKey}" } }
+    val appKeys = remember(state.apps.catalog) { state.apps.catalog.map { "apps:${it.componentKey}" } + SYSTEM_SETTINGS_KEY }
     val moving = state.appEdit as? LauncherAppEdit.Moving
     val horizontalSpec = rememberCenterPivotBringIntoViewSpec()
     val windowFocused = LocalWindowInfo.current.isWindowFocused
-    var emptyRowFocused by remember { mutableStateOf(false) }
+    var waitingForCatalog by remember { mutableStateOf(!state.apps.loaded) }
     val request = state.appFocusTarget
-    LaunchedEffect(request, windowFocused, state.backgroundSuppressed, appKeys) {
-        if (!windowFocused || state.backgroundSuppressed || appKeys.isEmpty()) return@LaunchedEffect
-        if (emptyRowFocused && request == null) {
-            emptyRowFocused = false
-            focus.request(appKeys.first())
-            return@LaunchedEffect
+    LaunchedEffect(request, windowFocused, state.backgroundSuppressed, appKeys, state.apps.loaded) {
+        if (!windowFocused || state.backgroundSuppressed) return@LaunchedEffect
+        if (waitingForCatalog && state.apps.loaded) {
+            waitingForCatalog = false
+            if (focus.hasFocus && request == null) focus.request(appKeys.first())
         }
         val target =
             when (request) {
                 is LauncherAppFocusTarget.App -> request.key.takeIf { it in appKeys } ?: appKeys.first()
-                is LauncherAppFocusTarget.HomeContent -> if (request.appsOnly) appKeys.first() else return@LaunchedEffect
+                is LauncherAppFocusTarget.HomeContent -> appKeys.first()
                 else -> return@LaunchedEffect
             }
         focus.request(target)
@@ -64,26 +63,14 @@ internal fun LauncherAppsRow(
     }
 
     fun move(index: Int): Boolean {
-        appKeys.getOrNull(index)?.let(focus::request)
+        if (index < 0) returnToRail() else appKeys.getOrNull(index)?.let(focus::request)
         return true
     }
-    val activity = LocalActivity.current
-    BackHandler(enabled = !state.backgroundSuppressed && (moving != null || focus.hasFocus || emptyRowFocused)) {
-        if (moving != null) {
-            model.accept(LauncherIntent.FinishMoving)
-        } else if (!isDefaultHome) {
-            activity?.finish()
-        }
+    BackHandler(enabled = moving != null && !state.backgroundSuppressed) {
+        model.accept(LauncherIntent.FinishMoving)
     }
     Column(
-        if (appKeys.isEmpty()) {
-            Modifier
-                .onFocusChanged {
-                    emptyRowFocused = it.hasFocus
-                }.focusable()
-        } else {
-            Modifier.launcherFocusScope(focus) { appKeys }
-        },
+        Modifier.padding(top = LauncherStyle.appRowPadding).launcherFocusScope(focus) { appKeys },
         verticalArrangement = Arrangement.spacedBy(LauncherStyle.appGap),
     ) {
         Text(
@@ -108,13 +95,8 @@ internal fun LauncherAppsRow(
                             appKeys[index],
                             index,
                             state.appEditEpoch,
+                            onArtworkFocused = onArtworkFocused,
                             clickLabel = stringResource(if (moving != null) R.string.finish_move else R.string.open_app),
-                            onFocused = {
-                                if (!state.backgroundSuppressed) {
-                                    if (state.homeTabActivation) model.accept(LauncherIntent.HomeContentEntered)
-                                    focus.rememberRow("apps", appKeys[index], index)
-                                }
-                            },
                             direction = {
                                 if (moving != null) {
                                     when (it) {
@@ -156,6 +138,29 @@ internal fun LauncherAppsRow(
                         )
                     }
                 }
+                // This action is fixed after the catalog. It never enters app order or Move.
+                val settings = stringResource(R.string.system_settings)
+                LauncherAppTile(
+                    app = null,
+                    label = settings,
+                    focus = focus,
+                    target = SYSTEM_SETTINGS_KEY,
+                    position = appKeys.lastIndex,
+                    interactionEpoch = state.appEditEpoch,
+                    clickLabel = settings,
+                    onArtworkFocused = onArtworkFocused,
+                    direction = {
+                        when (it) {
+                            Key.DirectionLeft -> move(appKeys.lastIndex - 1)
+                            Key.DirectionRight -> true
+                            else -> false
+                        }
+                    },
+                    onClick = {
+                        model.accept(LauncherIntent.RememberInvoker(SYSTEM_SETTINGS_KEY))
+                        systemSettings()
+                    },
+                )
             }
         }
         if (moving != null) {

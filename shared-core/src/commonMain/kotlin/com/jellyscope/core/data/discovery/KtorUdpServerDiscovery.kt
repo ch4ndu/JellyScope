@@ -2,6 +2,7 @@
 
 package com.jellyscope.core.data.discovery
 
+import com.jellyscope.core.coroutines.platformIoDispatcher
 import com.jellyscope.core.domain.discovery.DiscoveredServer
 import com.jellyscope.core.domain.discovery.ServerDiscovery
 import io.ktor.network.selector.SelectorManager
@@ -12,10 +13,11 @@ import io.ktor.network.sockets.aSocket
 import io.ktor.utils.io.core.buildPacket
 import io.ktor.utils.io.core.readText
 import io.ktor.utils.io.core.writeText
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -23,6 +25,7 @@ import kotlinx.serialization.json.Json
 
 class KtorUdpServerDiscovery(
     private val json: Json,
+    private val ioDispatcher: CoroutineDispatcher = platformIoDispatcher(),
 ) : ServerDiscovery {
     override val isAvailable: Boolean = true
 
@@ -32,7 +35,7 @@ class KtorUdpServerDiscovery(
                 return@flow
             }
 
-            val selectorManager = SelectorManager(Dispatchers.Default)
+            val selectorManager = SelectorManager(ioDispatcher)
             var socket: BoundDatagramSocket? = null
             try {
                 val boundSocket =
@@ -66,7 +69,7 @@ class KtorUdpServerDiscovery(
                 socket?.close()
                 selectorManager.close()
             }
-        }
+        }.flowOn(ioDispatcher)
 }
 
 internal fun parseDiscoveryReply(

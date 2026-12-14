@@ -81,6 +81,7 @@ internal fun SeasonsShelf(
         key = { season -> season.id },
         horizontalBringIntoViewSpec = horizontalBringIntoViewSpec,
         modifier = modifier,
+        contentPadding = detailShelfPadding(dpadBottomPadding = DetailDimens.dpadSeasonShelfBottomPadding),
         focusContainer = seasonsFocus,
         focusFallback = { listOfNotNull(selectedSeasonId, seasons.firstOrNull()?.id) },
     ) { season, focusModifier ->
@@ -107,9 +108,10 @@ private fun SeasonPosterCard(
             width = DetailDimens.posterWidth.tileScaled(),
             height = DetailDimens.posterHeight.tileScaled(),
         )
+    val titleGap = if (isDetailDpadMode()) DetailDimens.dpadPosterTitleGap else DetailDimens.seasonEpisodeTextGap
     Column(
         modifier = Modifier.width(DetailDimens.posterWidth.tileScaled()),
-        verticalArrangement = Arrangement.spacedBy(DetailDimens.seasonEpisodeTextGap),
+        verticalArrangement = Arrangement.spacedBy(titleGap),
     ) {
         FocusableBox(
             onClick = onClick,

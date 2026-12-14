@@ -5,11 +5,18 @@ package com.jellyscope.launcher
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -17,23 +24,33 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Button
+import androidx.tv.material3.DrawerValue
 import androidx.tv.material3.Text
-import com.jellyscope.tv.TvLauncherNavigation
+import androidx.tv.material3.rememberDrawerState
+import com.jellyscope.tv.tvLauncherBackground
+import com.jellyscope.tv.ui.TvLauncherAccountSettings
+import com.jellyscope.tv.ui.TvNavigationDrawer
 import com.jellyscope.tv.ui.TvRailTarget
 import com.jellyscope.tv.ui.TvRouteScope
 import com.jellyscope.tv.ui.TvSeerrScreen
+import com.jellyscope.tv.ui.TvSettingsBackdrop
+import com.jellyscope.tv.ui.requestTvFocusWithRetry
 import com.jellyscope.ui.screen.detail.requestFocusSafely
 import com.jellyscope.ui.screen.seerr.SeerrViewModel
 import org.koin.compose.koinInject
@@ -49,34 +66,35 @@ internal fun SignedOutLauncher(
     systemSettings: () -> Unit,
     isDefaultHome: Boolean,
 ) {
-    val header = rememberSaveable(saver = LauncherFocus.saver) { LauncherFocus() }
-    val headerRequester = remember { FocusRequester() }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val railRequester = remember { FocusRequester() }
     val bodyRequester = remember { FocusRequester() }
-    var settings by rememberSaveable { mutableStateOf(false) }
+    val appsRequester = remember { FocusRequester() }
+    val bannerRequester = remember { FocusRequester() }
+    var appsFocused by remember { mutableStateOf(false) }
+    var artwork by remember { mutableStateOf<ImageBitmap?>(null) }
     val selected =
-        when {
-            settings -> TvRailTarget.Settings
-            state.selectedTab == LauncherTab.Seerr -> TvRailTarget.Requests
-            state.selectedTab == LauncherTab.Jellyfin -> TvRailTarget.CustomShelves
-            else -> TvRailTarget.Home
+        when (state.selectedTab) {
+            LauncherTab.Settings -> TvRailTarget.Settings
+            LauncherTab.Seerr -> TvRailTarget.Requests
+            LauncherTab.Home -> TvRailTarget.Home
         }
-    var headerFocused by remember { mutableStateOf(false) }
+    var railFocused by remember { mutableStateOf(false) }
     var generation by remember(state.presentationGeneration) { mutableIntStateOf(0) }
     var entry by remember(state.presentationGeneration) { mutableStateOf<Pair<TvRailTarget, Int>?>(null) }
     var requestsEntry by remember(selected, state.presentationGeneration) { mutableStateOf<(() -> Boolean)?>(null) }
     var requestsFullScreen by remember(selected, state.presentationGeneration) { mutableStateOf(false) }
-    val showHeader = !requestsFullScreen
+    val showRail = !requestsFullScreen
     var bodyPlaced by remember(selected) { mutableStateOf(false) }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
 
     fun select(target: TvRailTarget) {
-        if (target == TvRailTarget.Discover) return
-        settings = target == TvRailTarget.Settings
         val tab =
             when (target) {
-                TvRailTarget.CustomShelves -> LauncherTab.Jellyfin
+                TvRailTarget.Settings -> LauncherTab.Settings
                 TvRailTarget.Requests -> LauncherTab.Seerr
-                else -> LauncherTab.Essentials
+                TvRailTarget.Home -> LauncherTab.Home
+                else -> return
             }
         if (tab != model.state.value.selectedTab) model.accept(LauncherIntent.SelectTab(tab))
     }
@@ -86,95 +104,98 @@ internal fun SignedOutLauncher(
         entry = null
     }
 
-    fun returnToHeader() {
-        headerRequester.requestFocusSafely()
+    fun returnToRail() {
+        railRequester.requestFocusSafely()
     }
 
     val modal = state.backgroundSuppressed
-    LaunchedEffect(entry, selected, windowFocused, modal, headerFocused, requestsEntry, showHeader, bodyPlaced, state.apps.loaded) {
+    LaunchedEffect(entry, selected, windowFocused, modal, railFocused, requestsEntry, showRail, bodyPlaced, state.apps.loaded) {
         val pending = entry ?: return@LaunchedEffect
         if (pending.first != selected || pending.second != generation || modal || !windowFocused) return@LaunchedEffect
         if (selected == TvRailTarget.Requests) {
-            // Registration can change while a connection restores. Keep Down pending until focus actually leaves the header.
-            if (headerFocused && showHeader) requestsEntry?.invoke()
+            // Registration can change while a connection restores. Keep entry pending until focus leaves the rail.
+            if (railFocused && showRail) requestsEntry?.invoke()
         } else if (bodyPlaced && bodyRequester.requestFocusSafely()) {
             entry = null
         }
     }
-    LaunchedEffect(Unit) {
-        if (selected == TvRailTarget.Home) entry = selected to generation
+
+    fun enter(target: TvRailTarget) {
+        cancelEntry()
+        select(target)
+        entry = target to generation
     }
-    BackHandler(enabled = isDefaultHome && !modal && !headerFocused && selected == TvRailTarget.Home) {}
-    Column(Modifier.fillMaxSize().background(LauncherStyle.backgroundDepth)) {
-        if (showHeader) {
-            LauncherTheme {
-                LauncherTvHeader(
-                    TvLauncherNavigation(
-                        selected,
-                        emptyList(),
-                        false,
-                        headerRequester,
-                        select = {
-                            cancelEntry()
-                            select(it)
-                        },
-                        enter = { target ->
-                            cancelEntry()
-                            if (target != TvRailTarget.Discover) {
-                                select(target)
-                                entry = target to generation
-                            }
-                        },
-                        focusChanged = { focused ->
-                            if (headerFocused && !focused && selected == TvRailTarget.Requests) entry = null
-                            headerFocused = focused
-                        },
-                        cancelPendingEntry = ::cancelEntry,
-                    ),
-                    mediaAvailable = false,
-                    headerFocus = header,
-                    isDefaultHome = isDefaultHome,
-                    state = state,
-                    model = model,
-                    onAndroidSettings = {
-                        model.accept(LauncherIntent.RememberInvoker("settings"))
-                        systemSettings()
-                    },
-                )
-            }
+
+    val returnTarget = state.appFocusTarget as? LauncherAppFocusTarget.SignIn
+    LaunchedEffect(returnTarget, windowFocused, modal, bodyPlaced, selected) {
+        if (returnTarget == null || !windowFocused || modal || !bodyPlaced) return@LaunchedEffect
+        val target = if (selected == TvRailTarget.Home) bannerRequester else bodyRequester
+        if (requestTvFocusWithRetry { target.requestFocusSafely() }) {
+            model.accept(LauncherIntent.AppFocusHandled(returnTarget))
         }
+    }
+    LaunchedEffect(Unit) {
+        if (returnTarget != null) return@LaunchedEffect
+        if (selected == TvRailTarget.Home) {
+            entry = selected to generation
+        } else {
+            returnToRail()
+        }
+    }
+    BackHandler(enabled = !modal && !railFocused && selected == TvRailTarget.Home && state.appEdit == null) {
+        if (appsFocused) returnToRail() else appsRequester.requestFocusSafely()
+    }
+    TvNavigationDrawer(
+        underlay = {
+            when (selected) {
+                TvRailTarget.Home -> Box(Modifier.fillMaxSize().tvLauncherBackground(artwork))
+                TvRailTarget.Settings -> TvSettingsBackdrop()
+                else -> Unit
+            }
+        },
+        drawerState = drawer,
+        selected = selected,
+        modifier = Modifier.fillMaxSize().background(LauncherStyle.backgroundDepth),
+        visible = showRail,
+        mediaAvailable = false,
+        selectedItemFocusRequester = railRequester,
+        onSelect = ::select,
+        onTargetFocused = ::select,
+        onImmediateTargetFocused = { cancelEntry() },
+        onNavigationInput = ::cancelEntry,
+        onFocusStateChanged = { focused ->
+            if (railFocused && !focused && selected == TvRailTarget.Requests) entry = null
+            railFocused = focused
+        },
+        onExitRight = { target ->
+            enter(target)
+            true
+        },
+        onDrawerBack =
+            when {
+                selected == TvRailTarget.Home -> ({ enter(TvRailTarget.Home) })
+                isDefaultHome -> ({ model.accept(LauncherIntent.HomeInvoked) })
+                else -> null
+            },
+    ) {
         Box(
             Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
                 .onGloballyPositioned { bodyPlaced = true }
                 .focusRequester(bodyRequester)
                 .focusProperties {
                     onExit = {
-                        if (showHeader && requestedFocusDirection == FocusDirection.Up) returnToHeader()
-                        if (showHeader &&
-                            selected == TvRailTarget.Requests &&
-                            (requestedFocusDirection == FocusDirection.Left || requestedFocusDirection == FocusDirection.Right)
-                        ) {
-                            cancelFocusChange()
-                        }
+                        if (showRail && requestedFocusDirection == FocusDirection.Left) returnToRail()
                     }
                 }.focusGroup(),
         ) {
             when (selected) {
                 TvRailTarget.Settings ->
-                    LauncherTheme {
-                        val focus = rememberSaveable(saver = LauncherFocus.saver) { LauncherFocus() }
-                        LauncherSettingsScreen(
-                            state,
-                            focus,
-                            model,
-                            isDefaultHome,
-                            Modifier.fillMaxSize(),
-                            tabHeaderFocused = headerFocused,
-                            returnToHeader = ::returnToHeader,
-                        )
-                    }
+                    TvLauncherAccountSettings(
+                        settings = launcherAccountSettings(state, model, isDefaultHome, online = false),
+                        railFocused = railFocused,
+                        returnToRail = ::returnToRail,
+                    )
                 TvRailTarget.Requests ->
                     if (!modal) {
                         key(state.presentationGeneration) {
@@ -185,7 +206,7 @@ internal fun SignedOutLauncher(
                                     val latest = model.state.value
                                     latest.presentationGeneration == visit &&
                                         latest.selectedTab == LauncherTab.Seerr &&
-                                        latest.demoVisit == null &&
+                                        !latest.demoActive &&
                                         !latest.backgroundSuppressed &&
                                         !latest.busy &&
                                         !latest.restoring
@@ -195,13 +216,12 @@ internal fun SignedOutLauncher(
                                 val images =
                                     rememberLauncherPublicImages(
                                         ui.artworkScope(owner),
-                                        demo = false,
                                     )
                                 TvSeerrScreen(
                                     requests,
                                     images,
-                                    headerRequester,
-                                    headerFocused,
+                                    railRequester,
+                                    railFocused,
                                     generation.toLong(),
                                     registerEntry = { requestsEntry = it },
                                     onFullScreenChanged = { requestsFullScreen = it },
@@ -209,36 +229,58 @@ internal fun SignedOutLauncher(
                             }
                         }
                     }
-                TvRailTarget.CustomShelves ->
+                else ->
                     LauncherTheme {
-                        BackHandler(enabled = !headerFocused && !modal) { returnToHeader() }
-                        Column(Modifier.padding(LauncherStyle.inset)) {
-                            Text(stringResource(R.string.connect_jellyfin), style = LauncherStyle.heading)
-                            Button(
-                                onClick = {
-                                    if (state.signedIn || state.cleanupPending) {
-                                        select(TvRailTarget.Settings)
-                                    } else {
-                                        model.accept(LauncherIntent.BeginLogin(LauncherLoginOrigin.Jellyfin))
-                                    }
-                                },
-                            ) {
-                                Text(
-                                    stringResource(
-                                        if (state.signedIn ||
-                                            state.cleanupPending
-                                        ) {
-                                            R.string.header_settings
-                                        } else {
-                                            R.string.connect_server
-                                        },
-                                    ),
-                                )
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .focusRestorer()
+                                .focusGroup()
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(Modifier.focusRequester(appsRequester).onFocusChanged { appsFocused = it.hasFocus }.focusGroup()) {
+                                LauncherAppsRow(state, model, openApp, systemSettings, { artwork = it }, ::returnToRail)
+                            }
+                            if (!state.restoring && !state.signedIn && !state.cleanupPending) {
+                                SignInBanner(bannerRequester, onFocused = { artwork = null }, enabled = !state.busy) {
+                                    model.accept(LauncherIntent.BeginLogin)
+                                }
                             }
                         }
                     }
-                else -> LauncherTheme { LauncherAppsRow(state, model, openApp, isDefaultHome) }
             }
+        }
+    }
+}
+
+@Composable
+private fun SignInBanner(
+    requester: FocusRequester,
+    onFocused: () -> Unit,
+    enabled: Boolean,
+    onSignIn: () -> Unit,
+) {
+    Row(
+        Modifier
+            .padding(horizontal = LauncherStyle.inset)
+            .fillMaxWidth()
+            .background(LauncherStyle.surface, RoundedCornerShape(LauncherStyle.radius))
+            .padding(20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(R.string.connect_jellyfin), style = LauncherStyle.section)
+            Text(stringResource(R.string.connect_jellyfin_message), style = LauncherStyle.body, color = LauncherStyle.muted)
+        }
+        Spacer(Modifier.width(20.dp))
+        Button(
+            onClick = onSignIn,
+            enabled = enabled,
+            modifier = Modifier.focusRequester(requester).onFocusChanged { if (it.isFocused) onFocused() },
+        ) {
+            Text(stringResource(R.string.sign_in))
         }
     }
 }

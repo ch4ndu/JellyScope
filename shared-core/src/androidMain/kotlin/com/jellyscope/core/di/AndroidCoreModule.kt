@@ -38,8 +38,8 @@ import org.koin.dsl.module
 /** Android TV starts subtitle sync on signed-in foreground entry because the launcher can open a guest preview. */
 fun coreModuleWithDeferredLocalSubtitleSync(
     jellyfinClient: (() -> HttpClient)? = null,
-    preserveForbiddenStatus: Boolean = false,
-): Module = createCoreModule(false, jellyfinClient, preserveForbiddenStatus)
+    strictAccountChecks: Boolean = false,
+): Module = createCoreModule(false, jellyfinClient, strictAccountChecks)
 
 fun Koin.startLocalSubtitleSync() {
     get<LocalSubtitleSyncCoordinator>()

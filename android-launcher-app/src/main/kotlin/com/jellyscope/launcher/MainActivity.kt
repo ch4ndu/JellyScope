@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
     private val model: LauncherViewModel by viewModel()
     private val delivery = TvPlaybackLinkDelivery(this, strictLauncherEntry = true)
     private var externalReturn = false
+    private var resumedSinceStart = false
     private var isDefaultHome by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,17 +41,14 @@ class MainActivity : ComponentActivity() {
         delivery.restore(savedInstanceState, clearMedia = home)
         if (savedInstanceState == null && home) model.accept(LauncherIntent.HomeInvoked)
         val savedTab = savedInstanceState?.getString(STATE_SELECTED_TAB)
-        val savedReturn = savedInstanceState?.getString(STATE_SEERR_RETURN_TAB)
         model.accept(
             LauncherIntent.RestoreSelectedTab(
                 LauncherTab.entries.firstOrNull { it.name == savedTab },
-                LauncherTab.entries.firstOrNull { it.name == savedReturn },
                 savedInstanceState?.getInt(STATE_HOME_RESET_GENERATION) ?: 0,
             ),
         )
-        val images = get<LauncherImages>()
         setContent {
-            LauncherShell(model, images, ::openApp, ::openSystemSettings, isDefaultHome, ::openHomeSettings, delivery)
+            LauncherShell(model, ::openApp, ::openSystemSettings, isDefaultHome, ::openHomeSettings, delivery)
         }
     }
 
@@ -58,14 +56,19 @@ class MainActivity : ComponentActivity() {
         val state = model.state.value
         delivery.save(outState)
         outState.putInt(STATE_HOME_RESET_GENERATION, state.homeResetGeneration)
-        outState.putString(STATE_SELECTED_TAB, (state.demoVisit?.returnTab ?: state.selectedTab).name)
-        outState.putString(STATE_SEERR_RETURN_TAB, (state.demoVisit?.returnMediaTab ?: state.seerrReturnTab).name)
+        outState.putString(STATE_SELECTED_TAB, state.selectedTab.name)
         super.onSaveInstanceState(outState)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val home = intent.isHomeDelivery()
+        // A foreground HOME can pause and resume this same Activity. Leave the current
+        // delivery and the keyed navigation tree intact when Home is already showing.
+        // A demo or playback-link dialog owns a separate window over the Home route.
+        val foregroundHome = home && resumedSinceStart && !externalReturn && hasWindowFocus()
+        model.repeatedHome = foregroundHome && !delivery.hasPendingLink && model.isShowingHome()
+        if (model.repeatedHome) return
         delivery.receive(intent, clearMedia = home)
         if (home) model.accept(LauncherIntent.HomeInvoked)
     }
@@ -83,6 +86,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        resumedSinceStart = true
+        if (model.repeatedHome) return
         isDefaultHome =
             try {
                 val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
@@ -96,7 +101,14 @@ class MainActivity : ComponentActivity() {
         externalReturn = false
     }
 
+    override fun onPause() {
+        model.repeatedHome = false
+        super.onPause()
+    }
+
     override fun onStop() {
+        resumedSinceStart = false
+        model.repeatedHome = false
         model.accept(LauncherIntent.Foreground(false))
         super.onStop()
     }
@@ -156,4 +168,3 @@ class MainActivity : ComponentActivity() {
 
 private const val STATE_HOME_RESET_GENERATION = "launcher.homeResetGeneration"
 private const val STATE_SELECTED_TAB = "launcher.selectedTab"
-private const val STATE_SEERR_RETURN_TAB = "launcher.seerrReturnTab"

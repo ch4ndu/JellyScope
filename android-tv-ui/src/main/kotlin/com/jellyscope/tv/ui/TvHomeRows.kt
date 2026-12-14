@@ -110,7 +110,7 @@ internal fun TvHomeRow(
                     horizontalArrangement = Arrangement.spacedBy(TvDimens.itemGap),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val retryRequester = remember { FocusRequester() }
+                    val retryRequester = if (launcherFocusAllowed != null) rowFocusScope.entryRequester else remember { FocusRequester() }
                     LaunchedEffect(focusTarget, focusFirstSlotTick, loadingPlaceholderHadFocus) {
                         if (focusTarget != null || focusFirstSlotTick > 0 || loadingPlaceholderHadFocus) {
                             // In the launcher, keep ownership until Retry takes focus or Back returns to Apps.
@@ -134,6 +134,9 @@ internal fun TvHomeRow(
                                 .focusRequester(retryRequester)
                                 .onFocusChanged { state ->
                                     if (state.isFocused) {
+                                        if (launcherFocusAllowed != null) {
+                                            rowFocusScope.onChildFocused("slot:retry", TvFocusTargetKind.Retry, 0)
+                                        }
                                         onRetryFocused()
                                     }
                                 },
@@ -219,6 +222,8 @@ internal fun TvHomeRow(
                                     firstCardKey?.let(::add)
                                 }
                             }
+                        } else if (launcherFocusAllowed != null) {
+                            Modifier.focusRequester(rowFocusScope.entryRequester).focusGroup()
                         } else {
                             Modifier
                         },
@@ -229,7 +234,13 @@ internal fun TvHomeRow(
                             start = contentStartPadding + TvDimens.ribbonStartPeek,
                             end = TvDimens.ribbonEndPeek + TvDimens.overscanHorizontal,
                             top = TvDimens.ribbonContentTopPadding,
-                            bottom = TvDimens.ribbonContentBottomPadding,
+                            bottom =
+                                if (isLoading && !row.wide) {
+                                    // The loading poster has no subtitle gap to borrow from.
+                                    TvDimens.ribbonContentBottomPadding - (TvDimens.posterTitleGap - TvDimens.cardTitleGap)
+                                } else {
+                                    TvDimens.ribbonContentBottomPadding
+                                },
                         ),
                 ) {
                     if (showLoadingTile) {
@@ -244,7 +255,12 @@ internal fun TvHomeRow(
                                 focusRequestTick = if (hasContent) 0 else focusFirstSlotTick,
                                 canRequestFocus = canRequestFocus,
                                 focusRequester = loadingRequester,
-                                onFocused = onLoadingPlaceholderFocused,
+                                onFocused = {
+                                    if (launcherFocusAllowed != null) {
+                                        rowFocusScope.onChildFocused("slot:loading", TvFocusTargetKind.Loading, 0)
+                                    }
+                                    onLoadingPlaceholderFocused()
+                                },
                             )
                         }
                     }
@@ -331,7 +347,7 @@ private fun TvLoadingPlaceholderCard(
             modifier.width(
                 (if (wide) TvDimens.libraryWidth else TvDimens.posterWidth).tileScaled(),
             ),
-        verticalArrangement = Arrangement.spacedBy(TvDimens.cardTitleGap),
+        verticalArrangement = Arrangement.spacedBy(if (wide) TvDimens.cardTitleGap else TvDimens.posterTitleGap),
     ) {
         TvFocusableBox(
             onClick = {},
@@ -381,7 +397,7 @@ private fun TvViewAllCard(
             modifier.width(
                 (if (wide) TvDimens.libraryWidth else TvDimens.posterWidth).tileScaled(),
             ),
-        verticalArrangement = Arrangement.spacedBy(TvDimens.cardTitleGap),
+        verticalArrangement = Arrangement.spacedBy(if (wide) TvDimens.cardTitleGap else TvDimens.posterTitleGap),
     ) {
         TvFocusableBox(
             onClick = onClick,

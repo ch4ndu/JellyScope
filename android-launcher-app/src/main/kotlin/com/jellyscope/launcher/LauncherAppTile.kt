@@ -11,6 +11,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
@@ -41,6 +43,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -48,6 +52,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.zIndex
+import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 
 // A fresh control must not adopt a repeat from a press that began on another
@@ -63,26 +68,29 @@ internal val KeyEvent.isRepeatedLauncherActivation: Boolean
 
 @Composable
 internal fun LauncherAppTile(
-    app: LauncherApp,
+    app: LauncherApp?,
     label: String,
     focus: LauncherFocus,
     target: String,
     position: Int,
     interactionEpoch: Int,
     clickLabel: String,
-    onFocused: () -> Unit,
+    onArtworkFocused: (ImageBitmap?) -> Unit,
     direction: (Key) -> Boolean,
     onClick: () -> Unit,
     onLongClick: ((Rect) -> Unit)? = null,
     moving: Boolean = false,
     selected: Boolean = false,
 ) {
-    // A mode change retires the old press owner. The root repeat guard also
-    // prevents its held Select from seeding the replacement control.
     key(interactionEpoch) {
         var focused by remember { mutableStateOf(false) }
         var bounds by remember { mutableStateOf(Rect.Zero) }
         val active = focused || selected || moving
+        val artwork = app?.banner ?: app?.icon
+        if (focused && LocalWindowInfo.current.isWindowFocused) {
+            // The catalog can replace a banner while its tile keeps focus.
+            LaunchedEffect(artwork) { onArtworkFocused(artwork) }
+        }
         val scale by animateFloatAsState(
             if (active) LauncherStyle.APP_FOCUS_SCALE else 1f,
             tween(LauncherStyle.FOCUS_MILLIS),
@@ -99,7 +107,7 @@ internal fun LauncherAppTile(
             Modifier
                 .width(LauncherStyle.appWidth)
                 .zIndex(if (active) 1f else 0f)
-                .launcherFocus(focus, target, onFocused)
+                .launcherFocus(focus, target)
                 .bringIntoViewRequester(reveal)
                 .onGloballyPositioned { bounds = it.boundsInWindow() }
                 .onFocusChanged { focused = it.isFocused }
@@ -138,16 +146,21 @@ internal fun LauncherAppTile(
                     .background(LauncherStyle.tile),
                 contentAlignment = Alignment.Center,
             ) {
-                when {
-                    app.banner != null ->
-                        Image(
-                            app.banner,
-                            null,
-                            Modifier.size(LauncherStyle.appWidth, LauncherStyle.appHeight),
-                            contentScale = ContentScale.Crop,
-                        )
-                    app.icon != null -> Image(app.icon, null, Modifier.size(LauncherStyle.appIcon))
-                    else -> Unit
+                if (app == null) {
+                    Icon(
+                        painterResource(R.drawable.launcher_settings),
+                        contentDescription = null,
+                        modifier = Modifier.size(LauncherStyle.appIcon),
+                        tint = LauncherStyle.headerIconTint,
+                    )
+                } else if (artwork != null) {
+                    val isBanner = app.banner != null
+                    Image(
+                        artwork,
+                        contentDescription = null,
+                        modifier = if (isBanner) Modifier.fillMaxSize() else Modifier.size(LauncherStyle.appIcon),
+                        contentScale = if (isBanner) ContentScale.Crop else ContentScale.Fit,
+                    )
                 }
             }
             Text(

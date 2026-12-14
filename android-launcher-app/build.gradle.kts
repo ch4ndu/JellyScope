@@ -43,7 +43,6 @@ android {
 
     sourceSets {
         getByName("main") {
-            assets.srcDir(rootProject.file("ui-foundation/src/commonMain/composeResources/files/demo"))
             assets.srcDir(rootProject.file("scripts/android-mpv-bundle"))
             assets.srcDir(
                 rootProject.layout.buildDirectory
@@ -94,7 +93,6 @@ dependencies {
     implementation(libs.media3.ui)
     implementation(libs.media3.ffmpeg.decoder)
     implementation(project(":ui-focus-scroll"))
-    implementation(project(":android-hero-ui"))
     coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(project(":auth-session"))
     implementation(project(":transport"))
@@ -103,7 +101,6 @@ dependencies {
     implementation("org.jetbrains.compose.runtime:runtime-saveable:${libs.versions.composeMultiplatform.get()}")
     implementation("org.jetbrains.compose.ui:ui:${libs.versions.composeMultiplatform.get()}")
     implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.palette.ktx)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.koin.android)
     implementation(libs.jetbrains.lifecycle.runtime.compose)

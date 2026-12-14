@@ -25,15 +25,27 @@ internal class LauncherViewModel(
     private val media: LauncherMediaRepository,
     private val apps: LauncherAppsRepository,
     private val cleaner: LauncherAccountStoreCleaner,
-    private val preferences: LauncherPreferences,
-    private val loadDemoCatalog: suspend () -> LauncherDemoVisit,
 ) : ViewModel() {
     private val _state = MutableStateFlow(LauncherUiState())
     val state = _state.asStateFlow()
     private var foregroundJob: Job? = null
-    private var demoLoadJob: Job? = null
     private var tabRestorationEligible = true
     private var loginJobs = emptyList<Job>()
+
+    // The signed-in and demo screens own their own navigation below the launcher shell.
+    private var mediaHomeVisible = false
+    var repeatedHome = false
+
+    fun mediaHomeChanged(visible: Boolean) {
+        mediaHomeVisible = visible
+        if (!visible) repeatedHome = false
+    }
+
+    fun isShowingHome(): Boolean {
+        val current = state.value
+        if (current.backgroundSuppressed || current.appEdit != null) return false
+        return if (current.signedIn || current.demoActive) mediaHomeVisible else current.selectedTab == LauncherTab.Home
+    }
 
     fun isLoginVisit(visit: Int): Boolean = state.value.let { it.route == LauncherRoute.Login && it.loginVisit == visit }
 
@@ -54,27 +66,20 @@ internal class LauncherViewModel(
         loginJobs.forEach { it.cancel() }
     }
 
-    // Return the previous committed state for one-shot login-origin consumption.
-    private fun reduce(change: LauncherChange): LauncherUiState =
-        _state.getAndUpdate { current -> reduceLauncher(current, change, media.state.value) }
+    // Use the previous route to distinguish login completion from an account refresh.
+    private fun reduce(change: LauncherChange): LauncherUiState = _state.getAndUpdate { current -> reduceLauncher(current, change) }
 
     fun accept(intent: LauncherIntent) {
         when (intent) {
-            is LauncherIntent.RestoreSelectedTab -> restoreSelectedTab(intent.tab, intent.seerrReturnTab, intent.homeResetGeneration)
+            is LauncherIntent.RestoreSelectedTab -> restoreSelectedTab(intent.tab, intent.homeResetGeneration)
             is LauncherIntent.Foreground -> foreground(intent.started)
             is LauncherIntent.Resumed -> resumed(intent.externalReturn)
             LauncherIntent.Refresh -> refresh()
             LauncherIntent.TryDemo -> tryDemo()
-            LauncherIntent.RetryDemo -> retryDemo()
-            is LauncherIntent.DemoFavoritesChanged -> reduce(LauncherChange.DemoFavoritesObserved(intent.generation, intent.ids))
             LauncherIntent.ExitDemo -> exitDemo()
-            LauncherIntent.ToggleHero -> toggleHero()
             is LauncherIntent.RememberInvoker -> rememberInvoker(intent.key)
             is LauncherIntent.SelectTab -> selectTab(intent.tab)
-            is LauncherIntent.OpenSettings -> reduce(LauncherChange.SettingsOpened(intent.account, intent.invoker))
-            is LauncherIntent.SettingsFocusHandled -> settingsFocusHandled(intent.target)
-            LauncherIntent.HomeContentEntered -> homeContentEntered()
-            is LauncherIntent.BeginLogin -> beginLogin(intent.origin)
+            LauncherIntent.BeginLogin -> beginLogin()
             LauncherIntent.AppUnavailable -> appUnavailable()
             LauncherIntent.BackToHome -> backToHome()
             LauncherIntent.HomeInvoked -> homeInvoked()
@@ -96,9 +101,6 @@ internal class LauncherViewModel(
 
     init {
         viewModelScope.launch {
-            preferences.state.collect { value -> reduce(LauncherChange.PreferencesObserved(value)) }
-        }
-        viewModelScope.launch {
             sessions.sessionState.collect { sessionState ->
                 if (sessionState is SessionState.LoggedOut) {
                     cleaner.checkSignedOutCleanup(sessions)
@@ -107,18 +109,12 @@ internal class LauncherViewModel(
                 val loggedIn = sessionState as? SessionState.LoggedIn
                 val key = loggedIn?.let { LauncherBoundary(it.session.accountIdentity(), it.boundaryEpoch).key }
                 val boundaryChanged = _state.value.boundaryKey != key
-                val previousState = reduce(LauncherChange.SessionObserved(sessionState, loggedIn, key))
-                if (previousState.demoVisit != null && _state.value.demoVisit == null) cancelDemoLoad()
+                reduce(LauncherChange.SessionObserved(sessionState, loggedIn, key))
                 if (loggedIn != null && boundaryChanged) {
                     val previous = reduce(LauncherChange.LoginCompleted)
-                    if (previous.loginOrigin != null) tabRestorationEligible = false
+                    if (previous.route == LauncherRoute.Login) tabRestorationEligible = false
                     refreshLiveMedia(fresh = true)
                 }
-            }
-        }
-        viewModelScope.launch {
-            media.state.collect { value ->
-                reduce(LauncherChange.MediaObserved(value))
             }
         }
         viewModelScope.launch {
@@ -133,13 +129,12 @@ internal class LauncherViewModel(
 
     private fun restoreSelectedTab(
         tab: LauncherTab?,
-        seerrReturnTab: LauncherTab?,
         homeResetGeneration: Int,
     ) {
         if (!tabRestorationEligible) return
         tabRestorationEligible = false
         if (tab == null) return
-        reduce(LauncherChange.TabRestored(tab, seerrReturnTab, homeResetGeneration))
+        reduce(LauncherChange.TabRestored(tab, homeResetGeneration))
     }
 
     private fun foreground(started: Boolean) {
@@ -160,10 +155,9 @@ internal class LauncherViewModel(
         reduce(LauncherChange.Resumed(externalReturn))
         val returnTarget =
             when (state.value.appFocusTarget) {
-                is LauncherAppFocusTarget.Content -> "media"
                 is LauncherAppFocusTarget.App -> "app"
-                is LauncherAppFocusTarget.Header -> "header"
                 is LauncherAppFocusTarget.HomeContent -> "home"
+                is LauncherAppFocusTarget.SignIn -> "sign-in"
                 null -> "none"
             }
         Log.i("Launcher", "stage=focus-return event=resumed external=$externalReturn target=$returnTarget")
@@ -172,7 +166,7 @@ internal class LauncherViewModel(
     }
 
     private fun refresh() {
-        if (_state.value.demoVisit != null) return
+        if (_state.value.demoActive) return
         media.refresh(manual = true)
         viewModelScope.launch { refreshApps() }
     }
@@ -181,65 +175,23 @@ internal class LauncherViewModel(
         manual: Boolean = false,
         fresh: Boolean = false,
     ) {
-        if (_state.value.demoVisit == null) media.refresh(manual = manual, fresh = fresh)
+        if (!_state.value.demoActive) media.refresh(manual = manual, fresh = fresh)
     }
 
     private fun tryDemo() {
         if (!_state.value.canTryDemo) return
         tabRestorationEligible = false
         reduce(LauncherChange.DemoModeChanged(entering = true))
-        loadDemo()
-    }
-
-    private fun retryDemo() {
-        val current = _state.value
-        if (current.demoVisit?.status != LauncherDemoStatus.Failed || current.dialog != null) return
-        reduce(LauncherChange.DemoVisitUpdated(current.presentationGeneration, LauncherDemoVisit()))
-        loadDemo()
-    }
-
-    private fun loadDemo() {
-        val generation = _state.value.presentationGeneration
-        demoLoadJob =
-            viewModelScope.launch {
-                val visit =
-                    try {
-                        loadDemoCatalog()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        launcherFailure("demo-catalog", failure)
-                        LauncherDemoVisit(status = LauncherDemoStatus.Failed)
-                    }
-                reduce(LauncherChange.DemoVisitUpdated(generation, visit))
-            }
     }
 
     private fun exitDemo() {
-        if (_state.value.demoVisit == null) return
-        cancelDemoLoad()
+        if (!_state.value.demoActive) return
         tabRestorationEligible = false
         reduce(LauncherChange.DemoModeChanged(entering = false))
     }
 
-    private fun cancelDemoLoad() {
-        demoLoadJob?.cancel()
-        demoLoadJob = null
-    }
-
-    private fun toggleHero() = preferences.toggleHero()
-
     private fun rememberInvoker(key: String) {
         reduce(LauncherChange.InvokerRemembered(key))
-        val kind =
-            if (key.startsWith("row:")) {
-                "media"
-            } else if (key.startsWith("apps:")) {
-                "app"
-            } else {
-                "header"
-            }
-        Log.i("Launcher", "stage=focus-return event=invoker-recorded kind=$kind")
     }
 
     private fun selectTab(tab: LauncherTab) {
@@ -247,26 +199,17 @@ internal class LauncherViewModel(
         val previousTab = _state.value.selectedTab
         Log.i("Launcher", "stage=tab-selection event=requested changed=${previousTab != tab}")
         reduce(LauncherChange.TabSelected(tab))
-        if (previousTab != tab && tab != LauncherTab.Seerr) refreshLiveMedia(fresh = true)
     }
 
-    private fun settingsFocusHandled(target: LauncherSettingsFocusTarget) {
-        reduce(LauncherChange.SettingsFocusHandled(target))
-    }
-
-    private fun homeContentEntered() {
-        reduce(LauncherChange.HomeContentEntered)
-    }
-
-    private fun beginLogin(origin: LauncherLoginOrigin) {
+    private fun beginLogin() {
         val current = _state.value
         val active = sessions.sessionState.value
         val maySignIn =
             active is SessionState.LoggedOut || active is SessionState.LoggedIn && media.isRejected(active)
-        if (!maySignIn || current.demoVisit != null || current.busy || current.restoring) return
+        if (!maySignIn || current.demoActive || current.busy || current.restoring) return
         if (active is SessionState.LoggedOut && (current.signedIn || cleaner.isCleanupPending)) return
         cancelLoginWork()
-        reduce(LauncherChange.LoginOpened(origin))
+        reduce(LauncherChange.LoginOpened)
     }
 
     private fun appUnavailable() {
@@ -276,7 +219,7 @@ internal class LauncherViewModel(
 
     private fun backToHome() {
         cancelLoginWork()
-        reduce(LauncherChange.Navigated(LauncherRoute.Home, null))
+        reduce(LauncherChange.ReturnedToContent)
     }
 
     private fun homeInvoked() {
@@ -290,8 +233,7 @@ internal class LauncherViewModel(
     }
 
     private fun showDialog(dialog: LauncherDialog) {
-        if (dialog == LauncherDialog.Logout && !_state.value.signedIn) return
-        if (_state.value.demoVisit != null && (dialog == LauncherDialog.Logout || dialog == LauncherDialog.CleanupFailed)) return
+        if (_state.value.demoActive && dialog == LauncherDialog.CleanupFailed) return
         reduce(LauncherChange.DialogShown(dialog))
     }
 
@@ -310,7 +252,7 @@ internal class LauncherViewModel(
     private fun retryCleanup() {
         if (!_state.value.cleanupPending ||
             _state.value.busy ||
-            _state.value.demoVisit != null ||
+            _state.value.demoActive ||
             sessions.sessionState.value !is SessionState.LoggedOut
         ) {
             return
@@ -336,7 +278,7 @@ internal class LauncherViewModel(
     ) {
         val current = _state.value
         if (current.dialog != null || current.apps.catalog.none { it.componentKey == key }) return
-        if (current.route != LauncherRoute.Home || current.selectedTab != LauncherTab.Essentials) return
+        if (current.route != LauncherRoute.Home || current.selectedTab != LauncherTab.Home) return
         reduce(LauncherChange.AppMenuShown(key, anchor))
     }
 

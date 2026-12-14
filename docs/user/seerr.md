@@ -18,7 +18,7 @@ of a show, then review and confirm. Open **My Requests** to see the result.
 Demo requests stay on your device for that visit.
 
 In [JellyScope Launcher](../launcher/README.md#screens-and-everyday-use), open
-**Requests** in the top bar. You can connect before signing in to Jellyfin.
+**Requests** in the left drawer. You can connect before signing in to Jellyfin.
 This standalone connection stays separate from each Jellyfin account's Seerr
 connection. After signing in to Jellyfin, check the account shown in **Requests**.
 
@@ -33,7 +33,8 @@ Choose an authentication method offered by that server:
 
 - **Jellyfin:** sign in with your Jellyfin username and password. If you have
   an active Jellyfin account, the linked user must match that account when
-  Seerr provides the identity.
+  Seerr provides the identity. Both JellyScope TV and the launcher require a
+  password for this method, including standalone Requests in the launcher.
 - **Local account:** sign in with your Seerr email address and password. This
   explicitly links that Seerr account to the currently selected Jellyfin account.
 - **Quick Connect:** start the flow, approve the displayed code through the
@@ -135,8 +136,8 @@ If no accessible match is found, remain on Requests and refresh later.
 
 Back closes request confirmation or external title detail before leaving the
 Requests flow. Returning from a Jellyfin library screen retains the external
-detail and its browsing context. JellyScope TV uses its drawer for top-level
-navigation. The launcher and Apple TV preview use a Requests tab.
+detail and its browsing context. JellyScope TV and the launcher use the same navigation drawer.
+The Apple TV preview uses a Requests tab.
 
 ## Recover or disconnect
 

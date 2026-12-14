@@ -8,6 +8,8 @@
     <string name="tv_downloads_tab">Downloads</string>
     <string name="tv_settings_account">Account</string>
     <string name="tv_settings_server_name">Server name</string>
+    <string name="tv_launcher_http_notice">HTTP does not encrypt your server connection. Use it only on a trusted local network.</string>
+    <string name="tv_launcher_https_notice">HTTPS is preferred for encrypted server connections.</string>
     <string name="tv_settings_server_url_label">Server URL</string>
     <string name="tv_settings_signed_in_user">Signed in user</string>
     <string name="tv_settings_account_status">Status</string>
@@ -273,6 +275,7 @@
     <string name="tv_connect_title">Connect to Jellyfin</string>
     <string name="tv_discovered_title">Found on your network</string>
     <string name="tv_discovered_scanning">Scanning your network...</string>
+    <string name="tv_discovery_failed">Couldn’t scan the network. Try again or enter the server URL.</string>
     <string name="tv_manual_title">Manual server URL</string>
     <string name="tv_or_manual">Or enter server URL</string>
     <string name="tv_or_divider">or</string>

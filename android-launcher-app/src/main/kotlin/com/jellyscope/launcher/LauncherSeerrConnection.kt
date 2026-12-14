@@ -8,6 +8,7 @@ import com.jellyscope.core.data.local.SeerrSessionStore
 import com.jellyscope.core.data.local.ServerScopedStoreRegistry
 import com.jellyscope.core.data.local.SessionStore
 import com.jellyscope.core.data.remote.SeerrApi
+import com.jellyscope.core.data.remote.configureJellyfinApi
 import com.jellyscope.core.data.repository.SeerrRepository
 import com.jellyscope.core.data.repository.SeerrRepositoryOwner
 import com.jellyscope.core.data.repository.SeerrServiceRepository
@@ -28,6 +29,8 @@ import com.jellyscope.core.domain.model.SeerrResult
 import com.jellyscope.core.domain.model.SeerrServiceInfo
 import com.jellyscope.core.domain.model.SessionState
 import com.jellyscope.core.domain.model.accountIdentity
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,7 +57,7 @@ internal class LauncherSeerrConnection(
     private val standalone = SeerrSessionStore(secureStore, json, storageKey = "launcher_standalone_seerr")
     private val repository =
         SeerrServiceRepository(
-            SeerrApi(launcherApiClient(), json),
+            SeerrApi(launcherSeerrClient(), json),
             registry,
             ::currentOwner,
             lookupLibraryItem,
@@ -377,3 +380,14 @@ internal class LauncherSeerrConnection(
 }
 
 private val lostPolicy = setOf(SeerrError.AuthenticationRequired, SeerrError.PersistenceFailed)
+
+private fun launcherSeerrClient() =
+    HttpClient(OkHttp) {
+        configureJellyfinApi(followRedirects = false, enableHttpLogging = false)
+        engine {
+            config {
+                followRedirects(false)
+                followSslRedirects(false)
+            }
+        }
+    }

@@ -72,6 +72,11 @@ object ChromeDimens {
     val buttonVerticalPadding = 6.dp
     val posterWidth = 105.dp
     val posterHeight = 158.dp
+
+    // The largest TV poster grows about 9 dp below its bounds at full focus zoom.
+    val dpadPosterTitleGap = 13.dp
+    val dpadPosterSubtitleGap = 3.dp
+
     val detailBackdropHeight = 320.dp
     val detailBackdropWidthFraction = 0.62f
     val detailHeroTextWidthFraction = 0.55f

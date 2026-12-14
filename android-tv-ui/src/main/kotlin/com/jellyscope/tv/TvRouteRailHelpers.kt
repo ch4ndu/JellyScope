@@ -14,7 +14,6 @@ internal fun isTvRailRoute(
     enableContentDownloading: Boolean = true,
 ): Boolean =
     route == TvRoute.Home.name ||
-        route == TvRoute.CustomShelves.name ||
         route == TvRoute.Discover.name ||
         route == TvRoute.Requests.name ||
         route == TvRoute.Find.name ||

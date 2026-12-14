@@ -3,6 +3,7 @@
 package com.jellyscope.tv.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -21,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,6 +36,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
@@ -42,6 +47,7 @@ import androidx.compose.ui.unit.IntSize
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.hero.HeroAmbientBackground
 import com.jellyscope.hero.HeroAmbientPresentation
+import com.jellyscope.tv.rememberLauncherAmbient
 import com.jellyscope.tv.ui.focus.LocalTvFocusCoordinator
 import com.jellyscope.tv.ui.focus.rememberChildRequester
 import com.jellyscope.tv.ui.focus.rememberTvFocusScopeNode
@@ -95,7 +101,8 @@ internal fun TvHomeContent(
     onItemPlayDirect: (MediaCardUi) -> Unit,
     onViewAllSelected: (HomeRow) -> Unit,
     modifier: Modifier = Modifier,
-    appsRow: (@Composable () -> Unit)? = null,
+    appsRow: (@Composable ((ImageBitmap?) -> Unit) -> Unit)? = null,
+    onAmbientPresentationChanged: (TvHeroAmbientPresentation) -> Unit = {},
     focusRescueTick: Int = 0,
     onHeroSizeChanged: (IntSize) -> Unit = {},
     showHero: Boolean = true,
@@ -169,7 +176,7 @@ internal fun TvHomeContent(
     // Scope restore by row because an item can appear in multiple ribbons.
     val hostedRailController = LocalTvHostedRailController.current
     val hostedRail = hostedRailController.enabled
-    val navigationVisible = hostedRailController.navigationVisible
+    val navigationVisible = hostedRailController.visible
     val contentAutofocusSuppressed = hostedRail && hostedRailController.contentAutofocusSuppressed
     val hostedRailContentRegistrationKey = remember { hostedRailController.contentRegistrationKey }
     val restoreExpiredValue = restoreExpired.value
@@ -281,7 +288,9 @@ internal fun TvHomeContent(
             !railHasFocus &&
             !contentAutofocusSuppressed
         ) {
-            receivedInitialAppsFocus = requestTvFocusWithRetry { appsRequester.requestFocusSafely() }
+            requestTvFocusWithRetry {
+                receivedInitialAppsFocus || appsFocused || lastFocusedRow != null || appsRequester.requestFocusSafely()
+            }
         }
     }
     val firstVisibleRow =
@@ -297,7 +306,7 @@ internal fun TvHomeContent(
     if (appsRequester != null) {
         // Bind each launcher rescue to its destination once. Down from Apps must not replay it.
         LaunchedEffect(focusRescueTick) {
-            if (focusRescueTick > 0 && !appsFocused) rescueRow?.let(::requestFirstSlot)
+            if (focusRescueTick > 0 && !appsFocused && !hostedRailController.railHasFocus) rescueRow?.let(::requestFirstSlot)
         }
     }
 
@@ -305,7 +314,10 @@ internal fun TvHomeContent(
         row: HomeRow,
         loading: Boolean = false,
     ) {
-        if (appsRequester != null) firstSlotTarget = null
+        if (appsRequester != null) {
+            receivedInitialAppsFocus = true
+            firstSlotTarget = null
+        }
         focusedLoadingRow = if (loading) row else null
         lastFocusedRow = row
         contentFocusEstablished = true
@@ -322,8 +334,15 @@ internal fun TvHomeContent(
     val focusContent =
         remember(shelfFocusRequester) {
             {
-                if (appsRequester != null && (appsFocused || lastFocusedRow == null)) {
-                    appsRequester.requestFocusSafely()
+                if (appsRequester != null) {
+                    // Enter the remembered ribbon directly. Spatial entry into the whole
+                    // column can select Apps even when a different row still owns focus.
+                    val row = lastFocusedRow
+                    if (row == null) {
+                        appsRequester.requestFocusSafely()
+                    } else {
+                        homeFocusScope.requestChild("row:${row.name}") ?: appsRequester.requestFocusSafely()
+                    }
                 } else if (currentContentAutofocusSuppressed.value && !currentContentFocusEstablished.value) {
                     focusFirstRibbonTick++
                     true
@@ -371,19 +390,12 @@ internal fun TvHomeContent(
             false
         }
 
-    // The launcher's Apps row handles its own Back. A lower ribbon returns to Apps first.
-    BackHandler(enabled = !railHasFocus && !appsFocused) {
+    BackHandler(enabled = !railHasFocus) {
         if (appsRequester != null) {
-            val moved = appsRequester.requestFocusSafely()
-            // Back can reach Apps before the returning Home route is ready to restore its row.
-            val pending = focusCoordinator.pendingRestore
-            if ((moved || appsFocused) &&
-                pending != null &&
-                pending.routeEntryId == focusCoordinator.activeRouteEntryId &&
-                pending.path.scopes.firstOrNull() == "home"
-            ) {
-                restoreExpired.value = true
-                focusCoordinator.cancelPendingRestore()
+            if (appsFocused) {
+                requestRailFocus()
+            } else {
+                appsRequester.requestFocusSafely()
             }
         } else if (firstVisibleRow != null && lastFocusedRow != firstVisibleRow) {
             focusFirstRibbonTick++
@@ -392,7 +404,39 @@ internal fun TvHomeContent(
         }
     }
 
-    val displayHero = showHero && (appsRow == null || lastFocusedRow != null)
+    var appArtwork by remember { mutableStateOf<ImageBitmap?>(null) }
+    val launcher = appsRow != null
+    val inApps = launcher && lastFocusedRow == null
+    // A missing poster may keep the last media color, but never an app tile's tint.
+    var hasMediaTint by remember(inApps) { mutableStateOf(false) }
+    val ambient =
+        when {
+            inApps -> rememberLauncherAmbient(appArtwork)
+            launcher && !hasMediaTint && ambientPresentation.color == null -> TvHeroAmbientPresentation.Empty
+            else -> ambientPresentation
+        }
+    SideEffect {
+        if (launcher && !inApps && ambient.color != null) hasMediaTint = true
+        onAmbientPresentationChanged(ambient)
+    }
+
+    val scrollState = rememberScrollState()
+    val scrollScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val rowPositions = remember { mutableStateMapOf<HomeRow, Int>() }
+    val heroFraction = remember { Animatable(if (inApps) 0f else 1f) }
+    if (launcher) {
+        val target = lastFocusedRow?.let { rowPositions[it] } ?: 0
+        // One cancellable transition moves the Apps ribbon and reveals the fixed-size
+        // hero at the same rate. The first media row barely moves during the exchange.
+        LaunchedEffect(target, inApps, showHero, density) {
+            val duration = verticalScrollDurationMs((target - scrollState.value).toFloat(), density.density)
+            launch {
+                heroFraction.animateTo(if (inApps || !showHero) 0f else 1f, tween(duration, easing = FastOutSlowInEasing))
+            }
+            scrollState.animateScrollTo(target, tween(duration, easing = FastOutSlowInEasing))
+        }
+    }
 
     // Inset interactive content, not the full-bleed backdrop.
     val contentStartPadding =
@@ -405,13 +449,16 @@ internal fun TvHomeContent(
         modifier =
             modifier
                 .fillMaxSize()
-                .tvHomeAmbientBackground(ambientPresentation, overlay = true, enabled = displayHero),
+                .tvHomeAmbientBackground(ambient, overlay = true, enabled = inApps || showHero),
     ) {
-        if (displayHero) {
+        if (showHero) {
             TvHeroBackdrop(
                 session = session,
                 item = focusedItem,
-                modifier = Modifier.align(Alignment.TopEnd),
+                modifier =
+                    Modifier.align(Alignment.TopEnd).then(
+                        if (launcher) Modifier.graphicsLayer { alpha = heroFraction.value } else Modifier,
+                    ),
                 onSizeChanged = onHeroSizeChanged,
             )
         }
@@ -432,12 +479,26 @@ internal fun TvHomeContent(
                         top = TvDimens.overscanVertical,
                     ),
         ) {
-            if (displayHero) {
+            if (showHero) {
                 TvHeroZone(
                     item = focusedItem,
                     modifier =
                         Modifier
-                            .padding(
+                            .then(
+                                if (launcher) {
+                                    Modifier
+                                        .graphicsLayer {
+                                            alpha = heroFraction.value
+                                            clip = true
+                                        }.layout { measurable, constraints ->
+                                            val hero = measurable.measure(constraints)
+                                            val height = (hero.height * heroFraction.value).roundToInt()
+                                            layout(hero.width, height) { hero.placeRelative(0, height - hero.height) }
+                                        }
+                                } else {
+                                    Modifier
+                                },
+                            ).padding(
                                 start = contentStartPadding,
                                 end = TvDimens.overscanHorizontal,
                             ).fillMaxWidth()
@@ -446,10 +507,6 @@ internal fun TvHomeContent(
             }
 
             // Explicit vertical pinning coexists with each ribbon's horizontal scroll.
-            val scrollState = rememberScrollState()
-            val scrollScope = rememberCoroutineScope()
-            val density = LocalDensity.current
-            val rowPositions = remember { mutableStateMapOf<HomeRow, Int>() }
             val horizontalBringIntoViewSpec = rememberCenterPivotBringIntoViewSpec()
             val noAutoScrollSpec = rememberNoAutoScrollSpec()
 
@@ -458,12 +515,28 @@ internal fun TvHomeContent(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            // Restore the shelf's last focused card.
-                            .focusRequester(shelfFocusRequester)
                             .tvFocusScope(homeFocusScope) {
-                                listOfNotNull("apps".takeIf { appsRow != null }) + visibleRows.map { row -> "row:${row.row.name}" }
+                                if (launcher) {
+                                    // A redirected child request can report false. Do not then try Apps
+                                    // as a second destination while the remembered ribbon is attached.
+                                    val row = lastFocusedRow
+                                    listOf(if (row == null) "apps" else "row:${row.name}")
+                                } else {
+                                    visibleRows.map { row -> "row:${row.row.name}" }
+                                }
                             }.verticalScroll(scrollState)
-                            .padding(bottom = TvDimens.rowGap + TvDimens.overscanVertical),
+                            .then(
+                                if (launcher) {
+                                    // Even a single short shelf must leave room to scroll Apps offscreen.
+                                    Modifier.layout { measurable, constraints ->
+                                        val firstOffset = firstVisibleRow?.let { rowPositions[it] } ?: 0
+                                        val content = measurable.measure(constraints.copy(minHeight = constraints.minHeight + firstOffset))
+                                        layout(content.width, content.height) { content.placeRelative(0, 0) }
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ).padding(bottom = TvDimens.rowGap + TvDimens.overscanVertical),
                     verticalArrangement = Arrangement.spacedBy(TvDimens.rowGap),
                 ) {
                     if (appsRow != null && appsRequester != null) {
@@ -478,10 +551,18 @@ internal fun TvHomeContent(
                                         focusFirstRibbonTick = 0
                                         homeFocusScope.onChildFocused("apps", com.jellyscope.tv.ui.focus.TvFocusTargetKind.Action, 0)
                                         lastFocusedRow = null
-                                        scrollScope.launch { scrollState.scrollTo(0) }
+                                        receivedInitialAppsFocus = true
+                                        val pending = focusCoordinator.pendingRestore
+                                        if (pending != null &&
+                                            pending.routeEntryId == focusCoordinator.activeRouteEntryId &&
+                                            pending.path.scopes.firstOrNull() == "home"
+                                        ) {
+                                            restoreExpired.value = true
+                                            focusCoordinator.cancelPendingRestore()
+                                        }
                                     }
                                 }.focusGroup(),
-                        ) { appsRow() }
+                        ) { appsRow { appArtwork = it } }
                     }
                     visibleRows.forEach { rowSpec ->
                         val homeRow = rowSpec.row
@@ -504,6 +585,7 @@ internal fun TvHomeContent(
                                     } else {
                                         {
                                             !appsFocused &&
+                                                !hostedRailController.railHasFocus &&
                                                 (!loadingPlaceholderHadFocus || focusedLoadingRow == homeRow) &&
                                                 (!firstSlotRequested || firstSlotTarget == homeRow)
                                         }
@@ -511,23 +593,25 @@ internal fun TvHomeContent(
                                 contentStartPadding = contentStartPadding,
                                 horizontalBringIntoViewSpec = horizontalBringIntoViewSpec,
                                 onRowFocused = {
-                                    scrollScope.launch {
-                                        // Scale duration by distance for constant-speed row motion.
-                                        val target = rowPositions[homeRow] ?: return@launch
-                                        val distance = (target - scrollState.value).toFloat()
-                                        if (distance != 0f) {
-                                            scrollState.animateScrollTo(
-                                                value = target,
-                                                animationSpec =
-                                                    tween(
-                                                        durationMillis =
-                                                            verticalScrollDurationMs(
-                                                                distancePx = distance,
-                                                                density = density.density,
-                                                            ),
-                                                        easing = FastOutSlowInEasing,
-                                                    ),
-                                            )
+                                    if (!launcher) {
+                                        scrollScope.launch {
+                                            // Scale duration by distance for constant-speed row motion.
+                                            val target = rowPositions[homeRow] ?: return@launch
+                                            val distance = (target - scrollState.value).toFloat()
+                                            if (distance != 0f) {
+                                                scrollState.animateScrollTo(
+                                                    value = target,
+                                                    animationSpec =
+                                                        tween(
+                                                            durationMillis =
+                                                                verticalScrollDurationMs(
+                                                                    distancePx = distance,
+                                                                    density = density.density,
+                                                                ),
+                                                            easing = FastOutSlowInEasing,
+                                                        ),
+                                                )
+                                            }
                                         }
                                     }
                                 },

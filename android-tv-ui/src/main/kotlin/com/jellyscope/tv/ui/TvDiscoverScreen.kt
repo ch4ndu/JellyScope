@@ -22,11 +22,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jellyscope.core.domain.model.Session
@@ -111,7 +107,7 @@ internal fun TvDiscoverContent(
     val loadingFocusRequester = remember { FocusRequester() }
     val hostedRailController = LocalTvHostedRailController.current
     val hostedRail = hostedRailController.enabled
-    val navigationVisible = hostedRailController.navigationVisible
+    val navigationVisible = hostedRailController.visible
     val requestInitialContentFocus = !hostedRailController.contentAutofocusSuppressed
     val hostedRailContentRegistrationKey = remember { hostedRailController.contentRegistrationKey }
     val sectionHasItems = state.sectionHasItems(selectedSection)
@@ -171,7 +167,7 @@ internal fun TvDiscoverContent(
     }
 
     BackHandler(enabled = !railHasFocus) {
-        if (!hostedRailController.requestNavigationFocus()) {
+        if (!hostedRailController.requestRailFocus()) {
             onBack()
         }
     }
@@ -232,18 +228,7 @@ internal fun TvDiscoverContent(
                 onRetryCollections = onRetryCollections,
                 onRetrySuggestions = onRetrySuggestions,
                 onRetryUpcoming = onRetryUpcoming,
-                modifier =
-                    Modifier.weight(1f).fillMaxWidth().then(
-                        if (hostedRailController.topNavigation && currentSectionLoading && !sectionHasItems) {
-                            Modifier.onPreviewKeyEvent { event ->
-                                event.type == KeyEventType.KeyDown &&
-                                    event.key == Key.DirectionUp &&
-                                    sectionTabRequester.requestFocusSafely()
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
             )
         }
     }

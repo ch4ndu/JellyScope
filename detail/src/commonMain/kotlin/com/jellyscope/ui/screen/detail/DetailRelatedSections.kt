@@ -133,6 +133,7 @@ internal fun AdaptiveRelatedShelf(
         key = { item -> item.id },
         horizontalBringIntoViewSpec = horizontalBringIntoViewSpec,
         modifier = modifier,
+        contentPadding = detailShelfPadding(dpadBottomPadding = DetailDimens.dpadRelatedShelfBottomPadding),
         focusContainer = relatedFocus,
     ) { item, focusModifier ->
         val playRelatedDirect = onPlayRelatedDirect

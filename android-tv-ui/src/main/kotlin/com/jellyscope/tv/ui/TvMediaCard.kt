@@ -3,7 +3,6 @@
 package com.jellyscope.tv.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -82,7 +81,6 @@ internal fun TvMediaCard(
             modifier
                 .width((if (wide) TvDimens.libraryWidth else TvDimens.posterWidth).tileScaled())
                 .alpha(if (item.supported) 1f else 0.55f),
-        verticalArrangement = Arrangement.spacedBy(TvDimens.cardTitleGap),
     ) {
         TvFocusableBox(
             onClick = onClick,
@@ -209,11 +207,13 @@ internal fun TvMediaCard(
         }
         TvText(
             text = item.title,
+            modifier = Modifier.padding(top = if (wide) TvDimens.cardTitleGap else TvDimens.posterTitleGap),
             style = TvCardLabelStyle,
             maxLines = 1,
         )
         TvText(
             text = item.subtitle ?: mediaCardKindLabel(item.kind),
+            modifier = Modifier.padding(top = if (wide) TvDimens.cardTitleGap else TvDimens.posterSubtitleGap),
             style = TvSecondaryStyle,
             maxLines = 1,
         )

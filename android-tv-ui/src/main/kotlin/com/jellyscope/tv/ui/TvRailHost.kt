@@ -19,16 +19,12 @@ internal class TvHostedRailController(
     private val setContentRightFocusRequesterState: State<(String, FocusRequester?) -> Unit>,
     private val setContentRightFocusActionState: State<(String, (() -> Boolean)?) -> Unit>,
     private val inputGenerationState: State<Long> = mutableStateOf(0L),
-    private val navigationVisibleState: State<Boolean> = visibleState,
-    val topNavigation: Boolean = false,
 ) {
     val enabled: Boolean
         get() = enabledState.value
 
     val visible: Boolean
         get() = visibleState.value
-
-    val navigationVisible: Boolean get() = navigationVisibleState.value
 
     val railHasFocus: Boolean
         get() = railHasFocusState.value
@@ -53,13 +49,9 @@ internal class TvHostedRailController(
             setContentRightFocusRequesterState,
             setContentRightFocusActionState,
             inputGenerationState,
-            navigationVisibleState,
-            topNavigation,
         )
 
-    fun requestRailFocus(): Boolean = if (topNavigation) navigationVisible else requestNavigationFocus()
-
-    fun requestNavigationFocus(): Boolean = requestRailFocusState.value()
+    fun requestRailFocus(): Boolean = requestRailFocusState.value()
 
     fun setContentRightFocusRequester(
         registrationKey: String,
@@ -91,8 +83,6 @@ private val DisabledTvHostedRailController =
 internal val LocalTvHostedRailController = compositionLocalOf { DisabledTvHostedRailController }
 
 sealed interface TvRailTarget {
-    data object CustomShelves : TvRailTarget
-
     data object Find : TvRailTarget
 
     data object Discover : TvRailTarget

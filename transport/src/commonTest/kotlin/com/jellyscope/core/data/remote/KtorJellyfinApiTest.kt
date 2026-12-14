@@ -144,6 +144,40 @@ class KtorJellyfinApiTest {
             assertEquals(emptyList(), forbiddenApi.getMediaSegments(context, "item-1"))
         }
 
+    @Test
+    fun strictAccountChecksIgnoreOnlyResponsesThatLostAuthorization() =
+        runTest {
+            var target = "https://login.example/user"
+            var status = HttpStatusCode.Unauthorized
+            val engine =
+                MockEngine { request ->
+                    if (request.url.encodedPath == "/Users/user-1") {
+                        respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, target))
+                    } else {
+                        respond(
+                            """{"Id":"user-1","Name":"User","Policy":{"EnableContentDownloading":true}}""",
+                            status,
+                            headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                }
+            val launcher = apiWith(engine, strictAccountChecks = true)
+            assertFailsWith<JellyfinApiException.NotReachable> { launcher.getCurrentUser(context) }
+            assertFailsWith<JellyfinApiException.Unauthorized> { apiWith(engine).getCurrentUser(context) }
+            status = HttpStatusCode.Forbidden
+            assertFailsWith<JellyfinApiException.NotReachable> { launcher.getCurrentUser(context) }
+            status = HttpStatusCode.OK
+            assertFailsWith<JellyfinApiException.NotReachable> { launcher.getCurrentUser(context) }
+
+            target = "/user"
+            assertEquals("user-1", launcher.getCurrentUser(context).id)
+            status = HttpStatusCode.Unauthorized
+            assertFailsWith<JellyfinApiException.Unauthorized> { launcher.getCurrentUser(context) }
+            status = HttpStatusCode.Forbidden
+            val forbidden = assertFailsWith<JellyfinApiException.ServerError> { launcher.getCurrentUser(context) }
+            assertEquals(403, forbidden.statusCode)
+        }
+
     private val context =
         AuthenticatedRequestContext(
             serverUrl = "https://jellyfin.example",
@@ -151,8 +185,12 @@ class KtorJellyfinApiTest {
             accessToken = "token-1",
         )
 
-    private fun apiWith(engine: MockEngine): KtorJellyfinApi =
+    private fun apiWith(
+        engine: MockEngine,
+        strictAccountChecks: Boolean = false,
+    ): KtorJellyfinApi =
         KtorJellyfinApi(
+            strictAccountChecks = strictAccountChecks,
             client =
                 HttpClient(engine) {
                     install(ContentNegotiation) {

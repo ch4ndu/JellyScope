@@ -607,14 +607,14 @@ internal fun detailHorizontalInset(): Dp =
     }
 
 @Composable
-internal fun detailShelfPadding(): PaddingValues {
+internal fun detailShelfPadding(dpadBottomPadding: Dp = DetailDimens.detailShelfBottomPadding): PaddingValues {
     val horizontalPadding = adaptiveHorizontalContentPadding()
     return if (isDetailDpadMode()) {
         PaddingValues(
             start = DetailDimens.overscanHorizontal + DetailDimens.focusBorder,
             top = DetailDimens.focusBorder,
             end = DetailDimens.overscanHorizontal + DetailDimens.rowGap,
-            bottom = DetailDimens.detailShelfBottomPadding,
+            bottom = dpadBottomPadding,
         )
     } else {
         PaddingValues(

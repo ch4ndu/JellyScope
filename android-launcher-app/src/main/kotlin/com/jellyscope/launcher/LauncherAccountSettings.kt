@@ -5,6 +5,7 @@ package com.jellyscope.launcher
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -36,6 +37,7 @@ import com.jellyscope.tv.ui.TvRouteScope
 import com.jellyscope.tv.ui.TvSafeAreaContent
 import com.jellyscope.tv.ui.TvServerEntryScreen
 import com.jellyscope.ui.component.AdaptiveSpinner
+import com.jellyscope.ui.component.launch.AmbientLaunchScaffold
 import com.jellyscope.ui.screen.login.LoginViewModel
 import com.jellyscope.ui.screen.login.QuickConnectViewModel
 import kotlinx.coroutines.job
@@ -50,8 +52,8 @@ internal fun LauncherAccountLogin(
 ) {
     val sessions = koinInject<SessionRepository>()
     val owner = remember { sessions.sessionState.value as? SessionState.LoggedIn }
-    val savedUrl = state.serverUrl.takeIf { it.isNotBlank() && state.loginOrigin != LauncherLoginOrigin.Jellyfin }
-    var checkingSaved by remember { mutableStateOf(savedUrl != null) }
+    val savedUrl = state.serverUrl.takeIf { it.isNotBlank() }
+    var checkingSaved by remember { mutableStateOf(owner != null && savedUrl != null) }
     var server by remember { mutableStateOf<ServerInfo?>(null) }
     var wrongServer by remember { mutableStateOf(false) }
 
@@ -65,53 +67,55 @@ internal fun LauncherAccountLogin(
 
     val cancelLogin = { model.accept(LauncherIntent.CancelLogin(state.loginVisit)) }
     BackHandler(onBack = cancelLogin)
-    TvSafeAreaContent {
-        val selected = server
-        when {
-            checkingSaved && savedUrl != null -> {
-                val validate = koinInject<ValidateServerAction>()
-                LaunchedEffect(savedUrl) {
-                    validate(savedUrl).getOrNull()?.let(::select)
-                    checkingSaved = false
-                }
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AdaptiveSpinner() }
-            }
-            selected == null ->
-                TvRouteScope("server") {
-                    Column {
-                        if (wrongServer) Text(stringResource(R.string.recovery_server_mismatch))
-                        TvServerEntryScreen(initialServerUrl = savedUrl, onServerValidated = ::select)
+    AmbientLaunchScaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0), imeAware = false) {
+        TvSafeAreaContent(drawAppBackground = false) {
+            val selected = server
+            when {
+                checkingSaved && savedUrl != null -> {
+                    val validate = koinInject<ValidateServerAction>()
+                    LaunchedEffect(savedUrl) {
+                        validate(savedUrl).getOrNull()?.let(::select)
+                        checkingSaved = false
                     }
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AdaptiveSpinner() }
                 }
-            else ->
-                key(selected) {
-                    TvRouteScope(selected) {
-                        val username = owner?.session?.userName.orEmpty()
-                        val password = koinViewModel<LoginViewModel>(parameters = { parametersOf(selected, username, "", owner) })
-                        val quickConnect = koinViewModel<QuickConnectViewModel>(parameters = { parametersOf(selected, owner) })
-                        val jobs =
-                            remember(password, quickConnect) {
-                                listOf(password.viewModelScope.coroutineContext.job, quickConnect.viewModelScope.coroutineContext.job)
-                            }
-                        var ready by remember(jobs) { mutableStateOf(false) }
-                        DisposableEffect(jobs) { onDispose { jobs.forEach { it.cancel() } } }
-                        LaunchedEffect(jobs) { ready = model.attachLogin(state.loginVisit, jobs) }
-                        if (ready) {
-                            TvLoginScreen(
-                                serverInfo = selected,
-                                sessionState = sessions.sessionState,
-                                onBackToServer = cancelLogin,
-                                prefillUsername = username,
-                                prefillPassword = "",
-                                modifier = Modifier.credentialBack(cancelLogin),
-                                viewModel = password,
-                                quickConnectViewModel = quickConnect,
-                            )
-                        } else {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AdaptiveSpinner() }
+                selected == null ->
+                    TvRouteScope("server") {
+                        Column {
+                            if (wrongServer) Text(stringResource(R.string.recovery_server_mismatch))
+                            TvServerEntryScreen(initialServerUrl = savedUrl, onServerValidated = ::select, showEmptyDiscovery = true)
                         }
                     }
-                }
+                else ->
+                    key(selected) {
+                        TvRouteScope(selected) {
+                            val username = owner?.session?.userName.orEmpty()
+                            val password = koinViewModel<LoginViewModel>(parameters = { parametersOf(selected, username, "", owner) })
+                            val quickConnect = koinViewModel<QuickConnectViewModel>(parameters = { parametersOf(selected, owner) })
+                            val jobs =
+                                remember(password, quickConnect) {
+                                    listOf(password.viewModelScope.coroutineContext.job, quickConnect.viewModelScope.coroutineContext.job)
+                                }
+                            var ready by remember(jobs) { mutableStateOf(false) }
+                            DisposableEffect(jobs) { onDispose { jobs.forEach { it.cancel() } } }
+                            LaunchedEffect(jobs) { ready = model.attachLogin(state.loginVisit, jobs) }
+                            if (ready) {
+                                TvLoginScreen(
+                                    serverInfo = selected,
+                                    sessionState = sessions.sessionState,
+                                    onBackToServer = cancelLogin,
+                                    prefillUsername = username,
+                                    prefillPassword = "",
+                                    modifier = Modifier.credentialBack(cancelLogin),
+                                    viewModel = password,
+                                    quickConnectViewModel = quickConnect,
+                                )
+                            } else {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AdaptiveSpinner() }
+                            }
+                        }
+                    }
+            }
         }
     }
 }

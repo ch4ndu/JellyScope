@@ -48,10 +48,10 @@ class KtorJellyfinApi(
     private val client: HttpClient,
     private val authHeaderProvider: AuthHeaderProvider,
     private val downloadClient: HttpClient = client,
-    private val preserveForbiddenStatus: Boolean = false,
+    private val strictAccountChecks: Boolean = false,
 ) : JellyfinApi {
     override suspend fun getCurrentUser(context: AuthenticatedRequestContext): UserDto =
-        authenticatedGet(context, "/Users/${context.userId}") {}
+        authenticatedGet(context, "/Users/${context.userId}", requireAuthorization = strictAccountChecks) {}
 
     override suspend fun preflightOriginalDownload(
         context: AuthenticatedRequestContext,
@@ -1421,6 +1421,7 @@ class KtorJellyfinApi(
     private suspend inline fun <reified T> authenticatedGet(
         context: AuthenticatedRequestContext,
         path: String,
+        requireAuthorization: Boolean = false,
         crossinline configure: io.ktor.client.request.HttpRequestBuilder.() -> Unit,
     ): T =
         try {
@@ -1433,11 +1434,16 @@ class KtorJellyfinApi(
                     configure()
                 }
 
+            // A redirect can drop Authorization. Its target cannot confirm or revoke account permissions.
+            if (requireAuthorization) {
+                val authorization = response.call.request.headers[HttpHeaders.Authorization]
+                if (authorization.isNullOrBlank()) throw JellyfinApiException.NotReachable
+            }
             when {
                 response.status.value in 200..299 -> response.body()
                 response.status == HttpStatusCode.Unauthorized ->
                     throw JellyfinApiException.Unauthorized
-                preserveForbiddenStatus && response.status == HttpStatusCode.Forbidden ->
+                strictAccountChecks && response.status == HttpStatusCode.Forbidden ->
                     throw JellyfinApiException.ServerError(response.status.value)
                 response.status.value >= 500 ->
                     throw JellyfinApiException.ServerError(response.status.value)

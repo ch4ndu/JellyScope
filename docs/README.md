@@ -3,8 +3,8 @@
 ## User guides
 
 Start with [Using JellyScope](USAGE.md) for player instructions and platform limits.
-The [Launcher guide](launcher/README.md) covers Android TV Home, top tabs,
-local playback and the optional Jellyfin plugin for custom shelves.
+The [Launcher guide](launcher/README.md) covers Android TV Home, the shared navigation drawer,
+app order and local playback.
 
 ## Engineering
 
@@ -13,8 +13,8 @@ covers audience, size and migration.
 
 | Guide | Owns |
 | --- | --- |
-| [launcher contracts](engineering/launcher.md) | Independent launcher navigation, data, persistence and plugin integration |
-| [launcher plugin](engineering/launcher-plugin.md) | Server schema, editor persistence and permission projection |
+| [launcher contracts](engineering/launcher.md) | Launcher navigation, account refresh, persistence and Android Home |
+| [launcher plugin](engineering/launcher-plugin.md) | Legacy server layout schema, editor persistence and permissions |
 | [architecture](engineering/architecture.md) | Layers, state, DI, source sets and platform bridges |
 | [accounts-and-persistence](engineering/accounts-and-persistence.md) | Credentials, account boundaries, settings and durable state |
 | [api-and-caching](engineering/api-and-caching.md) | Jellyfin and Seerr requests, projections, discovery and caches |

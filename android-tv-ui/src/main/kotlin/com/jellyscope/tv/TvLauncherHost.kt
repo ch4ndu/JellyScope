@@ -8,40 +8,68 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import com.jellyscope.core.domain.model.Library
-import com.jellyscope.core.domain.model.MediaKind
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import com.jellyscope.hero.extractHeroAmbientColor
+import com.jellyscope.tv.ui.HERO_SETTLE_MS
 import com.jellyscope.tv.ui.LocalTvHostedRailController
-import com.jellyscope.tv.ui.TvRailTarget
+import com.jellyscope.tv.ui.TvHeroAmbientPresentation
+import com.jellyscope.tv.ui.TvLauncherSetting
+import com.jellyscope.tv.ui.requestTvFocusWithRetry
+import com.jellyscope.tv.ui.tvHomeAmbientBackground
+import com.jellyscope.ui.screen.detail.requestFocusSafely
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 class TvLauncherHost(
-    val header: @Composable (TvLauncherNavigation) -> Unit,
-    val apps: @Composable () -> Unit,
-    val shelves: @Composable (openItem: (String, MediaKind) -> Unit, headerFocused: Boolean) -> Unit,
-    val launcherSettings: @Composable () -> Unit,
+    val railRequester: FocusRequester,
+    val apps: @Composable ((ImageBitmap?) -> Unit) -> Unit,
+    val launcherSettings: @Composable () -> List<TvLauncherSetting>,
+    val onHomeVisibilityChanged: (Boolean) -> Unit,
+    val refreshHomeOnResume: () -> Boolean,
+    val returnToSignIn: Boolean = false,
+    val onDrawerBack: (() -> Unit)? = null,
     val onlineAvailable: () -> Boolean = { true },
-    val onLogoutDialogOpened: (() -> Unit)? = null,
-    val refreshedLibraries: List<Library>? = null,
-    val cancelShelfReveal: () -> Unit = {},
-    val startOnCustomShelves: Boolean = false,
-)
-
-class TvLauncherNavigation(
-    val selected: TvRailTarget,
-    val libraries: List<Library>,
-    val downloadsVisible: Boolean,
-    val returnFocus: FocusRequester,
-    val select: (TvRailTarget) -> Unit,
-    val enter: (TvRailTarget) -> Unit,
-    val focusChanged: (Boolean) -> Unit,
-    val cancelPendingEntry: () -> Unit,
 )
 
 @Composable
-internal fun TvLauncherContent(content: @Composable () -> Unit) {
+internal fun rememberLauncherAmbient(artwork: ImageBitmap?): TvHeroAmbientPresentation {
+    if (artwork == null) return TvHeroAmbientPresentation.Empty
+    // A new focus cancels the previous sample. Keep the old tint until its replacement is ready.
+    val presentation by produceState(TvHeroAmbientPresentation.Empty, artwork) {
+        if (value != TvHeroAmbientPresentation.Empty) delay(HERO_SETTLE_MS)
+        val color =
+            withContext(Dispatchers.Default) {
+                extractHeroAmbientColor(artwork.asAndroidBitmap(), preferSecondaryAccent = true)
+            }
+        value = TvHeroAmbientPresentation(artwork, 0L, color, clearWhenColorMissing = true)
+    }
+    return presentation
+}
+
+@Composable
+fun Modifier.tvLauncherBackground(artwork: ImageBitmap?): Modifier =
+    tvHomeAmbientBackground(rememberLauncherAmbient(artwork), overlay = true)
+
+@Composable
+internal fun TvLauncherContent(
+    apps: @Composable ((ImageBitmap?) -> Unit) -> Unit,
+    onAmbientPresentationChanged: (TvHeroAmbientPresentation) -> Unit,
+) {
+    var artwork by remember { mutableStateOf<ImageBitmap?>(null) }
+    val ambient = rememberLauncherAmbient(artwork)
+    SideEffect { onAmbientPresentationChanged(ambient) }
     val navigation = LocalTvHostedRailController.current
     val requester = remember { FocusRequester() }
     DisposableEffect(navigation, requester) {
@@ -50,6 +78,19 @@ internal fun TvLauncherContent(content: @Composable () -> Unit) {
         navigation.setContentRightFocusRequester(key, requester)
         onDispose { navigation.setContentRightFocusRequester(key, null) }
     }
-    BackHandler(enabled = navigation.navigationVisible && !navigation.railHasFocus) { navigation.requestNavigationFocus() }
-    Box(Modifier.fillMaxSize().focusRequester(requester).focusGroup()) { content() }
+    LaunchedEffect(navigation) {
+        if (!navigation.railHasFocus && !navigation.contentAutofocusSuppressed) {
+            requestTvFocusWithRetry { navigation.railHasFocus || requester.requestFocusSafely() }
+        }
+    }
+    BackHandler(enabled = navigation.visible && !navigation.railHasFocus) { navigation.requestRailFocus() }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .tvHomeAmbientBackground(ambient, overlay = true)
+            .focusRequester(requester)
+            .focusGroup(),
+    ) {
+        apps { artwork = it }
+    }
 }

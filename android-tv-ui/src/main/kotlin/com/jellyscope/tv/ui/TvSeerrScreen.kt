@@ -230,13 +230,13 @@ internal fun TvSeerrScreen(
     TvSeerrContent(state, session, viewModel.owner.account, viewModel::accept, onBack, modifier)
 }
 
-/** The signed-out launcher supplies its public image loader and the top navigation's focus callbacks. */
+/** The signed-out launcher supplies its public image loader and the rail focus callbacks. */
 @Composable
 fun TvSeerrScreen(
     viewModel: SeerrViewModel,
     publicImages: ImageLoader,
-    headerFocus: FocusRequester,
-    headerFocused: Boolean,
+    railFocus: FocusRequester,
+    railFocused: Boolean,
     inputGeneration: Long,
     registerEntry: ((() -> Boolean)?) -> Unit,
     onFullScreenChanged: (Boolean) -> Unit,
@@ -253,14 +253,14 @@ fun TvSeerrScreen(
         var requester by remember { mutableStateOf<FocusRequester?>(null) }
         var action by remember { mutableStateOf<(() -> Boolean)?>(null) }
         val visible = rememberUpdatedState(root)
-        val focused = rememberUpdatedState(root && headerFocused)
+        val focused = rememberUpdatedState(root && railFocused)
         val generation = rememberUpdatedState(inputGeneration)
-        val returnFocus = rememberUpdatedState { root && headerFocus.requestFocusSafely() }
+        val returnFocus = rememberUpdatedState { root && railFocus.requestFocusSafely() }
         val controller =
             remember {
                 TvHostedRailController(
                     enabledState = mutableStateOf(true),
-                    visibleState = mutableStateOf(false),
+                    visibleState = visible,
                     railHasFocusState = focused,
                     contentAutofocusSuppressedState = focused,
                     contentRegistrationKeyState = mutableStateOf(registration),
@@ -268,8 +268,6 @@ fun TvSeerrScreen(
                     setContentRightFocusRequesterState = mutableStateOf({ _, value -> requester = value }),
                     setContentRightFocusActionState = mutableStateOf({ _, value -> action = value }),
                     inputGenerationState = generation,
-                    navigationVisibleState = visible,
-                    topNavigation = true,
                 )
             }
         val register by rememberUpdatedState(registerEntry)
@@ -472,7 +470,7 @@ private fun TvSeerrContent(
                             latest.detail == null
                     when {
                         openerValid -> (if (kind == "filters") filterRequester else catalogRequester).requestFocusSafely()
-                        !latest.ownerValid -> rail.requestNavigationFocus()
+                        !latest.ownerValid -> rail.requestRailFocus()
                         latest.detail == null -> currentTab.requestFocusSafely()
                         else -> currentBody.requestEntry(tvSeerrFocusSlots(latest, canLogin = false, demo = demo).keys.toList())
                     }
@@ -487,7 +485,7 @@ private fun TvSeerrContent(
             state.detail != null -> onIntent(SeerrIntent.Back)
             state.section == SeerrSection.Connection -> onIntent(SeerrIntent.SelectSection(SeerrSection.Discover))
             state.connection.authenticating -> onIntent(SeerrIntent.CancelAuthentication)
-            !rail.requestNavigationFocus() -> onBack()
+            !rail.requestRailFocus() -> onBack()
         }
     }
     Box(modifier.fillMaxSize().tvHomeAmbientBackground(hero.ambient.presentation, overlay = true, enabled = heroVisible)) {
@@ -584,7 +582,7 @@ private fun TvSeerrContent(
                                             SeerrIntent.SelectSection(section),
                                         )
                                     } else {
-                                        rail.requestNavigationFocus()
+                                        rail.requestRailFocus()
                                     }
                                 },
                                 modifier =
@@ -593,7 +591,6 @@ private fun TvSeerrContent(
                                         .onPreviewKeyEvent { event ->
                                             when {
                                                 event.type != KeyEventType.KeyDown -> false
-                                                event.key == Key.DirectionUp && rail.topNavigation -> rail.requestNavigationFocus()
                                                 event.key == Key.DirectionDown -> requestBodyEntry?.invoke() == true
                                                 event.key == Key.DirectionRight && state.section == SeerrSection.Connection -> true
                                                 event.key == Key.DirectionRight && index == sections.lastIndex ->
@@ -858,7 +855,7 @@ private fun TvSeerrContent(
                         if (focused) {
                             entered = true
                         } else if (entryGeneration == rail.inputGeneration) {
-                            if (rail.topNavigation) currentTab.requestFocusSafely() else rail.requestRailFocus()
+                            rail.requestRailFocus()
                         }
                     }
                 }
@@ -979,7 +976,7 @@ private fun TvSeerrContent(
                                                 SeerrIntent.SelectSection(SeerrSection.Connection),
                                             )
                                         } else {
-                                            rail.requestNavigationFocus()
+                                            rail.requestRailFocus()
                                         }
                                     },
                                     modifier =

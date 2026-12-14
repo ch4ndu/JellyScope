@@ -46,6 +46,9 @@ internal class TvFocusScopeNode internal constructor(
         }
     }
 
+    // Missing children may fall back. Attached children that reject entry should be retried.
+    fun requestChild(key: String): Boolean? = children[key]?.requestFocusSafely()
+
     fun requestEntry(fallbackKeys: List<String>): Boolean {
         val remembered = coordinator.activeMemory.childFor(scopeKey)
         val candidates =

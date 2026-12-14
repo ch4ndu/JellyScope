@@ -205,7 +205,7 @@ private class AmbientColorController(
                                 is SuccessResult -> (decoded.image as? BitmapImage)?.bitmap
                                 is ErrorResult -> throw decoded.throwable
                             }
-                        bitmap?.let(::extractHeroAmbientColor)?.let { AmbientExtractionResult.ColorReady(it) }
+                        bitmap?.let { extractHeroAmbientColor(it) }?.let { AmbientExtractionResult.ColorReady(it) }
                             ?: AmbientExtractionResult.NoSwatch
                     }.getOrElse { error -> AmbientExtractionResult.Failed(error) }
 

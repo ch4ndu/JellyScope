@@ -104,6 +104,7 @@ class TvPlaybackLinkDelivery(
 ) {
     internal var pending by mutableStateOf<TvPlaybackLink?>(null)
         private set
+    val hasPendingLink: Boolean get() = pending != null
     internal var generation by mutableLongStateOf(0L)
         private set
     internal var ordinaryLaunch by mutableStateOf(false)

@@ -73,6 +73,7 @@ class ServerEntryViewModel(
         scanJob =
             viewModelScope.launch {
                 reduce(ServerEntryChange.ScanStarted)
+                var failed = false
                 try {
                     discoverServersUseCase().collect { server ->
                         val serverUi = server.toUi()
@@ -82,6 +83,7 @@ class ServerEntryViewModel(
                     if (throwable is CancellationException) {
                         throw throwable
                     }
+                    failed = true
                     serverEntryLogger.d {
                         formatSafeFailureDiagnostic(
                             stage = "server-discovery",
@@ -91,7 +93,7 @@ class ServerEntryViewModel(
                     }
                 } finally {
                     if (scanGeneration == generation) {
-                        reduce(ServerEntryChange.ScanFinished)
+                        reduce(ServerEntryChange.ScanFinished(failed))
                     }
                 }
             }

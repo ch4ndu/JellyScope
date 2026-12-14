@@ -11,7 +11,7 @@ new downloads are unavailable and the Downloads destination is normally hidden.
 [JellyScope Launcher](../launcher/README.md#offline-use-and-troubleshooting)
 keeps **Downloads** available for completed copies saved by the current account,
 even if permission is revoked or Jellyfin asks you to sign in again. To refresh
-permission, open **JellyScope Settings → Launcher preferences → Refresh library**.
+permission, open **Settings → Refresh account and apps**.
 
 In the other apps, if permission is granted later, open Settings, choose
 **Add account**, and authenticate the same server account again. This replaces

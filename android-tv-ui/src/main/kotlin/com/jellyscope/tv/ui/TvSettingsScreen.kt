@@ -22,7 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -34,7 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -78,6 +77,7 @@ import com.jellyscope.ui.screen.detail.requestFocusSafely
 import com.jellyscope.ui.screen.settings.PlaybackTimelineActivity
 import com.jellyscope.ui.screen.settings.PlaybackTimelineDelivery
 import com.jellyscope.ui.screen.settings.PlaybackTimelineFeedback
+import com.jellyscope.ui.screen.settings.SettingsIcons
 import com.jellyscope.ui.screen.settings.SettingsIntent
 import com.jellyscope.ui.screen.settings.SettingsUiState
 import com.jellyscope.ui.screen.settings.SettingsViewModel
@@ -96,10 +96,10 @@ internal fun TvSettingsScreen(
     session: Session,
     onLogoutComplete: () -> Unit,
     modifier: Modifier = Modifier,
-    launcherSettings: (@Composable () -> Unit)? = null,
+    launcherSettings: List<TvLauncherSetting> = emptyList(),
+    returnToSignIn: Boolean = false,
     viewModel: SettingsViewModel = koinViewModel(parameters = { parametersOf(session) }),
     accountViewModel: AccountViewModel = koinViewModel(),
-    onLauncherLogoutOpened: (() -> Unit)? = null,
     onlineAvailable: (() -> Boolean)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -111,6 +111,7 @@ internal fun TvSettingsScreen(
     var timelineSaveFeedback by remember { mutableStateOf<PlaybackTimelineFeedback?>(null) }
     var timelineSendFeedback by remember { mutableStateOf<PlaybackTimelineFeedback?>(null) }
     var logoutFailed by remember { mutableStateOf(false) }
+    var accountLogoutId by remember(accountViewModel) { mutableStateOf<String?>(null) }
     // Same shared Storage Access Framework bridge as Android mobile; registered at screen level so
     // a restored picker result still arrives.
     val playbackTimelineExporter = rememberPlaybackTimelineExporter(viewModel)
@@ -126,8 +127,8 @@ internal fun TvSettingsScreen(
             }
         }
 
-    LaunchedEffect(hostedRail.navigationVisible, registrationKey, serverRequester) {
-        if (hostedRail.navigationVisible && !hostedRail.topNavigation) {
+    LaunchedEffect(hostedRail.visible, registrationKey, serverRequester) {
+        if (hostedRail.visible) {
             hostedRail.setContentRightFocusRequester(registrationKey, serverRequester)
             hostedRail.setContentRightFocusAction(registrationKey, requestContentFocus)
         }
@@ -135,11 +136,12 @@ internal fun TvSettingsScreen(
 
     fun requestRailFocus(): Boolean = if (hostedRail.enabled) hostedRail.requestRailFocus() else false
 
-    BackHandler(enabled = !hostedRail.railHasFocus) { hostedRail.requestNavigationFocus() }
+    BackHandler(enabled = !hostedRail.railHasFocus) { hostedRail.requestRailFocus() }
 
-    if (launcherSettings != null) {
-        DisposableEffect(viewModel) {
+    if (launcherSettings.isNotEmpty()) {
+        DisposableEffect(viewModel, accountViewModel) {
             onDispose {
+                accountViewModel.accept(AccountIntent.DismissPendingRemoval)
                 if (viewModel.state.value.logoutRemovalPreview != null) viewModel.accept(SettingsIntent.DismissLogoutRemoval)
             }
         }
@@ -160,9 +162,44 @@ internal fun TvSettingsScreen(
         }
     }
 
+    fun logout() {
+        if (accountViewModel.state.value.signingOutAccountId != null || viewModel.state.value.isLoggingOut) return
+        logoutFailed = false
+        accountLogoutId = null
+        if (launcherSettings.isEmpty()) {
+            viewModel.accept(SettingsIntent.Logout(onLogoutComplete))
+            return
+        }
+        when (val target = accountViewModel.state.value.launcherLogout(session)) {
+            null -> logoutFailed = true
+            LauncherLogout.LastAccount -> viewModel.accept(SettingsIntent.Logout(onLogoutComplete))
+            is LauncherLogout.ActiveAccount -> {
+                accountLogoutId = target.id
+                accountViewModel.accept(AccountIntent.SignOut(target.id))
+            }
+        }
+    }
+
+    LaunchedEffect(accountLogoutId, accountState.signingOutAccountId) {
+        if (accountLogoutId != null && accountViewModel.state.value.signingOutAccountId == null) {
+            logoutFailed = accountViewModel.state.value.error != null
+            accountLogoutId = null
+        }
+    }
+
+    // Keep the preview and its confirmation with the operation that acquired it.
+    val removingAccount = accountLogoutId != null && accountState.signingOutAccountId == accountLogoutId
     TvSettingsContent(
         session = session,
-        state = state,
+        state =
+            if (removingAccount) {
+                state.copy(
+                    isLoggingOut = true,
+                    logoutRemovalPreview = accountState.removalPreview?.takeIf { accountState.removalPreviewAccountId == accountLogoutId },
+                )
+            } else {
+                state
+            },
         accountState = accountState,
         serverFocusRequester = serverRequester,
         requestInitialFocus = !hostedRail.contentAutofocusSuppressed,
@@ -170,13 +207,22 @@ internal fun TvSettingsScreen(
         contentStartPadding = if (hostedRail.visible) TvDimens.drawerContentStartPadding else TvDimens.overscanHorizontal,
         onRequestRailFocus = ::requestRailFocus,
         launcherSettings = launcherSettings,
-        onLauncherLogoutOpened = onLauncherLogoutOpened,
-        onLogout = {
-            logoutFailed = false
-            viewModel.accept(SettingsIntent.Logout(onLogoutComplete))
+        returnToSignIn = returnToSignIn,
+        onLogout = ::logout,
+        onConfirmLogoutRemoval = {
+            if (accountLogoutId != null) {
+                accountViewModel.accept(AccountIntent.ConfirmPendingRemoval)
+            } else {
+                viewModel.accept(SettingsIntent.ConfirmLogoutRemoval(onLogoutComplete))
+            }
         },
-        onConfirmLogoutRemoval = { viewModel.accept(SettingsIntent.ConfirmLogoutRemoval(onLogoutComplete)) },
-        onDismissLogoutRemoval = { viewModel.accept(SettingsIntent.DismissLogoutRemoval) },
+        onDismissLogoutRemoval = {
+            if (accountLogoutId != null) {
+                accountViewModel.accept(AccountIntent.DismissPendingRemoval)
+            } else {
+                viewModel.accept(SettingsIntent.DismissLogoutRemoval)
+            }
+        },
         onSwitchAccount = { accountId -> accountViewModel.accept(AccountIntent.SwitchTo(accountId)) },
         onAddAccount = {
             serverUrl,
@@ -261,8 +307,8 @@ internal fun TvSettingsContent(
     initialDialogTile: TvSettingsTileId? = null,
     contentStartPadding: Dp = TvDimens.overscanHorizontal,
     onRequestRailFocus: () -> Boolean = { false },
-    launcherSettings: (@Composable () -> Unit)? = null,
-    onLauncherLogoutOpened: (() -> Unit)? = null,
+    launcherSettings: List<TvLauncherSetting> = emptyList(),
+    returnToSignIn: Boolean = false,
     onLogout: () -> Unit,
     onConfirmLogoutRemoval: () -> Unit = {},
     onDismissLogoutRemoval: () -> Unit = {},
@@ -311,12 +357,6 @@ internal fun TvSettingsContent(
     val scrollState = rememberScrollState()
     val isInspectionMode = LocalInspectionMode.current
     val rowAwareMarioSpec = rememberRowAwareMarioBringIntoViewSpec()
-    val horizontalMarioSpec = rememberMarioBringIntoViewSpec()
-    val rowScrollStates = tvSettingsGridSections.map { rememberScrollState() }
-    val contentEndPadding =
-        TvDimens.overscanHorizontal +
-            TvDimens.settingsGridIndicatorWidth +
-            TvDimens.settingsGridIndicatorEndPadding
     val tileRequesters = remember { List(TvSettingsTileId.entries.size) { FocusRequester() } }
     var focusedTile by remember { mutableStateOf(tvSettingsEntryTile) }
     val focusedTileByRow = remember { mutableMapOf<Int, TvSettingsTileId>() }
@@ -338,13 +378,6 @@ internal fun TvSettingsContent(
         openTile = tile
     }
 
-    if (onLauncherLogoutOpened != null) {
-        SideEffect {
-            openDialog(TvSettingsTileId.Logout)
-            onLauncherLogoutOpened()
-        }
-    }
-
     fun dispatchLogoutRemoval(action: TvLogoutRemovalDialogAction) {
         logoutRemovalDismissRequested =
             dispatchTvLogoutRemovalDialogAction(
@@ -355,36 +388,26 @@ internal fun TvSettingsContent(
             )
     }
 
-    val navigation = LocalTvHostedRailController.current
-    if (navigation.topNavigation && (openTile != null || state.logoutRemovalPreview != null)) {
-        com.jellyscope.tv.ui.focus
-            .TvFocusTrapEffect()
-    }
-    val launcherRequester = remember { FocusRequester() }
-    var launcherControlFocused by remember { mutableStateOf(false) }
-    if (navigation.topNavigation) {
-        val entryRequester = if (launcherControlFocused) launcherRequester else requesterFor(focusedTile)
-        DisposableEffect(navigation, entryRequester) {
-            val key = navigation.contentRegistrationKey
-            navigation.setContentRightFocusRequester(key, entryRequester)
-            onDispose { navigation.setContentRightFocusRequester(key, null) }
+    val launcherRequesters = remember(launcherSettings.size) { List(launcherSettings.size) { FocusRequester() } }
+    // The launcher extends Account after Logout. Keep the last column for vertical re-entry.
+    var launcherColumn by remember { mutableIntStateOf(-1) }
+
+    fun entryRequester(tile: TvSettingsTileId): FocusRequester =
+        if (tile.row == TvSettingsSectionId.Account.row) {
+            launcherRequesters.getOrNull(launcherColumn) ?: requesterFor(tile)
+        } else {
+            requesterFor(tile)
         }
-    }
 
     fun move(direction: FocusDirection): Boolean {
-        if (launcherSettings != null) {
-            if (launcherControlFocused) {
-                when (direction) {
-                    FocusDirection.Up -> navigation.requestNavigationFocus()
-                    FocusDirection.Left -> requesterFor(TvSettingsTileId.Logout).requestFocusSafely()
-                    FocusDirection.Down -> requesterFor(tvSettingsGridRows[1].last()).requestFocusSafely()
-                    else -> Unit
-                }
+        if (focusedTile == TvSettingsTileId.Logout && launcherRequesters.isNotEmpty()) {
+            if (direction == FocusDirection.Right) {
+                launcherRequesters.getOrNull(launcherColumn + 1)?.requestFocusSafely()
                 return true
             }
-            if (focusedTile.row == 0 && direction == FocusDirection.Up) return navigation.requestNavigationFocus()
-            if (focusedTile == TvSettingsTileId.Logout && direction == FocusDirection.Right) {
-                return launcherRequester.requestFocusSafely()
+            if (direction == FocusDirection.Left && launcherColumn >= 0) {
+                (launcherRequesters.getOrNull(launcherColumn - 1) ?: requesterFor(TvSettingsTileId.Logout)).requestFocusSafely()
+                return true
             }
         }
         when (val destination = tvSettingsGridDestination(focusedTile, direction, focusedTileByRow)) {
@@ -395,17 +418,25 @@ internal fun TvSettingsContent(
                 // outside its viewport. Requesting synchronously therefore
                 // keeps logical and actual focus aligned under held-key repeats;
                 // the row's bring-into-view policy owns horizontal scrolling.
-                requesterFor(destination.id).requestFocusSafely()
+                entryRequester(destination.id).requestFocusSafely()
             }
         }
         return true
     }
 
     LaunchedEffect(requestInitialFocus) {
-        if (requestInitialFocus) requestTvFocusWithRetry { requesterFor(focusedTile).requestFocusSafely() }
+        if (requestInitialFocus) {
+            val signInIndex = launcherSettings.indexOfFirst { it.icon == TvLauncherSetting.Icon.SignIn }
+            val signIn = if (returnToSignIn) launcherRequesters.getOrNull(signInIndex) else null
+            requestTvFocusWithRetry { (signIn ?: requesterFor(focusedTile)).requestFocusSafely() }
+        }
     }
     LaunchedEffect(entryFocusRequests) {
-        if (entryFocusRequests > 0) requestTvFocusWithRetry { requesterFor(focusedTile).requestFocusSafely() }
+        if (entryFocusRequests > 0) {
+            requestTvFocusWithRetry {
+                entryRequester(focusedTile).requestFocusSafely()
+            }
+        }
     }
     LaunchedEffect(restoreRequests) {
         val tile = restoreTile ?: return@LaunchedEffect
@@ -459,52 +490,30 @@ internal fun TvSettingsContent(
                 verticalArrangement = Arrangement.spacedBy(TvDimens.settingsGridRowGap),
             ) {
                 tvSettingsGridSections.forEach { section ->
-                    Column(verticalArrangement = Arrangement.spacedBy(TvDimens.settingsGridSectionLabelGap)) {
-                        TvText(
-                            text = tvSettingsSectionTitle(section),
-                            modifier = Modifier.padding(start = contentStartPadding, end = contentEndPadding),
-                            color = com.jellyscope.ui.theme.LocalJellyfinPalette.current.textSecondary,
-                            maxLines = 1,
-                        )
-                        CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalMarioSpec) {
-                            Row(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rowScrollStates[section.row])
-                                        .padding(
-                                            start = contentStartPadding + TvDimens.settingsGridTileFocusReserve,
-                                            end = contentEndPadding + TvDimens.settingsGridTileFocusReserve,
-                                            top = TvDimens.settingsGridTileFocusReserve,
-                                            bottom = TvDimens.settingsGridTileFocusReserve,
-                                        ),
-                                horizontalArrangement = Arrangement.spacedBy(TvDimens.settingsGridTileGap),
-                            ) {
-                                tvSettingsGridRows[section.row].forEach { tile ->
-                                    val presentation =
-                                        tvSettingsTilePresentation(tile, state, accountState, focusedCardZoomEnabled, showLibraryGridHero)
-                                    TvSettingsGridTile(
-                                        id = tile,
-                                        title = presentation.title,
-                                        value = presentation.value,
-                                        focusRequester = requesterFor(tile),
-                                        onFocused = {
-                                            focusedTile = tile
-                                            focusedTileByRow[tile.row] = tile
-                                        },
-                                        onClick = { openDialog(tile) },
-                                        modifier = Modifier.width(TvDimens.settingsGridCircleDiameter),
-                                    )
-                                }
-                                if (section.row == 0 && launcherSettings != null) {
-                                    Box(
-                                        Modifier
-                                            .focusRequester(launcherRequester)
-                                            .onFocusChanged {
-                                                launcherControlFocused = it.hasFocus
-                                            }.focusGroup(),
-                                    ) { launcherSettings() }
-                                }
+                    TvSettingsSectionRow(section, contentStartPadding) {
+                        tvSettingsGridRows[section.row].forEach { tile ->
+                            val presentation =
+                                tvSettingsTilePresentation(tile, state, accountState, focusedCardZoomEnabled, showLibraryGridHero)
+                            TvSettingsGridTile(
+                                icon = settingsTileIcon(tile),
+                                coral = tile.usesCoralIcon(),
+                                title = presentation.title,
+                                value = presentation.value,
+                                focusRequester = requesterFor(tile),
+                                onFocused = {
+                                    if (tile.row == TvSettingsSectionId.Account.row) launcherColumn = -1
+                                    focusedTile = tile
+                                    focusedTileByRow[tile.row] = tile
+                                },
+                                onClick = { openDialog(tile) },
+                                modifier = Modifier.width(TvDimens.settingsGridCircleDiameter),
+                            )
+                        }
+                        if (section == TvSettingsSectionId.Account) {
+                            LauncherAccountTiles(launcherSettings, launcherRequesters) { column ->
+                                launcherColumn = column
+                                focusedTile = TvSettingsTileId.Logout
+                                focusedTileByRow[section.row] = focusedTile
                             }
                         }
                     }
@@ -531,6 +540,7 @@ internal fun TvSettingsContent(
         openTile?.let { tile ->
             TvSettingsTileDialog(
                 tile = tile,
+                launcher = launcherSettings.isNotEmpty(),
                 session = session,
                 state = state,
                 accountState = accountState,
@@ -637,6 +647,119 @@ private data class TvSettingsTilePresentation(
     val title: String,
     val value: String,
 )
+
+@Composable
+private fun TvSettingsSectionRow(
+    section: TvSettingsSectionId,
+    contentStartPadding: Dp,
+    content: @Composable () -> Unit,
+) {
+    val contentEndPadding = TvDimens.overscanHorizontal + TvDimens.settingsGridIndicatorWidth + TvDimens.settingsGridIndicatorEndPadding
+    Column(verticalArrangement = Arrangement.spacedBy(TvDimens.settingsGridSectionLabelGap)) {
+        TvText(
+            text = tvSettingsSectionTitle(section),
+            modifier = Modifier.padding(start = contentStartPadding, end = contentEndPadding),
+            color = com.jellyscope.ui.theme.LocalJellyfinPalette.current.textSecondary,
+            maxLines = 1,
+        )
+        CompositionLocalProvider(LocalBringIntoViewSpec provides rememberMarioBringIntoViewSpec()) {
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(
+                            start = contentStartPadding + TvDimens.settingsGridTileFocusReserve,
+                            end = contentEndPadding + TvDimens.settingsGridTileFocusReserve,
+                            top = TvDimens.settingsGridTileFocusReserve,
+                            bottom = TvDimens.settingsGridTileFocusReserve,
+                        ),
+                horizontalArrangement = Arrangement.spacedBy(TvDimens.settingsGridTileGap),
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+fun tvLauncherServerDetail(url: String): String {
+    val notice =
+        stringResource(if (url.startsWith("http://", true)) R.string.tv_launcher_http_notice else R.string.tv_launcher_https_notice)
+    return "$url\n\n$notice"
+}
+
+class TvLauncherSetting(
+    val icon: Icon,
+    val title: String,
+    val value: String,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+) {
+    enum class Icon { SignIn, RetryLogout, Server, Refresh, Demo, Home }
+}
+
+@Composable
+private fun LauncherAccountTiles(
+    settings: List<TvLauncherSetting>,
+    requesters: List<FocusRequester>,
+    onFocused: (Int) -> Unit,
+) {
+    settings.forEachIndexed { index, action ->
+        TvSettingsGridTile(
+            icon =
+                when (action.icon) {
+                    TvLauncherSetting.Icon.SignIn -> SettingsIcons.SignedInUser
+                    TvLauncherSetting.Icon.RetryLogout -> SettingsIcons.SignOut
+                    TvLauncherSetting.Icon.Server -> SettingsIcons.ServerUrl
+                    TvLauncherSetting.Icon.Refresh -> SettingsIcons.RefreshCapabilities
+                    TvLauncherSetting.Icon.Demo -> TvIcons.Play
+                    TvLauncherSetting.Icon.Home -> TvIcons.Home
+                },
+            coral = action.icon == TvLauncherSetting.Icon.RetryLogout,
+            title = action.title,
+            value = action.value,
+            enabled = action.enabled,
+            focusRequester = requesters[index],
+            onFocused = { onFocused(index) },
+            onClick = action.onClick,
+            modifier = Modifier.width(TvDimens.settingsGridCircleDiameter),
+        )
+    }
+}
+
+// Signed-out Home has no Session. Reuse the Account row without starting account ViewModels.
+@Composable
+fun TvLauncherAccountSettings(
+    settings: List<TvLauncherSetting>,
+    railFocused: Boolean,
+    returnToRail: () -> Unit,
+) {
+    val requesters = remember(settings.size) { List(settings.size) { FocusRequester() } }
+    var column by remember { mutableIntStateOf(0) }
+    BackHandler(enabled = !railFocused, onBack = returnToRail)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .padding(top = TvDimens.overscanVertical + TvDimens.settingsContentTopPadding)
+            .focusRestorer()
+            .focusGroup()
+            .onPreviewKeyEvent {
+                if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (it.key) {
+                    Key.DirectionLeft -> if (column == 0) returnToRail() else requesters[column - 1].requestFocusSafely()
+                    Key.DirectionRight -> requesters.getOrNull(column + 1)?.requestFocusSafely()
+                    Key.DirectionUp, Key.DirectionDown -> Unit
+                    else -> return@onPreviewKeyEvent false
+                }
+                true
+            },
+    ) {
+        TvSettingsSectionRow(TvSettingsSectionId.Account, TvDimens.drawerContentStartPadding) {
+            LauncherAccountTiles(settings, requesters) { column = it }
+        }
+    }
+}
 
 @Composable
 private fun tvSettingsSectionTitle(section: TvSettingsSectionId): String =
@@ -986,6 +1109,7 @@ private fun TvSettingsScrollIndicator(
 @Composable
 private fun TvSettingsTileDialog(
     tile: TvSettingsTileId,
+    launcher: Boolean,
     session: Session,
     state: SettingsUiState,
     accountState: AccountUiState,
@@ -1053,6 +1177,8 @@ private fun TvSettingsTileDialog(
                         state.sourceRevision,
                         state.sourceRevision,
                     )
+                } else if (launcher && tile == TvSettingsTileId.ServerUrl && presentation.value.isNotBlank()) {
+                    tvLauncherServerDetail(presentation.value)
                 } else {
                     presentation.value
                 }

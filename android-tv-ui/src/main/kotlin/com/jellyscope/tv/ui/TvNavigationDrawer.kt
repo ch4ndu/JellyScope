@@ -2,6 +2,7 @@
 
 package com.jellyscope.tv.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -32,8 +33,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,8 +71,6 @@ import androidx.tv.material3.DrawerState
 import androidx.tv.material3.DrawerValue
 import androidx.tv.material3.Icon
 import com.jellyscope.core.domain.model.Library
-import com.jellyscope.core.domain.model.Session
-import com.jellyscope.tv.isTvDownloadsVisible
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.demo_exit
 import com.jellyscope.ui.screen.detail.requestFocusSafely
@@ -83,23 +84,18 @@ import org.jetbrains.compose.resources.stringResource as sharedStringResource
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun TvNavigationDrawer(
-    session: Session,
+fun TvNavigationDrawer(
     drawerState: DrawerState,
-    selected: TvRailDestination?,
-    onSearchSelected: () -> Unit,
-    onDiscoverSelected: () -> Unit,
-    onRequestsSelected: () -> Unit,
-    onFavoritesSelected: () -> Unit,
-    onHomeSelected: () -> Unit,
-    onDownloadsSelected: () -> Unit,
-    onSettingsSelected: () -> Unit,
+    selected: TvRailTarget?,
+    onSelect: (TvRailTarget) -> Unit,
     modifier: Modifier = Modifier,
+    userName: String? = null,
+    onDrawerBack: (() -> Unit)? = null,
+    visible: Boolean = true,
+    mediaAvailable: Boolean = true,
+    downloadsVisible: Boolean = false,
     onExitDemo: (() -> Unit)? = null,
     libraries: List<Library> = emptyList(),
-    onLibrarySelected: (Library) -> Unit = {},
-    selectedLibraryId: String? = null,
-    focusFallbackDestination: TvRailDestination? = null,
     onFocusStateChanged: (Boolean) -> Unit = {},
     onTargetFocused: (TvRailTarget) -> Unit = {},
     onImmediateTargetFocused: (TvRailTarget) -> Unit = {},
@@ -111,21 +107,17 @@ internal fun TvNavigationDrawer(
     underlay: @Composable BoxScope.() -> Unit = {},
     content: @Composable () -> Unit,
 ) {
-    val selectedLibraryInDrawer =
-        selectedLibraryId != null && libraries.any { library -> library.id == selectedLibraryId }
-    val hasSelectedFocusTarget = selected != null || selectedLibraryInDrawer
+    val missingLibrary = selected is TvRailTarget.Library && libraries.none { it.id == selected.id }
+    val selectedFocusTarget = if (missingLibrary) TvRailTarget.Home else selected
     val requestContentRightFocus =
         onExitRight ?: contentRightFocusRequester?.let { requester ->
             { _: TvRailTarget -> requester.requestFocusSafely() }
         }
 
-    fun focusRequesterFor(destination: TvRailDestination): FocusRequester? =
-        selectedItemFocusRequester.takeIf {
-            selected == destination ||
-                (!hasSelectedFocusTarget && focusFallbackDestination == destination)
-        }
-
     val expanded = drawerState.currentValue == DrawerValue.Open
+    if (onDrawerBack != null) {
+        BackHandler(enabled = expanded && visible, onBack = onDrawerBack)
+    }
     // Width frames are read only in layout and draw, never composition.
     val drawerWidth =
         animateDpAsState(
@@ -140,7 +132,7 @@ internal fun TvNavigationDrawer(
         )
 
     BoxWithConstraints(modifier = modifier) {
-        val measuredContentWidth = maxOf(0.dp, maxWidth - TvDimens.drawerCollapsedWidth)
+        val measuredContentWidth = if (visible) maxOf(0.dp, maxWidth - TvDimens.drawerCollapsedWidth) else maxWidth
         Box(
             modifier =
                 Modifier
@@ -160,171 +152,112 @@ internal fun TvNavigationDrawer(
             content = underlay,
         )
         Row(modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier =
-                    Modifier
-                        .layout { measurable, constraints ->
-                            val railWidth = drawerRailWidthPx(drawerWidth, constraints.maxWidth)
-                            val placeable =
-                                measurable.measure(constraints.copy(minWidth = railWidth, maxWidth = railWidth))
-                            layout(placeable.width, placeable.height) {
-                                placeable.placeRelative(0, 0)
-                            }
-                        }.onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown && event.key != Key.DirectionRight) onNavigationInput()
-                            false
-                        }.fillMaxHeight()
-                        .background(
-                            if (expanded) {
-                                LocalJellyfinPalette.current.navy
-                            } else {
-                                Color.Transparent
-                            },
-                        ).verticalScroll(rememberScrollState())
-                        .focusProperties {
-                            onEnter = {
-                                selectedItemFocusRequester?.requestFocusSafely()
-                            }
-                        }.then(
-                            selectedItemFocusRequester?.let { requester ->
-                                Modifier.focusRestorer(requester)
-                            } ?: Modifier.focusRestorer(),
-                        ).focusGroup()
-                        .onFocusChanged { state ->
-                            drawerState.setValue(
-                                if (state.hasFocus) {
-                                    DrawerValue.Open
+            if (visible) {
+                Column(
+                    modifier =
+                        Modifier
+                            .layout { measurable, constraints ->
+                                val railWidth = drawerRailWidthPx(drawerWidth, constraints.maxWidth)
+                                val placeable =
+                                    measurable.measure(constraints.copy(minWidth = railWidth, maxWidth = railWidth))
+                                layout(placeable.width, placeable.height) {
+                                    placeable.placeRelative(0, 0)
+                                }
+                            }.onPreviewKeyEvent { event ->
+                                if (event.type == KeyEventType.KeyDown && event.key != Key.DirectionRight) onNavigationInput()
+                                false
+                            }.fillMaxHeight()
+                            .background(
+                                if (expanded) {
+                                    LocalJellyfinPalette.current.navy
                                 } else {
-                                    DrawerValue.Closed
+                                    Color.Transparent
                                 },
+                            ).verticalScroll(rememberScrollState())
+                            .focusProperties {
+                                onEnter = {
+                                    selectedItemFocusRequester?.requestFocusSafely()
+                                }
+                            }.then(
+                                selectedItemFocusRequester?.let { requester ->
+                                    Modifier.focusRestorer(requester)
+                                } ?: Modifier.focusRestorer(),
+                            ).focusGroup()
+                            .onFocusChanged { state ->
+                                drawerState.setValue(
+                                    if (state.hasFocus) {
+                                        DrawerValue.Open
+                                    } else {
+                                        DrawerValue.Closed
+                                    },
+                                )
+                                onFocusStateChanged(state.hasFocus)
+                            }.padding(vertical = TvDimens.drawerVerticalPadding),
+                    verticalArrangement = Arrangement.spacedBy(TvDimens.drawerSectionGap),
+                ) {
+                    if (userName != null) {
+                        TvDrawerUserBlock(userName, expanded, Modifier.fillMaxWidth())
+                    }
+
+                    @Composable
+                    fun destination(
+                        target: TvRailTarget,
+                        label: String,
+                        icon: TvDrawerIconKind,
+                    ) {
+                        key(target) {
+                            TvDrawerItem(
+                                label = label,
+                                icon = icon,
+                                selected = selected == target,
+                                expanded = expanded,
+                                onClick = { onSelect(target) },
+                                onFocused = { onTargetFocused(target) },
+                                onImmediateFocused = { onImmediateTargetFocused(target) },
+                                focusRequester = selectedItemFocusRequester.takeIf { target == selectedFocusTarget },
+                                rightFocusRequester = contentRightFocusRequester,
+                                onExitRight = { requestContentRightFocus?.invoke(target) == true },
                             )
-                            onFocusStateChanged(state.hasFocus)
-                        }.padding(vertical = TvDimens.drawerVerticalPadding),
-                verticalArrangement = Arrangement.spacedBy(TvDimens.drawerSectionGap),
-            ) {
-                TvDrawerUserBlock(
-                    userName = session.userName,
-                    expanded = expanded,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                TvDrawerItem(
-                    label = stringResource(R.string.tv_search),
-                    icon = TvDrawerIconKind.Search,
-                    selected = selected == TvRailDestination.Find,
-                    expanded = expanded,
-                    onClick = onSearchSelected,
-                    onFocused = { onTargetFocused(TvRailTarget.Find) },
-                    onImmediateFocused = { onImmediateTargetFocused(TvRailTarget.Find) },
-                    focusRequester = focusRequesterFor(TvRailDestination.Find),
-                    rightFocusRequester = contentRightFocusRequester,
-                    onExitRight = { requestContentRightFocus?.invoke(TvRailTarget.Find) == true },
-                )
-                TvDrawerItem(
-                    label = stringResource(R.string.tv_home_tab),
-                    icon = TvDrawerIconKind.Home,
-                    selected = selected == TvRailDestination.Home,
-                    expanded = expanded,
-                    onClick = onHomeSelected,
-                    onFocused = { onTargetFocused(TvRailTarget.Home) },
-                    onImmediateFocused = { onImmediateTargetFocused(TvRailTarget.Home) },
-                    focusRequester = focusRequesterFor(TvRailDestination.Home),
-                    rightFocusRequester = contentRightFocusRequester,
-                    onExitRight = { requestContentRightFocus?.invoke(TvRailTarget.Home) == true },
-                )
-                TvDrawerItem(
-                    label = stringResource(R.string.tv_favorites),
-                    icon = TvDrawerIconKind.Favorite,
-                    selected = selected == TvRailDestination.Favorites,
-                    expanded = expanded,
-                    onClick = onFavoritesSelected,
-                    onFocused = { onTargetFocused(TvRailTarget.Favorites) },
-                    onImmediateFocused = { onImmediateTargetFocused(TvRailTarget.Favorites) },
-                    focusRequester = focusRequesterFor(TvRailDestination.Favorites),
-                    rightFocusRequester = contentRightFocusRequester,
-                    onExitRight = { requestContentRightFocus?.invoke(TvRailTarget.Favorites) == true },
-                )
-                if (onExitDemo == null && isTvDownloadsVisible(session)) {
-                    TvDrawerItem(
-                        label = stringResource(R.string.tv_downloads_tab),
-                        icon = TvDrawerIconKind.Downloads,
-                        selected = selected == TvRailDestination.Downloads,
-                        expanded = expanded,
-                        onClick = onDownloadsSelected,
-                        onFocused = { onTargetFocused(TvRailTarget.Downloads) },
-                        onImmediateFocused = { onImmediateTargetFocused(TvRailTarget.Downloads) },
-                        focusRequester = focusRequesterFor(TvRailDestination.Downloads),
-                        rightFocusRequester = contentRightFocusRequester,
-                        onExitRight = { requestContentRightFocus?.invoke(TvRailTarget.Downloads) == true },
-                    )
-                }
-                libraries.forEach { library ->
-                    val librarySelected = library.id == selectedLibraryId
-                    val libraryTarget = TvRailTarget.Library(library.id)
-                    TvDrawerItem(
-                        label = library.name,
-                        icon = TvDrawerIconKind.Library,
-                        selected = librarySelected,
-                        expanded = expanded,
-                        onClick = { onLibrarySelected(library) },
-                        onFocused = { onTargetFocused(libraryTarget) },
-                        onImmediateFocused = { onImmediateTargetFocused(libraryTarget) },
-                        focusRequester = selectedItemFocusRequester.takeIf { librarySelected },
-                        rightFocusRequester = contentRightFocusRequester,
-                        onExitRight = { requestContentRightFocus?.invoke(libraryTarget) == true },
-                    )
-                }
-                TvDrawerItem(
-                    label = stringResource(R.string.tv_discover_tab),
-                    icon = TvDrawerIconKind.Discover,
-                    selected = selected == TvRailDestination.Discover,
-                    expanded = expanded,
-                    onClick = onDiscoverSelected,
-                    onFocused = { onTargetFocused(TvRailTarget.Discover) },
-                    onImmediateFocused = { onImmediateTargetFocused(TvRailTarget.Discover) },
-                    focusRequester = focusRequesterFor(TvRailDestination.Discover),
-                    rightFocusRequester = contentRightFocusRequester,
-                    onExitRight = { requestContentRightFocus?.invoke(TvRailTarget.Discover) == true },
-                )
-                TvDrawerItem(
-                    label = stringResource(R.string.tv_requests_tab),
-                    icon = TvDrawerIconKind.Requests,
-                    selected = selected == TvRailDestination.Requests,
-                    expanded = expanded,
-                    onClick = onRequestsSelected,
-                    onFocused = { onTargetFocused(TvRailTarget.Requests) },
-                    onImmediateFocused = { onImmediateTargetFocused(TvRailTarget.Requests) },
-                    focusRequester = focusRequesterFor(TvRailDestination.Requests),
-                    rightFocusRequester = contentRightFocusRequester,
-                    onExitRight = { requestContentRightFocus?.invoke(TvRailTarget.Requests) == true },
-                )
-                if (onExitDemo == null) {
-                    TvDrawerItem(
-                        label = stringResource(R.string.tv_settings_tab),
-                        icon = TvDrawerIconKind.Settings,
-                        selected = selected == TvRailDestination.Settings,
-                        expanded = expanded,
-                        onClick = onSettingsSelected,
-                        onFocused = { onTargetFocused(TvRailTarget.Settings) },
-                        onImmediateFocused = { onImmediateTargetFocused(TvRailTarget.Settings) },
-                        focusRequester = focusRequesterFor(TvRailDestination.Settings),
-                        rightFocusRequester = contentRightFocusRequester,
-                        onExitRight = { requestContentRightFocus?.invoke(TvRailTarget.Settings) == true },
-                    )
-                } else {
-                    // Exit is an action. Dwelling here keeps the current page and Right re-enters it.
-                    val currentTarget = selectedLibraryId?.let { TvRailTarget.Library(it) } ?: selected?.toRailTarget()
-                    TvDrawerItem(
-                        label = sharedStringResource(Res.string.demo_exit),
-                        icon = TvDrawerIconKind.Exit,
-                        selected = false,
-                        expanded = expanded,
-                        onClick = onExitDemo,
-                        onImmediateFocused = onNavigationInput,
-                        rightFocusRequester = contentRightFocusRequester,
-                        onExitRight = { currentTarget != null && requestContentRightFocus?.invoke(currentTarget) == true },
-                    )
+                        }
+                    }
+
+                    if (mediaAvailable) {
+                        destination(TvRailTarget.Find, stringResource(R.string.tv_search), TvDrawerIconKind.Search)
+                    }
+                    destination(TvRailTarget.Home, stringResource(R.string.tv_home_tab), TvDrawerIconKind.Home)
+                    if (mediaAvailable) {
+                        destination(TvRailTarget.Favorites, stringResource(R.string.tv_favorites), TvDrawerIconKind.Favorite)
+                    }
+                    if (downloadsVisible) {
+                        destination(TvRailTarget.Downloads, stringResource(R.string.tv_downloads_tab), TvDrawerIconKind.Downloads)
+                    }
+                    if (mediaAvailable) {
+                        libraries.forEach { library ->
+                            destination(TvRailTarget.Library(library.id), library.name, TvDrawerIconKind.Library)
+                        }
+                        destination(TvRailTarget.Discover, stringResource(R.string.tv_discover_tab), TvDrawerIconKind.Discover)
+                    }
+                    if (mediaAvailable || userName == null) {
+                        destination(TvRailTarget.Requests, stringResource(R.string.tv_requests_tab), TvDrawerIconKind.Requests)
+                    }
+                    if (onExitDemo == null) {
+                        destination(TvRailTarget.Settings, stringResource(R.string.tv_settings_tab), TvDrawerIconKind.Settings)
+                    } else {
+                        // Exit never replaces the current page on dwell. Right re-enters that page.
+                        TvDrawerItem(
+                            label = sharedStringResource(Res.string.demo_exit),
+                            icon = TvDrawerIconKind.Exit,
+                            selected = false,
+                            expanded = expanded,
+                            onClick = onExitDemo,
+                            onImmediateFocused = onNavigationInput,
+                            rightFocusRequester = contentRightFocusRequester,
+                            onExitRight = { selected != null && requestContentRightFocus?.invoke(selected) == true },
+                        )
+                    }
                 }
             }
+            // Keep content mounted when signed-out Requests opens a full-screen detail.
             TvDrawerContentSlot(
                 measuredWidth = measuredContentWidth,
                 content = content,
@@ -450,11 +383,12 @@ private fun TvDrawerItem(
             else -> palette.textSecondary
         }
 
+    val currentOnFocused by rememberUpdatedState(onFocused)
     LaunchedEffect(focused) {
         if (focused) {
             delay(TV_DRAWER_TARGET_DWELL_MS.toLong())
             if (focused) {
-                onFocused()
+                currentOnFocused()
             }
         }
     }

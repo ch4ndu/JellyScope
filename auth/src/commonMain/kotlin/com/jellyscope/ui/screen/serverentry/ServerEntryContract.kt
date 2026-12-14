@@ -11,6 +11,7 @@ data class ServerEntryUiState(
     val discoveredServers: List<DiscoveredServerUi> = emptyList(),
     val isDiscoveryAvailable: Boolean = true,
     val isScanning: Boolean = false,
+    val scanFailed: Boolean = false,
 )
 
 data class DiscoveredServerUi(
@@ -56,7 +57,9 @@ internal sealed interface ServerEntryChange {
         val server: DiscoveredServerUi,
     ) : ServerEntryChange
 
-    data object ScanFinished : ServerEntryChange
+    data class ScanFinished(
+        val failed: Boolean,
+    ) : ServerEntryChange
 
     data class SubmitStarted(
         val input: String,
@@ -76,7 +79,7 @@ internal fun reduceServerEntry(
     when (change) {
         is ServerEntryChange.InputChanged ->
             if (current.isValidating) current else current.copy(input = change.input, error = null)
-        ServerEntryChange.ScanStarted -> current.copy(discoveredServers = emptyList(), isScanning = true)
+        ServerEntryChange.ScanStarted -> current.copy(discoveredServers = emptyList(), isScanning = true, scanFailed = false)
         is ServerEntryChange.ServerFound ->
             if (current.discoveredServers.any { it.id == change.server.id }) {
                 current
@@ -86,7 +89,7 @@ internal fun reduceServerEntry(
                         current.discoveredServers + change.server,
                 )
             }
-        ServerEntryChange.ScanFinished -> current.copy(isScanning = false)
+        is ServerEntryChange.ScanFinished -> current.copy(isScanning = false, scanFailed = change.failed)
         is ServerEntryChange.SubmitStarted -> current.copy(input = change.input, isValidating = true, error = null)
         ServerEntryChange.SubmitSucceeded -> current.copy(isValidating = false)
         is ServerEntryChange.SubmitFailed -> current.copy(isValidating = false, error = change.error)

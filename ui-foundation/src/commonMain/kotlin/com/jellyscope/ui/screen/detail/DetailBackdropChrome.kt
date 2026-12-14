@@ -34,6 +34,8 @@ object DetailDimens {
     val buttonVerticalPadding = ChromeDimens.buttonVerticalPadding
     val posterWidth = ChromeDimens.posterWidth
     val posterHeight = ChromeDimens.posterHeight
+    val dpadPosterTitleGap = ChromeDimens.dpadPosterTitleGap
+    val dpadPosterSubtitleGap = ChromeDimens.dpadPosterSubtitleGap
     val detailBackdropHeight = ChromeDimens.detailBackdropHeight
     val detailBackdropWidthFraction = ChromeDimens.detailBackdropWidthFraction
     val detailHeroTextWidthFraction = ChromeDimens.detailHeroTextWidthFraction
@@ -72,6 +74,11 @@ object DetailDimens {
     val seasonEpisodeTextGap = ChromeDimens.seasonEpisodeTextGap
     val seasonEpisodeBadgePadding = ChromeDimens.seasonEpisodeBadgePadding
     val seasonEpisodeCardBottomPadding = ChromeDimens.seasonEpisodeCardBottomPadding
+
+    // Keep each ribbon's height stable by taking the extra caption space from its bottom inset.
+    val dpadSeasonShelfBottomPadding = detailShelfBottomPadding + seasonEpisodeTextGap - dpadPosterTitleGap
+    val dpadRelatedShelfBottomPadding = detailShelfBottomPadding + detailPersonTextGap * 2 - dpadPosterTitleGap - dpadPosterSubtitleGap
+
     val progressHeight = ChromeDimens.progressHeight
     val playerIconSize = ChromeDimens.playerIconSize
     val playerPickerRowHeight = ChromeDimens.playerPickerRowHeight
