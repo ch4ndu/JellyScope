@@ -20,14 +20,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,7 +62,6 @@ import com.jellyscope.ui.screen.library.rememberLibraryShuffleAction
 import com.jellyscope.ui.theme.LocalAppBackgroundBrush
 import com.jellyscope.ui.theme.LocalJellyfinPalette
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.core.parameter.parametersOf
@@ -456,7 +453,6 @@ internal fun TvLibraryContent(
     val currentLoadingFocusParkActive = rememberUpdatedState(loadingFocusParkActive)
     val currentLibraryHasItems = rememberUpdatedState(state.items.isNotEmpty())
     val currentRequestGridFocus = rememberUpdatedState(requestGridFocus)
-    var focusRescueTick by remember { mutableIntStateOf(0) }
     val contentRightFocusRequester =
         when {
             loadingFocusParkActive -> loadingFocusRequester
@@ -475,25 +471,6 @@ internal fun TvLibraryContent(
         } else {
             TvDimens.overscanHorizontal
         }
-
-    // Replace removed focused cards locally; fall back to Sort when the grid empties.
-    // The long-lived effect reads the latest plain state through rememberUpdatedState.
-    val currentBrowseState = rememberUpdatedState(state)
-    LaunchedEffect(Unit) {
-        snapshotFlow {
-            val currentId = focusedCard?.first?.id ?: return@snapshotFlow null to null
-            val browseState = currentBrowseState.value
-            when {
-                browseState.isLoading || browseState.isLoadingMore -> currentId to null
-                else -> currentId to browseState.items.any { item -> item.id == currentId }
-            }
-        }.distinctUntilChanged()
-            .collect { (_, present) ->
-                if (present == false) {
-                    focusRescueTick++
-                }
-            }
-    }
 
     // Retry after layout before falling back from an unattached grid tile to Sort.
     val focusContent =
@@ -601,11 +578,13 @@ internal fun TvLibraryContent(
         }
     }
 
-    LaunchedEffect(focusRescueTick) {
-        if (focusRescueTick <= 0) {
-            return@LaunchedEffect
-        }
+    // A card can disappear on a grid update. Moving focus alone does not require a membership scan.
+    LaunchedEffect(state.items, state.isLoading, state.isLoadingMore) {
+        if (state.isLoading || state.isLoadingMore) return@LaunchedEffect
+        val currentId = focusedCard?.first?.id ?: return@LaunchedEffect
+        if (state.items.any { it.id == currentId }) return@LaunchedEffect
         withFrameNanos { }
+        if (focusedCard?.first?.id != currentId) return@LaunchedEffect
         val focused =
             requestTvFocusWithRetry(attempts = LIBRARY_DRAWER_ENTRY_FOCUS_ATTEMPTS) {
                 requestLibraryContentFocus(

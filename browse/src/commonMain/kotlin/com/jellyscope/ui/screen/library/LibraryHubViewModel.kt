@@ -117,8 +117,9 @@ class LibraryHubViewModel(
         if (rememberLastView.value) {
             pendingSavedViews.trySend(view)
         }
-        if (view == _state.value.selectedView) return
-        reduce(LibraryHubChange.ViewSelected(view))
+        if (view != _state.value.selectedView) {
+            reduce(LibraryHubChange.ViewSelected(view))
+        }
         loadSelectedView(view)
     }
 
@@ -131,7 +132,10 @@ class LibraryHubViewModel(
         when (view) {
             LibraryInnerView.Recommended ->
                 recommendationSections.forEach { section ->
-                    if (_state.value.recommendationSections[section] is LibraryRecommendationRowState.Loading) {
+                    if (
+                        _state.value.recommendationSections[section] is LibraryRecommendationRowState.Loading &&
+                        sectionJobs[section]?.isActive != true
+                    ) {
                         loadRecommendation(section, keepContentOnError = false)
                     }
                 }

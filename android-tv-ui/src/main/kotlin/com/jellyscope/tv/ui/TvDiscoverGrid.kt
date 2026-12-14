@@ -111,7 +111,7 @@ internal fun TvDiscoverSectionBody(
             DiscoverSection.Collections ->
                 TvDiscoverMediaGrid(
                     session = session,
-                    state = state.collectionMediaState,
+                    state = remember(state.collections) { state.collectionMediaState },
                     onItemSelected = onCollectionSelected,
                     onItemPlayDirect = null,
                     onRetry = onRetryCollections,
@@ -124,7 +124,7 @@ internal fun TvDiscoverSectionBody(
             DiscoverSection.Suggestions ->
                 TvDiscoverMediaGrid(
                     session = session,
-                    state = state.suggestionMediaState,
+                    state = remember(state.suggestions) { state.suggestionMediaState },
                     onItemSelected = onItemSelected,
                     onItemPlayDirect = onItemPlayDirect,
                     onRetry = onRetrySuggestions,
@@ -137,7 +137,7 @@ internal fun TvDiscoverSectionBody(
             DiscoverSection.Upcoming ->
                 TvDiscoverMediaGrid(
                     session = session,
-                    state = state.upcomingMediaState,
+                    state = remember(state.upcoming) { state.upcomingMediaState },
                     onItemSelected = onItemSelected,
                     onItemPlayDirect = onItemPlayDirect,
                     onRetry = onRetryUpcoming,
@@ -305,13 +305,11 @@ internal fun <T> TvDiscoverGrid(
             val entryTargetItemKey = if (gridHasFocus) null else lastFocusedItemKey
             val entryIndex by remember(items, entryTargetItemKey) {
                 derivedStateOf {
-                    val savedIndex =
-                        entryTargetItemKey
-                            ?.let { id -> items.indexOfFirst { item -> itemKey(item) == id } }
-                            ?.takeIf { index -> index >= 0 }
                     val visibleSavedIndex =
-                        savedIndex?.takeIf { target ->
-                            gridState.layoutInfo.visibleItemsInfo.any { item -> item.index == target }
+                        entryTargetItemKey?.let { id ->
+                            gridState.layoutInfo.visibleItemsInfo
+                                .firstOrNull { info -> items.getOrNull(info.index)?.let(itemKey) == id }
+                                ?.index
                         }
                     (visibleSavedIndex ?: gridState.firstVisibleItemIndex)
                         .coerceIn(0, (items.size - 1).coerceAtLeast(0))

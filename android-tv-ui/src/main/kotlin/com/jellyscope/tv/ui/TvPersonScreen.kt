@@ -168,6 +168,7 @@ internal fun TvPersonContent(
             val target = initialFocusId
             val targetRow =
                 when {
+                    target == null -> null
                     content.movies.any { it.id == target } -> moviesFocus
                     content.series.any { it.id == target } -> seriesFocus
                     else -> null
@@ -335,6 +336,7 @@ private fun TvPersonLoadedContent(
                 session = session,
                 title = stringResource(R.string.tv_person_movies),
                 items = state.movies,
+                restoreOffset = state.consumedOffset.takeIf { moviesRestoreRequest != null },
                 rowState = moviesState,
                 cardArtwork = cardArtwork,
                 onFocused = onFocused,
@@ -353,6 +355,7 @@ private fun TvPersonLoadedContent(
                 session = session,
                 title = stringResource(R.string.tv_person_series),
                 items = state.series,
+                restoreOffset = state.consumedOffset.takeIf { seriesRestoreRequest != null },
                 rowState = seriesState,
                 cardArtwork = cardArtwork,
                 onFocused = onFocused,
@@ -388,6 +391,7 @@ private fun TvPersonLoadedContent(
                 session = session,
                 title = stringResource(R.string.tv_person_series),
                 items = state.series,
+                restoreOffset = state.consumedOffset.takeIf { seriesRestoreRequest != null },
                 rowState = seriesState,
                 cardArtwork = cardArtwork,
                 onFocused = onFocused,
@@ -520,6 +524,7 @@ private fun TvPersonMediaRow(
     session: Session?,
     title: String,
     items: List<MediaCardUi>,
+    restoreOffset: Int?,
     hasMore: Boolean,
     isLoadingMore: Boolean,
     pageError: Boolean,
@@ -539,16 +544,18 @@ private fun TvPersonMediaRow(
             ribbonBringIntoViewSpec,
             rowFocus.restoreHandoffActive,
         )
-    LaunchedEffect(restoreRequest, items, hasMore, pageError, rowState) {
+    // A page can advance the shared offset while adding cards only to the other row.
+    LaunchedEffect(restoreRequest, restoreOffset, items, hasMore, pageError, rowState) {
         val request = restoreRequest ?: return@LaunchedEffect
-        if (personRowRestoreAction(request, items.map { it.id }, hasMore) == FocusRestoreTarget.Deferred) {
+        val itemIds = items.map { it.id }
+        if (personRowRestoreAction(request, itemIds, hasMore) == FocusRestoreTarget.Deferred) {
             // Page until the saved focus position exists.
             if (!pageError) onLoadMoreAutomatically()
             return@LaunchedEffect
         }
         rowFocus.restoreFocus(
             request = request,
-            semanticKeys = items.map { it.id },
+            semanticKeys = itemIds,
             lazySlotIndex = { it },
             contentReady = !hasMore || request.fallbackSemanticIndex < items.size,
             revealCentered = { index ->

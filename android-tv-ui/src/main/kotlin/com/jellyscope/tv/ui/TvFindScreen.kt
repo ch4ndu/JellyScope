@@ -100,21 +100,10 @@ internal fun TvFindContent(
     modifier: Modifier = Modifier,
 ) {
     val heroEntry = "find:${state.completedRequestToken}:${state.selectedResultTab}"
-    var focusedMedia by remember(session.serverId, session.userId, heroEntry) { mutableStateOf<MediaCardUi?>(null) }
-    val currentMedia =
-        focusedMedia?.let { focused ->
-            val results = state.groupedResults
-            when (state.selectedResultTab) {
-                FindResultTab.All ->
-                    results.movies.firstOrNull { it.id == focused.id }
-                        ?: results.shows.firstOrNull { it.id == focused.id }
-                        ?: results.episodes.firstOrNull { it.id == focused.id }
-                FindResultTab.Movies -> results.movies.firstOrNull { it.id == focused.id }
-                FindResultTab.Shows -> results.shows.firstOrNull { it.id == focused.id }
-                FindResultTab.Episodes -> results.episodes.firstOrNull { it.id == focused.id }
-            }
-        }
-    val hero = rememberTvBrowseHero(session, currentMedia, TvHeroAmbientSurface.Find, heroEntry)
+    var focusedMedia by remember(session.serverId, session.userId, heroEntry, state.groupedResults) {
+        mutableStateOf<MediaCardUi?>(null)
+    }
+    val hero = rememberTvBrowseHero(session, focusedMedia, TvHeroAmbientSurface.Find, heroEntry)
     val heroVisible = hero.enabled && state.groupedResults.hasResultsFor(state.selectedResultTab)
     val searchFieldRequester = remember { FocusRequester() }
     val resultsFocusRequester = remember { FocusRequester() }

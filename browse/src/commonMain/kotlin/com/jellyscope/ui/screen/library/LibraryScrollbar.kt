@@ -20,14 +20,12 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -40,9 +38,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import com.jellyscope.ui.theme.Dimensions
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -255,11 +256,9 @@ internal fun LibraryGridScrollbar(
         topPadding = topPadding,
         bottomPadding = bottomPadding,
         endPadding = endPadding,
-        targetIndex = { normalizedPosition ->
-            libraryScrollbarTargetIndex(metricsProvider(), normalizedPosition)
-        },
-        scrollToPosition = { normalizedPosition, index ->
+        scrollToPosition = { normalizedPosition ->
             val metrics = metricsProvider()
+            val index = libraryScrollbarTargetIndex(metrics, normalizedPosition)
             val scrollOffset =
                 if (metrics.totalRows == 1) {
                     libraryScrollbarScrollOffset(
@@ -305,11 +304,9 @@ internal fun LibraryListScrollbar(
         topPadding = topPadding,
         bottomPadding = bottomPadding,
         endPadding = endPadding,
-        targetIndex = { normalizedPosition ->
-            libraryScrollbarTargetIndex(metricsProvider(), normalizedPosition)
-        },
-        scrollToPosition = { normalizedPosition, index ->
+        scrollToPosition = { normalizedPosition ->
             val metrics = metricsProvider()
+            val index = libraryScrollbarTargetIndex(metrics, normalizedPosition)
             val scrollOffset =
                 if (metrics.totalRows == 1) {
                     libraryScrollbarScrollOffset(
@@ -331,25 +328,11 @@ private fun LibraryScrollbar(
     topPadding: Dp,
     bottomPadding: Dp,
     endPadding: Dp,
-    targetIndex: (Float) -> Int,
-    scrollToPosition: suspend (Float, Int) -> Unit,
+    scrollToPosition: suspend (Float) -> Unit,
     modifier: Modifier,
 ) {
-    var requestedTarget by remember { mutableStateOf<Float?>(null) }
-    val currentTargetIndex = rememberUpdatedState(targetIndex)
+    val scope = rememberCoroutineScope()
     val currentScrollToPosition = rememberUpdatedState(scrollToPosition)
-
-    LaunchedEffect(Unit) {
-        snapshotFlow { requestedTarget }
-            .filterNotNull()
-            .distinctUntilChanged()
-            .collectLatest { normalizedPosition ->
-                currentScrollToPosition.value(
-                    normalizedPosition,
-                    currentTargetIndex.value(normalizedPosition),
-                )
-            }
-    }
 
     val density = androidx.compose.ui.platform.LocalDensity.current
     val trackLengthPxState = remember { mutableStateOf(IntSize.Zero) }
@@ -407,15 +390,18 @@ private fun LibraryScrollbar(
                                 steps = 0,
                             )
                         setProgress { normalizedPosition ->
-                            requestedTarget =
-                                if (normalizedPosition.isFinite()) {
-                                    normalizedPosition.coerceIn(0f, 1f)
-                                } else {
-                                    0f
-                                }
-                            true
+                            if (
+                                !normalizedPosition.isFinite() ||
+                                !scope.isActive ||
+                                !currentMetricsProvider.value().hasMoreContent
+                            ) {
+                                return@setProgress false
+                            }
+                            val target = normalizedPosition.coerceIn(0f, 1f)
+                            val command = scope.launch { currentScrollToPosition.value(target) }
+                            !command.isCancelled
                         }
-                    }.pointerInput(Unit) {
+                    }.pointerInput(metricsProvider) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val geometry = currentGeometryProvider.value()
@@ -432,31 +418,39 @@ private fun LibraryScrollbar(
                                 } else {
                                     geometry.thumbLengthPx / 2f
                                 }
-                            requestedTarget =
-                                libraryScrollbarPositionForThumbTop(
-                                    thumbTopPx = downPosition - dragOffset,
-                                    trackLengthPx = geometry.trackLengthPx,
-                                    thumbLengthPx = geometry.thumbLengthPx,
-                                )
-                            down.consume()
-
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change =
-                                    event.changes.firstOrNull { pointer -> pointer.id == down.id }
-                                        ?: break
-                                if (!change.pressed) {
-                                    break
+                            // Close on release to drain the final target, cancel on gesture interruption.
+                            val targets = Channel<Float>(Channel.CONFLATED)
+                            val drag =
+                                scope.launch {
+                                    targets.receiveAsFlow().distinctUntilChanged().collectLatest { target ->
+                                        currentScrollToPosition.value(target)
+                                    }
                                 }
-                                requestedTarget =
-                                    libraryScrollbarPositionForThumbTop(
-                                        thumbTopPx = change.position.y - dragOffset,
-                                        trackLengthPx = geometry.trackLengthPx,
-                                        thumbLengthPx = geometry.thumbLengthPx,
-                                    )
-                                change.consume()
+                            var released = false
+                            try {
+                                var change = down
+                                while (true) {
+                                    val bounds = currentGeometryProvider.value()
+                                    val target =
+                                        libraryScrollbarPositionForThumbTop(
+                                            thumbTopPx = change.position.y - dragOffset,
+                                            trackLengthPx = bounds.trackLengthPx,
+                                            thumbLengthPx = bounds.thumbLengthPx,
+                                        )
+                                    targets.trySend(target)
+                                    if (!change.pressed) {
+                                        released = true
+                                        break
+                                    }
+                                    change.consume()
+                                    val event = awaitPointerEvent()
+                                    change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (change.isConsumed) break
+                                }
+                            } finally {
+                                targets.close()
+                                if (!released) drag.cancel()
                             }
-                            requestedTarget = null
                         }
                     },
         ) {

@@ -151,23 +151,23 @@ internal fun TvLibraryRecommendedContent(
     var focusedRibbonIdentity by remember { mutableStateOf<String?>(null) }
     var recommendedHasFocus by remember { mutableStateOf(false) }
     val rows =
-        states.entries.flatMap { (section, state) ->
-            when (state) {
-                is LibraryRecommendationRowState.Content -> state.rows
-                else -> emptyList()
-            }.ifEmpty {
-                if (state is LibraryRecommendationRowState.Error) {
-                    listOf(
-                        LibraryRecommendationRowUi(
-                            key = "error-${section.name}",
-                            section = section,
-                            reason = null,
-                            baselineItemName = null,
-                            items = emptyList(),
-                        ),
-                    )
-                } else {
-                    emptyList()
+        remember(states) {
+            states.entries.flatMap { (section, state) ->
+                when (state) {
+                    is LibraryRecommendationRowState.Content -> state.rows
+                    LibraryRecommendationRowState.Error ->
+                        listOf(
+                            LibraryRecommendationRowUi(
+                                key = "error-${section.name}",
+                                section = section,
+                                reason = null,
+                                baselineItemName = null,
+                                items = emptyList(),
+                            ),
+                        )
+                    LibraryRecommendationRowState.Loading,
+                    LibraryRecommendationRowState.Empty,
+                    -> emptyList()
                 }
             }
         }
@@ -281,7 +281,7 @@ internal fun TvLibraryRecommendedContent(
                                         color = LocalJellyfinPalette.current.error,
                                     )
                                     val retryModifier =
-                                        if (row == rows.first()) {
+                                        if (rowIndex == 0) {
                                             Modifier.focusProperties { up = tabsRequester }
                                         } else {
                                             Modifier
@@ -363,7 +363,6 @@ internal fun TvLibraryRecommendedContent(
                                         // from the item lambda rather than an O(n)
                                         // `row.items.indexOf(item)` per focus event.
                                         itemsIndexed(row.items, key = { _, item -> item.id }) { index, item ->
-                                            val firstRow = row == rows.firstOrNull()
                                             val itemKey = "item:${item.id}"
                                             val itemRequester = rowScope.rememberChildRequester(itemKey)
                                             TvMediaCard(
@@ -372,7 +371,7 @@ internal fun TvLibraryRecommendedContent(
                                                 wide = false,
                                                 focusRequester = itemRequester,
                                                 modifier =
-                                                    if (firstRow) {
+                                                    if (rowIndex == 0) {
                                                         Modifier.focusProperties { up = tabsRequester }
                                                     } else {
                                                         Modifier

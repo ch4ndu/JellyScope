@@ -241,13 +241,11 @@ private fun TvLibraryGrid(
         }
     val entryIndex by remember(items, entryTargetItemId) {
         derivedStateOf {
-            val savedIndex =
-                entryTargetItemId
-                    ?.let { id -> items.indexOfFirst { item -> item.id == id } }
-                    ?.takeIf { index -> index >= 0 }
             val visibleSavedIndex =
-                savedIndex?.takeIf { target ->
-                    gridState.layoutInfo.visibleItemsInfo.any { item -> item.index == target }
+                entryTargetItemId?.let { id ->
+                    gridState.layoutInfo.visibleItemsInfo
+                        .firstOrNull { info -> items.getOrNull(info.index)?.id == id }
+                        ?.index
                 }
             (visibleSavedIndex ?: gridState.firstVisibleItemIndex)
                 .coerceIn(0, (items.size - 1).coerceAtLeast(0))
@@ -437,25 +435,27 @@ private fun TvLibraryGrid(
                                 focusNav.requestFocus(pageRetryReturnIndex)
                                 return@onPreviewKeyEvent true
                             }
+                            if (
+                                !error ||
+                                pageRetryHasFocus ||
+                                event.type != KeyEventType.KeyDown ||
+                                (event.key != Key.DirectionDown && event.key != Key.DirectionRight)
+                            ) {
+                                return@onPreviewKeyEvent focusNav.onPreviewKeyEvent(event)
+                            }
                             val focusedIndex =
                                 lastFocusedItemId
                                     ?.let { id -> items.indexOfFirst { item -> item.id == id } }
                                     ?.takeIf { index -> index >= 0 }
-                            val lastRowStart =
-                                ((items.lastIndex / columnCount.coerceAtLeast(1)) * columnCount.coerceAtLeast(1))
-                            val retryDirection =
-                                event.type == KeyEventType.KeyDown &&
-                                    focusedIndex != null &&
-                                    error &&
-                                    (
-                                        (event.key == Key.DirectionDown && focusedIndex >= lastRowStart) ||
-                                            (event.key == Key.DirectionRight && focusedIndex == items.lastIndex)
-                                    )
-                            if (retryDirection) {
-                                focusedIndex?.let(requestPageRetryFocus) == true
-                            } else {
-                                focusNav.onPreviewKeyEvent(event)
-                            }
+                                    ?: return@onPreviewKeyEvent focusNav.onPreviewKeyEvent(event)
+                            val columns = columnCount.coerceAtLeast(1)
+                            val atEdge =
+                                if (event.key == Key.DirectionDown) {
+                                    focusedIndex / columns == items.lastIndex / columns
+                                } else {
+                                    focusedIndex == items.lastIndex
+                                }
+                            if (atEdge) requestPageRetryFocus(focusedIndex) else focusNav.onPreviewKeyEvent(event)
                         },
                 state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(TvDimens.itemGap),

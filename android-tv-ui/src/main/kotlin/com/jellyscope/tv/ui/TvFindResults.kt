@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -387,7 +388,7 @@ private fun TvFindResultRow(
     if (items.isEmpty()) {
         return
     }
-    val firstItemId = items.first().id
+    val semanticKeys = remember(items) { items.map { item -> "item:${item.id}" } }
     val rowScope = rememberTvFocusScopeNode(listOf("find", "row:$rowKey"))
     val rowState = rememberLazyListState()
     val restoreRequest = rowScope.restoreRequest()
@@ -398,7 +399,7 @@ private fun TvFindResultRow(
         val request = restoreRequest ?: return@LaunchedEffect
         rowScope.restoreFocus(
             request = request,
-            semanticKeys = items.map { item -> "item:${item.id}" },
+            semanticKeys = semanticKeys,
             lazySlotIndex = { it },
             revealCentered = { index ->
                 rowState.scrollToItem(index)
@@ -421,10 +422,7 @@ private fun TvFindResultRow(
         CompositionLocalProvider(LocalBringIntoViewSpec provides restoreAwareSpec) {
             LazyRow(
                 state = rowState,
-                modifier =
-                    Modifier.tvFocusScope(rowScope) {
-                        items.map { item -> "item:${item.id}" }
-                    },
+                modifier = Modifier.tvFocusScope(rowScope) { semanticKeys },
                 horizontalArrangement = Arrangement.spacedBy(TvDimens.itemGap),
                 contentPadding =
                     PaddingValues(
@@ -434,14 +432,14 @@ private fun TvFindResultRow(
                         bottom = TvDimens.detailShelfBottomPadding,
                     ),
             ) {
-                items(
+                itemsIndexed(
                     items = items,
-                    key = { item -> item.id },
-                    contentType = { "find-result" },
-                ) { item ->
-                    val itemKey = "item:${item.id}"
+                    key = { _, item -> item.id },
+                    contentType = { _, _ -> "find-result" },
+                ) { index, item ->
+                    val itemKey = semanticKeys[index]
                     val itemRequester =
-                        if (item.id == firstItemId && focusRequester != null) {
+                        if (index == 0 && focusRequester != null) {
                             rowScope.rememberChildRequester(itemKey, focusRequester)
                         } else {
                             rowScope.rememberChildRequester(itemKey)
@@ -455,7 +453,7 @@ private fun TvFindResultRow(
                         modifier = Modifier,
                         focusRequester = itemRequester,
                         onFocused = {
-                            rowScope.onChildFocused(itemKey, TvFocusTargetKind.Item, items.indexOf(item))
+                            rowScope.onChildFocused(itemKey, TvFocusTargetKind.Item, index)
                             onMediaFocused(item)
                         },
                         onClick = onItemClick,

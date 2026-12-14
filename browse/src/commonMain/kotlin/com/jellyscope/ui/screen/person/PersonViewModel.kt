@@ -121,15 +121,18 @@ class PersonViewModel(
                 reduce(PersonChange.LoadFailed(reset = currentContent == null))
                 return
             }
-            val ids = (currentContent?.movies.orEmpty() + currentContent?.series.orEmpty()).mapTo(mutableSetOf()) { it.id }
+            val movies = currentContent?.movies.orEmpty()
+            val series = currentContent?.series.orEmpty()
+            val ids = movies.mapTo(mutableSetOf()) { it.id }
+            series.mapTo(ids) { it.id }
             val newMovies = page.movies.filter { ids.add(it.id) }.map { it.toMediaCardUi(session, imageUrlBuilder) }
             val newSeries = page.series.filter { ids.add(it.id) }.map { it.toMediaCardUi(session, imageUrlBuilder) }
             val hasMore = page.receivedCount > 0 && nextOffset < page.totalCount
             val continueLoading = hasMore && newMovies.isEmpty() && newSeries.isEmpty()
             val content =
                 PersonUiState.Content(
-                    movies = currentContent?.movies.orEmpty() + newMovies,
-                    series = currentContent?.series.orEmpty() + newSeries,
+                    movies = if (newMovies.isEmpty()) movies else movies + newMovies,
+                    series = if (newSeries.isEmpty()) series else series + newSeries,
                     header = header,
                     totalCount = page.totalCount,
                     startIndex = page.startIndex,

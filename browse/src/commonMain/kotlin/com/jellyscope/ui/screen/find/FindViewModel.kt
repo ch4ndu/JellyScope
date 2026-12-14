@@ -109,7 +109,7 @@ class FindViewModel(
 
     private fun onQueryTextChanged(text: String) {
         cancelActiveSearch()
-        personSuggestionsRefreshGeneration += 1
+        cancelSuggestionRefresh()
         reduce(FindChange.QueryChanged(text))
         scheduleSearch()
     }
@@ -117,7 +117,7 @@ class FindViewModel(
     private fun clearQuery() {
         debounceJob?.cancel()
         cancelActiveSearch()
-        personSuggestionsRefreshGeneration += 1
+        cancelSuggestionRefresh()
         reduce(FindChange.QueryCleared)
         searchIfActive()
     }
@@ -139,14 +139,14 @@ class FindViewModel(
 
     private fun selectPerson(person: PersonUi) {
         debounceJob?.cancel()
-        personSuggestionsRefreshGeneration += 1
+        cancelSuggestionRefresh()
         reduce(FindChange.PersonSelected(person))
         executeSearch(addRecent = person.name)
     }
 
     private fun selectRecentSearchState(search: String) {
         debounceJob?.cancel()
-        personSuggestionsRefreshGeneration += 1
+        cancelSuggestionRefresh()
         reduce(FindChange.RecentSearchSelected(search))
     }
 
@@ -282,6 +282,12 @@ class FindViewModel(
                     }
                 }
             }
+    }
+
+    private fun cancelSuggestionRefresh() {
+        personSuggestionsRefreshGeneration += 1
+        personSuggestionsRefreshJob?.cancel()
+        personSuggestionsRefreshJob = null
     }
 
     private fun refreshPersonSuggestions() {

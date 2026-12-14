@@ -132,7 +132,7 @@ private fun TvCollectionContent(
 ) {
     var focusedItem by remember { mutableStateOf<MediaCardUi?>(null) }
     var heroItem by remember { mutableStateOf<MediaCardUi?>(null) }
-    LaunchedEffect(state.items, focusedItem) {
+    LaunchedEffect(focusedItem) {
         val target = focusedItem ?: return@LaunchedEffect
         if (heroItem != null && heroItem?.id != target.id) delay(HERO_SETTLE_MS)
         heroItem = target
@@ -384,25 +384,27 @@ private fun TvCollectionBody(
                                     focusNav.requestFocus(pageRetryReturnIndex)
                                     return@onPreviewKeyEvent true
                                 }
+                                if (
+                                    !error ||
+                                    pageRetryHasFocus ||
+                                    event.type != KeyEventType.KeyDown ||
+                                    (event.key != Key.DirectionDown && event.key != Key.DirectionRight)
+                                ) {
+                                    return@onPreviewKeyEvent focusNav.onPreviewKeyEvent(event)
+                                }
                                 val focusedIndex =
                                     lastFocusedItemId
                                         ?.let { id -> items.indexOfFirst { item -> item.id == id } }
                                         ?.takeIf { index -> index >= 0 }
-                                val lastRowStart =
-                                    ((items.lastIndex / columnCount.coerceAtLeast(1)) * columnCount.coerceAtLeast(1))
-                                val retryDirection =
-                                    event.type == KeyEventType.KeyDown &&
-                                        focusedIndex != null &&
-                                        error &&
-                                        (
-                                            (event.key == Key.DirectionDown && focusedIndex >= lastRowStart) ||
-                                                (event.key == Key.DirectionRight && focusedIndex == items.lastIndex)
-                                        )
-                                if (retryDirection) {
-                                    focusedIndex?.let(requestPageRetryFocus) == true
-                                } else {
-                                    focusNav.onPreviewKeyEvent(event)
-                                }
+                                        ?: return@onPreviewKeyEvent focusNav.onPreviewKeyEvent(event)
+                                val columns = columnCount.coerceAtLeast(1)
+                                val atEdge =
+                                    if (event.key == Key.DirectionDown) {
+                                        focusedIndex / columns == items.lastIndex / columns
+                                    } else {
+                                        focusedIndex == items.lastIndex
+                                    }
+                                if (atEdge) requestPageRetryFocus(focusedIndex) else focusNav.onPreviewKeyEvent(event)
                             },
                     horizontalArrangement = Arrangement.spacedBy(TvDimens.itemGap),
                     verticalArrangement = Arrangement.spacedBy(TvDimens.itemGap),

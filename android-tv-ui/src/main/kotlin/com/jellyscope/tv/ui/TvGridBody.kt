@@ -69,8 +69,11 @@ internal fun TvGridLoadedContent(
     onItemSelected: (MediaCardUi) -> Unit,
     onItemPlayDirect: (MediaCardUi) -> Unit,
 ) {
-    var focusedItem by remember(session.serverId, session.userId, row) { mutableStateOf<MediaCardUi?>(null) }
-    val currentItem = focusedItem?.let { focused -> items.firstOrNull { it.id == focused.id } }
+    var focusedItem by remember(session.serverId, session.userId, row) { mutableStateOf<Pair<Int, String>?>(null) }
+    val currentItem =
+        focusedItem?.let { (index, id) ->
+            items.getOrNull(index)?.takeIf { it.id == id } ?: items.firstOrNull { it.id == id }
+        }
     val hero = rememberTvBrowseHero(session, currentItem, TvHeroAmbientSurface.ViewAll, row.name)
     val heroVisible = hero.enabled && items.isNotEmpty()
     androidx.compose.foundation.layout.Box(
@@ -120,7 +123,7 @@ internal fun TvGridLoadedContent(
                 gridFocusRequester = gridFocusRequester,
                 onItemSelected = onItemSelected,
                 onItemPlayDirect = onItemPlayDirect,
-                onItemFocused = { focusedItem = it },
+                onItemFocused = { index, id -> focusedItem = index to id },
                 constrainedByHero = heroVisible,
                 modifier = Modifier.weight(1f),
             )
@@ -185,7 +188,7 @@ private fun TvGrid(
     gridFocusRequester: FocusRequester,
     onItemSelected: (MediaCardUi) -> Unit,
     onItemPlayDirect: (MediaCardUi) -> Unit,
-    onItemFocused: (MediaCardUi) -> Unit,
+    onItemFocused: (Int, String) -> Unit,
     constrainedByHero: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -211,13 +214,11 @@ private fun TvGrid(
         }
     val entryIndex by remember(items, entryTargetItemId) {
         derivedStateOf {
-            val savedIndex =
-                entryTargetItemId
-                    ?.let { id -> items.indexOfFirst { item -> item.id == id } }
-                    ?.takeIf { index -> index >= 0 }
             val visibleSavedIndex =
-                savedIndex?.takeIf { target ->
-                    gridState.layoutInfo.visibleItemsInfo.any { item -> item.index == target }
+                entryTargetItemId?.let { id ->
+                    gridState.layoutInfo.visibleItemsInfo
+                        .firstOrNull { info -> items.getOrNull(info.index)?.id == id }
+                        ?.index
                 }
             (visibleSavedIndex ?: gridState.firstVisibleItemIndex)
                 .coerceIn(0, (items.size - 1).coerceAtLeast(0))
@@ -328,7 +329,7 @@ private fun TvGrid(
                         onFocused = {
                             focusNav.onItemFocused(index)
                             lastFocusedItemId = item.id
-                            onItemFocused(item)
+                            onItemFocused(index, item.id)
                             val path = gridScope.path(itemKey, TvFocusTargetKind.Item, index)
                             coordinator.recordFocused(path)
                             coordinator.readyRestore?.let { restore ->
