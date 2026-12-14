@@ -49,6 +49,9 @@ the keyboard first. With the keyboard closed, Back cancels sign-in.
 After sign-in the banner disappears and your libraries appear in the drawer.
 
 **Browse and play.** Continue Watching and Next Up come directly from Jellyfin.
+Press Down from Apps to browse the shelves. When the hero is enabled,
+the highlighted title replaces Apps above the shelves. Press Up from the
+first shelf or Back from any shelf to return to Apps.
 Only JellyScope TV publishes to Android’s Watch Next feed.
 Select a title to see its details. Choose Play or Resume
 there. When signed in, open a season and press OK on an episode to play

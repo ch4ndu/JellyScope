@@ -20,6 +20,7 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -40,8 +41,10 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
@@ -51,6 +54,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.zIndex
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
@@ -82,12 +86,18 @@ internal fun LauncherAppTile(
     moving: Boolean = false,
     selected: Boolean = false,
 ) {
+    val container = LocalPinnableContainer.current
+    val window = LocalWindowInfo.current
+    DisposableEffect(focus, container) {
+        onDispose { focus.releaseTile(container) }
+    }
     key(interactionEpoch) {
         var focused by remember { mutableStateOf(false) }
         var bounds by remember { mutableStateOf(Rect.Zero) }
+        var size by remember { mutableStateOf(IntSize.Zero) }
         val active = focused || selected || moving
         val artwork = app?.banner ?: app?.icon
-        if (focused && LocalWindowInfo.current.isWindowFocused) {
+        if (focused && window.isWindowFocused) {
             // The catalog can replace a banner while its tile keeps focus.
             LaunchedEffect(artwork) { onArtworkFocused(artwork) }
         }
@@ -98,8 +108,10 @@ internal fun LauncherAppTile(
         )
         val reveal = remember { BringIntoViewRequester() }
         val overhang = with(LocalDensity.current) { (LauncherStyle.appWidth * (LauncherStyle.APP_FOCUS_SCALE - 1f) / 2).toPx() }
-        LaunchedEffect(focused, position) {
-            if (focused) reveal.bringIntoView(Rect(-overhang, -overhang, bounds.width + overhang, bounds.height + overhang))
+        LaunchedEffect(focused, position, size) {
+            if (focused && size != IntSize.Zero) {
+                reveal.bringIntoView(Rect(-overhang, -overhang, size.width + overhang, size.height + overhang))
+            }
         }
         val longLabel = if (onLongClick == null) null else stringResource(R.string.app_options)
         val moveDescription = stringResource(R.string.move_instructions)
@@ -109,9 +121,12 @@ internal fun LauncherAppTile(
                 .zIndex(if (active) 1f else 0f)
                 .launcherFocus(focus, target)
                 .bringIntoViewRequester(reveal)
+                .onSizeChanged { size = it }
                 .onGloballyPositioned { bounds = it.boundsInWindow() }
-                .onFocusChanged { focused = it.isFocused }
-                .onPreviewKeyEvent { it.type == KeyEventType.KeyDown && direction(it.key) }
+                .onFocusChanged {
+                    focused = it.isFocused
+                    if (it.isFocused && window.isWindowFocused) focus.retainTile(container)
+                }.onPreviewKeyEvent { it.type == KeyEventType.KeyDown && direction(it.key) }
                 .semantics {
                     contentDescription = label
                     if (moving) stateDescription = moveDescription

@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
@@ -273,7 +275,6 @@ private fun DownloadDetailContent(
                     end = horizontalPadding.end,
                     bottom = maxOf(appNavigationBarContentPadding(), Dimensions.screenPadding + bottomContentPadding),
                 ),
-            verticalArrangement = Arrangement.spacedBy(Dimensions.detailSectionSpacing),
         ) {
             item(key = "download-detail:hero") {
                 DownloadDetailHero(
@@ -282,7 +283,7 @@ private fun DownloadDetailContent(
                     viewModel = viewModel,
                 )
             }
-            item(key = "download-detail:actions") {
+            detailSection(key = "download-detail:actions") {
                 DownloadDetailActions(
                     record = record,
                     busy = busy,
@@ -295,7 +296,7 @@ private fun DownloadDetailContent(
                     onRequestDelete = onRequestDelete,
                 )
             }
-            item(key = "download-detail:local-state") {
+            detailSection(key = "download-detail:local-state") {
                 DownloadLocalState(
                     detail = detail,
                     artifactLeased = artifactLeased,
@@ -303,10 +304,10 @@ private fun DownloadDetailContent(
                 )
             }
             snapshot.detail?.let {
-                item(key = "download-detail:metadata") {
+                detailSection(key = "download-detail:metadata") {
                     DownloadSavedMetadata(detail = detail)
                 }
-            } ?: item(key = "download-detail:sparse-metadata") {
+            } ?: detailSection(key = "download-detail:sparse-metadata") {
                 Text(
                     text = stringResource(Res.string.downloads_detail_no_saved_metadata),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -320,22 +321,25 @@ private fun DownloadDetailContent(
                 snapshot.selectedSubtitleTrack != null ||
                 snapshot.sourcePresentation != null
             ) {
-                item(key = "download-detail:tracks") {
+                detailSection(key = "download-detail:tracks") {
                     DownloadTrackFacts(detail = detail)
                 }
             }
             if (detail.chapters.isNotEmpty()) {
-                item(key = "download-detail:chapters") {
-                    Column(verticalArrangement = Arrangement.spacedBy(Dimensions.inlineSpacing)) {
-                        Text(stringResource(Res.string.downloads_detail_chapters), style = MaterialTheme.typography.titleMedium)
-                        detail.chapters.forEachIndexed { index, chapter ->
-                            Text(
-                                text = "${chapter.name.ifBlank { (index + 1).toString() }} · ${formatDuration(chapter.startMs)}",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                    }
+                detailSection(key = "download-detail:chapters") {
+                    Text(stringResource(Res.string.downloads_detail_chapters), style = MaterialTheme.typography.titleMedium)
+                }
+                itemsIndexed(
+                    items = detail.chapters,
+                    key = { index, _ -> "download-detail:${record.downloadId.value}:chapter:$index" },
+                    contentType = { _, _ -> "chapter" },
+                ) { index, chapter ->
+                    Text(
+                        text = "${chapter.name.ifBlank { (index + 1).toString() }} · ${formatDuration(chapter.startMs)}",
+                        modifier = Modifier.padding(top = Dimensions.inlineSpacing),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
             }
         }
@@ -345,6 +349,15 @@ private fun DownloadDetailContent(
             onBack = onBack,
             modifier = Modifier.align(Alignment.TopCenter),
         )
+    }
+}
+
+private fun LazyListScope.detailSection(
+    key: String,
+    content: @Composable () -> Unit,
+) {
+    item(key = key, contentType = key) {
+        Box(Modifier.padding(top = Dimensions.detailSectionSpacing)) { content() }
     }
 }
 

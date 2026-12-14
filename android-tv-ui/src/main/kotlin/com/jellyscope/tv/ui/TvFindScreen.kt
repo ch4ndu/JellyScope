@@ -10,14 +10,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -27,19 +30,23 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.tv.tvRouteViewModel
+import com.jellyscope.tv.ui.focus.LocalTvFocusCoordinator
+import com.jellyscope.tv.ui.focus.TvFocusPath
+import com.jellyscope.tv.ui.focus.TvFocusTargetKind
 import com.jellyscope.ui.component.MediaCardUi
 import com.jellyscope.ui.component.OnResumeEffect
 import com.jellyscope.ui.screen.detail.requestFocusSafely
 import com.jellyscope.ui.screen.find.FindIntent
 import com.jellyscope.ui.screen.find.FindRequestToken
 import com.jellyscope.ui.screen.find.FindResultTab
-import com.jellyscope.ui.screen.find.FindResultsUi
 import com.jellyscope.ui.screen.find.FindUiState
 import com.jellyscope.ui.screen.find.FindViewModel
 import com.jellyscope.ui.screen.find.PersonUi
+import com.jellyscope.ui.screen.find.hasActiveFindUi
 import org.koin.core.parameter.parametersOf
 
 @Composable
@@ -104,17 +111,21 @@ internal fun TvFindContent(
         mutableStateOf<MediaCardUi?>(null)
     }
     val hero = rememberTvBrowseHero(session, focusedMedia, TvHeroAmbientSurface.Find, heroEntry)
-    val heroVisible = hero.enabled && state.groupedResults.hasResultsFor(state.selectedResultTab)
+    // Loading and failure keep the previous cards. Only a successful replacement resets their positions.
+    var lastSuccess by rememberSaveable { mutableStateOf<Long?>(null) }
+    val resultGeneration = state.completedRequestToken?.value?.takeUnless { state.error } ?: lastSuccess
+    SideEffect { lastSuccess = resultGeneration }
+    val sections = key(resultGeneration) { rememberFindSections(state) }
+    val resultScrollState = key(resultGeneration) { rememberLazyListState() }
+    val ribbons = remember(sections) { sections.filterIsInstance<FindRibbon>() }
+    val firstRibbon = ribbons.firstOrNull()
+    val heroVisible = hero.enabled && firstRibbon != null
     val searchFieldRequester = remember { FocusRequester() }
-    val resultsFocusRequester = remember { FocusRequester() }
     val hostedRailController = LocalTvHostedRailController.current
-    val hostedRail = hostedRailController.enabled
     val navigationVisible = hostedRailController.visible
-    val requestInitialContentFocus = !hostedRailController.contentAutofocusSuppressed
     val hostedRailContentRegistrationKey = remember { hostedRailController.contentRegistrationKey }
-    val resultScrollState = rememberScrollState()
     val verticalBringIntoViewSpec = rememberRowAwareMarioBringIntoViewSpec()
-    var pendingResultFocusToken by remember { mutableStateOf<FindRequestToken?>(null) }
+    var submission by remember { mutableStateOf<FindSubmission?>(null) }
     var searchFieldEditing by remember { mutableStateOf(false) }
     val railHasFocus = hostedRailController.railHasFocus
     val contentStartPadding =
@@ -144,41 +155,79 @@ internal fun TvFindContent(
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (requestInitialContentFocus) {
-            requestTvFocusWithRetry { focusSearchField() }
+    val coordinator = requireNotNull(LocalTvFocusCoordinator.current)
+    val entry = remember(coordinator) { coordinator.activeRouteEntryId }
+    val window = LocalWindowInfo.current
+
+    fun ownsContent(): Boolean =
+        coordinator.activeRouteEntryId == entry &&
+            !coordinator.focusTrapActive &&
+            window.isWindowFocused &&
+            !hostedRailController.railHasFocus &&
+            !hostedRailController.contentAutofocusSuppressed
+
+    val active = ownsContent()
+    val initialInput =
+        remember {
+            hostedRailController.inputGeneration.takeIf {
+                coordinator.pendingRestore == null && !hostedRailController.contentAutofocusSuppressed
+            }
         }
+    var initial by remember { mutableStateOf(initialInput != null) }
+    LaunchedEffect(active, initial) {
+        if (!initial || !active) return@LaunchedEffect
+        requestTvFocusWithRetry {
+            !ownsContent() ||
+                initialInput != hostedRailController.inputGeneration ||
+                coordinator.pendingRestore != null ||
+                submission != null ||
+                focusSearchField()
+        }
+        initial = false
     }
 
-    LaunchedEffect(
-        pendingResultFocusToken,
-        state.activeRequestToken,
-        state.completedRequestToken,
-        state.groupedResults,
-        state.selectedResultTab,
-        state.isSearching,
-        state.error,
-    ) {
-        val pendingToken = pendingResultFocusToken ?: return@LaunchedEffect
-        when {
-            state.completedRequestToken == pendingToken -> {
-                if (state.error) {
-                    pendingResultFocusToken = null
-                } else if (state.groupedResults.hasResultsFor(state.selectedResultTab)) {
-                    if (requestTvFocusWithRetry { resultsFocusRequester.requestFocusSafely() }) {
-                        pendingResultFocusToken = null
-                    }
-                } else {
-                    pendingResultFocusToken = null
-                }
-            }
-            state.activeRequestToken != null && state.activeRequestToken != pendingToken -> {
-                pendingResultFocusToken = null
-            }
-            state.completedRequestToken != null && state.completedRequestToken != pendingToken -> {
-                pendingResultFocusToken = null
-            }
+    val request = submission
+    val ready = coordinator.readyRestore?.takeIf { it.routeEntryId == entry && it.path.scopes.firstOrNull() == "find" }
+    val restoreRibbon = ribbons.firstOrNull { it.scope.scopes == ready?.path?.scopes }
+    val input = request?.let { hostedRailController.inputGeneration }
+    LaunchedEffect(request, active, input, state.activeRequestToken, state.completedRequestToken, sections) {
+        request ?: return@LaunchedEffect
+
+        fun current(): Boolean =
+            submission == request &&
+                request.input == hostedRailController.inputGeneration &&
+                coordinator.pendingRestore == null &&
+                ownsContent()
+
+        // The synchronous submission can precede collection of its SearchStarted state.
+        val observed = state.activeRequestToken ?: state.completedRequestToken
+        if (current() && (observed == null || observed.value < request.token.value || state.activeRequestToken == request.token)) {
+            return@LaunchedEffect
         }
+        if (current() && state.completedRequestToken == request.token && !state.error && firstRibbon != null) {
+            firstRibbon.focusCard(resultScrollState, sections.indexOf(firstRibbon), null, ::current)
+        }
+        if (submission == request) submission = null
+    }
+
+    // A replacement keeps the old shelves visible, including during the debounce interval.
+    val terminal =
+        !state.isSearching && (state.completedRequestToken != null || (!state.hasActiveFindUi() && state.groupedResults.isEmpty))
+    LaunchedEffect(ready, active, terminal, sections) {
+        if (ready == null || !active || !terminal) return@LaunchedEffect
+
+        fun current(): Boolean = ownsContent() && coordinator.readyRestore?.token == ready.token
+
+        val focused =
+            if (restoreRibbon != null) {
+                restoreRibbon.focusCard(resultScrollState, sections.indexOf(restoreRibbon), ready.path, ::current)
+            } else if (requestTvFocusWithRetry { !current() || focusSearchField() } && current()) {
+                TvFocusPath(listOf("find"), TvFocusTargetKind.Action, "search")
+            } else {
+                null
+            }
+        // Automatic child acceptance also matches the old ordinal, even if the exact key moved.
+        if (focused != null && current()) coordinator.resolveRestore(ready.token, focused)
     }
 
     Box(
@@ -221,18 +270,18 @@ internal fun TvFindContent(
             TvFindHeader(
                 queryText = state.queryText,
                 onQueryTextChanged = { text ->
-                    pendingResultFocusToken = null
+                    submission = null
                     onQueryTextChanged(text)
                 },
                 onClearQuery = {
-                    pendingResultFocusToken = null
+                    submission = null
                     focusSearchField()
                     onClearQuery()
                 },
                 searchFieldRequester = searchFieldRequester,
                 onSearchFieldEditingChange = { editing -> searchFieldEditing = editing },
                 onImeSearch = {
-                    pendingResultFocusToken = onSubmitSearch()
+                    submission = FindSubmission(onSubmitSearch(), hostedRailController.inputGeneration)
                 },
                 onEditingCommitted = onSearchCommitted,
                 modifier =
@@ -252,47 +301,87 @@ internal fun TvFindContent(
                 )
             }
             CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(resultScrollState)
-                            .padding(bottom = TvDimens.overscanVertical),
-                    verticalArrangement = Arrangement.spacedBy(TvDimens.rowGap),
-                ) {
-                    TvFindResultsPane(
-                        session = session,
-                        state = state,
-                        resultsFocusRequester = resultsFocusRequester,
-                        contentStartPadding = contentStartPadding,
-                        onRecentSelected = { search ->
-                            focusSearchField()
-                            pendingResultFocusToken = onRecentSelected(search)
-                        },
-                        onClearRecentSearches = onClearRecentSearches,
-                        onPersonSelected = { person ->
-                            pendingResultFocusToken = null
-                            onPersonSelected(person)
-                        },
-                        onResultTabSelected = { tab ->
-                            pendingResultFocusToken = null
-                            onResultTabSelected(tab)
-                        },
-                        onRetry = onRetry,
-                        onItemSelected = onItemSelected,
-                        onItemPlayDirect = onItemPlayDirect,
-                        onMediaFocused = { focusedMedia = it },
-                    )
-                }
+                TvFindResultsPane(
+                    session = session,
+                    state = state,
+                    sections = sections,
+                    scroll = resultScrollState,
+                    target = restoreRibbon ?: firstRibbon?.takeIf { request != null && state.completedRequestToken == request.token },
+                    onCardFocused = { path ->
+                        if (coordinator.activeRouteEntryId == entry && coordinator.pendingRestore == null) {
+                            coordinator.recordFocused(path)
+                        }
+                    },
+                    contentStartPadding = contentStartPadding,
+                    onRecentSelected = { search ->
+                        focusSearchField()
+                        submission = FindSubmission(onRecentSelected(search), hostedRailController.inputGeneration)
+                    },
+                    onClearRecentSearches = {
+                        submission = null
+                        focusSearchField()
+                        onClearRecentSearches()
+                    },
+                    onPersonSelected = { person ->
+                        submission = null
+                        onPersonSelected(person)
+                    },
+                    onResultTabSelected = { tab ->
+                        submission = null
+                        onResultTabSelected(tab)
+                    },
+                    onRetry = {
+                        submission = null
+                        onRetry()
+                    },
+                    onItemSelected = onItemSelected,
+                    onItemPlayDirect = onItemPlayDirect,
+                    onMediaFocused = { focusedMedia = it },
+                )
             }
         }
     }
 }
 
-internal fun FindResultsUi.hasResultsFor(tab: FindResultTab): Boolean =
-    when (tab) {
-        FindResultTab.All -> !isEmpty
-        FindResultTab.Movies -> movies.isNotEmpty()
-        FindResultTab.Shows -> shows.isNotEmpty()
-        FindResultTab.Episodes -> episodes.isNotEmpty()
+private data class FindSubmission(
+    val token: FindRequestToken,
+    val input: Long,
+)
+
+private suspend fun FindRibbon.focusCard(
+    vertical: LazyListState,
+    sectionIndex: Int,
+    saved: TvFocusPath?,
+    current: () -> Boolean,
+): TvFocusPath? {
+    val index =
+        if (saved == null) {
+            0
+        } else {
+            val exact = items.indexOfFirst { "item:${it.id}" == saved.targetKey }
+            if (exact >= 0) exact else saved.fallbackIndex.coerceIn(items.indices)
+        }
+    val itemKey = "item:${items[index].id}"
+    val path = scope.path(itemKey, TvFocusTargetKind.Item, index)
+    if (!current()) return null
+    if (vertical.layoutInfo.visibleItemsInfo.none { it.key == key }) {
+        vertical.scrollToItem(sectionIndex)
     }
+    if (!current()) return null
+    val attached = saved?.let { scope.requestChild(itemKey) }
+    if (attached == true) return path
+    if (attached == null) {
+        scroll.scrollToItem(index)
+        if (!current()) return null
+        if (saved != null) {
+            val layout = scroll.layoutInfo
+            val card = layout.visibleItemsInfo.firstOrNull { it.index == index }
+            if (card != null) {
+                val center = (layout.viewportStartOffset + layout.viewportEndOffset) / 2
+                scroll.scrollToItem(index, card.size / 2 - center)
+            }
+        }
+    }
+    val focused = requestTvFocusWithRetry { !current() || scope.requestChild(itemKey) == true }
+    return path.takeIf { focused && current() }
+}

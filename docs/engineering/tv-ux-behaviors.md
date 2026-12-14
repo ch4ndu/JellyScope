@@ -85,9 +85,10 @@ For Detail-family traversal, use [Related shelf focus](tv-screen-behavior.md#rel
 
 ## Home scrolling
 
-- The vertical shelf is a plain `Column`; all rows remain composed. One explicit
-  vertical scroller pins the focused ribbon to the top with the next row peeking.
-  Disable vertical focus bring-into-view so it cannot compete with the pin.
+- Home composes ribbons lazily. One vertical scroller pins the focused ribbon
+  to the top with the next row peeking when space permits. Disable competing
+  vertical focus scrolling. Reveal a detached ribbon before restoring its
+  card. Reattaching a ribbon must never replay a completed focus request.
 - Vertical pinning duration scales with row distance within bounded limits.
   Horizontal ribbons use a retargeting spring, center the focused card, and
   clamp at both ends.

@@ -6,7 +6,6 @@ package com.jellyscope.ui.screen.detail
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -97,7 +96,7 @@ internal fun AdaptiveSeasonContent(
     val seasonHeaderBringIntoViewModifier = rememberScrollIntoViewOnFocusModifier(listState, index = 0, enabled = dpad)
     val episodeActionsBringIntoViewModifier =
         rememberScrollIntoViewOnFocusModifier(listState, index = 1, enabled = dpad)
-    val castBringIntoViewModifier = rememberScrollIntoViewOnFocusModifier(listState, index = 2, enabled = dpad)
+    val hasCast = content.series.castAndCrew.isNotEmpty()
     val noAutoScrollSpec = rememberNoAutoScrollSpec()
     val horizontalBringIntoViewSpec = rememberDeadZoneCenterPivotBringIntoViewSpec()
     val selectedTabRequester = remember { FocusRequester() }
@@ -154,6 +153,8 @@ internal fun AdaptiveSeasonContent(
     }
 
     if (dpad) {
+        if (hasCast) RevealRibbonOnRestore(listState, index = 2, focus = castFocus)
+
         LaunchedEffect(content.selectedSeasonId) {
             val restoringFocus = episodeFocus.restorePending() || castFocus.restorePending()
             if (restoringFocus) {
@@ -226,11 +227,7 @@ internal fun AdaptiveSeasonContent(
                             },
                         ),
                 verticalArrangement = Arrangement.spacedBy(DetailDimens.detailSectionGap),
-                contentPadding =
-                    PaddingValues(
-                        top = DetailDimens.overscanVertical + DetailDimens.heroTopInset,
-                        bottom = DetailDimens.overscanVertical + DetailDimens.rowGap,
-                    ),
+                contentPadding = detailListPadding(listState, dpad && hasCast),
             ) {
                 item(key = "season-header") {
                     Column(
@@ -317,15 +314,15 @@ internal fun AdaptiveSeasonContent(
                                 onSelectEpisodeMediaVersion(episode.itemId, mediaSourceId)
                             }
                         },
-                        downTarget = castShelfRequester.takeIf { content.series.castAndCrew.isNotEmpty() },
+                        downTarget = castShelfRequester.takeIf { hasCast },
                         modifier =
                             Modifier
                                 .padding(horizontal = detailHorizontalInset())
                                 .then(episodeActionsBringIntoViewModifier),
                     )
                 }
-                if (content.series.castAndCrew.isNotEmpty()) {
-                    item(key = "cast") {
+                if (hasCast) {
+                    ribbonItem("cast", listState, index = 2) { ribbonModifier ->
                         DetailCastAndCrewShelf(
                             session = session,
                             people = content.series.castAndCrew,
@@ -333,7 +330,7 @@ internal fun AdaptiveSeasonContent(
                             onPersonSelected = onPersonSelected,
                             castFocus = castFocus,
                             upTarget = episodeActionsRequester.takeIf { hasEpisodeActions },
-                            modifier = castBringIntoViewModifier,
+                            modifier = ribbonModifier,
                         )
                     }
                 }

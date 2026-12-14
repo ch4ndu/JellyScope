@@ -6,7 +6,6 @@ package com.jellyscope.ui.screen.detail
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -68,9 +67,7 @@ fun AdaptiveSeriesContent(
     val hasCast = content.series.castAndCrew.isNotEmpty()
     val heroBringIntoViewModifier = rememberScrollIntoViewOnFocusModifier(listState, index = 0, enabled = dpad)
     val seasonsBringIntoViewModifier = rememberScrollIntoViewOnFocusModifier(listState, index = 1, enabled = dpad)
-    val castBringIntoViewModifier = rememberScrollIntoViewOnFocusModifier(listState, index = 2, enabled = dpad)
-    val relatedBringIntoViewModifier =
-        rememberScrollIntoViewOnFocusModifier(listState, index = if (hasCast) 3 else 2, enabled = dpad)
+    val relatedIndex = if (hasCast) 3 else 2
     val noAutoScrollSpec = rememberNoAutoScrollSpec()
     val horizontalBringIntoViewSpec = rememberDeadZoneCenterPivotBringIntoViewSpec()
     val selectedArtworkUrl = content.series.backdropUrl ?: content.series.posterUrl
@@ -132,6 +129,9 @@ fun AdaptiveSeriesContent(
     }
 
     if (dpad) {
+        if (hasCast) RevealRibbonOnRestore(listState, index = 2, focus = castFocus)
+        if (content.related.isNotEmpty()) RevealRibbonOnRestore(listState, relatedIndex, relatedFocus)
+
         LaunchedEffect(seriesPlayEpisode?.itemId) {
             if (routeEntryFocusHandled) {
                 return@LaunchedEffect
@@ -194,11 +194,7 @@ fun AdaptiveSeriesContent(
                             },
                         ),
                 verticalArrangement = Arrangement.spacedBy(DetailDimens.detailSectionGap),
-                contentPadding =
-                    PaddingValues(
-                        top = DetailDimens.overscanVertical + DetailDimens.heroTopInset,
-                        bottom = DetailDimens.overscanVertical + DetailDimens.rowGap,
-                    ),
+                contentPadding = detailListPadding(listState, dpad && (hasCast || content.related.isNotEmpty())),
             ) {
                 item(key = "hero-actions") {
                     Column(
@@ -256,20 +252,20 @@ fun AdaptiveSeriesContent(
                         modifier = seasonsBringIntoViewModifier,
                     )
                 }
-                if (content.series.castAndCrew.isNotEmpty()) {
-                    item(key = "cast") {
+                if (hasCast) {
+                    ribbonItem("cast", listState, index = 2) { ribbonModifier ->
                         DetailCastAndCrewShelf(
                             session = session,
                             people = content.series.castAndCrew,
                             horizontalBringIntoViewSpec = horizontalBringIntoViewSpec,
                             onPersonSelected = onPersonSelected,
                             castFocus = castFocus,
-                            modifier = castBringIntoViewModifier,
+                            modifier = ribbonModifier,
                         )
                     }
                 }
                 if (content.related.isNotEmpty()) {
-                    item(key = "related") {
+                    ribbonItem("related", listState, relatedIndex) { ribbonModifier ->
                         AdaptiveRelatedShelf(
                             session = session,
                             title = stringResource(Res.string.tv_related),
@@ -278,7 +274,7 @@ fun AdaptiveSeriesContent(
                             onRelatedItemSelected = onRelatedItemSelected,
                             onPlayRelatedDirect = onPlayRelatedDirect,
                             relatedFocus = relatedFocus,
-                            modifier = relatedBringIntoViewModifier,
+                            modifier = ribbonModifier,
                         )
                     }
                 }

@@ -12,8 +12,7 @@ struct HomeRibbonView: View {
     let onPlay: (TvMediaCard) -> Void
 
     @Environment(\.tvAppearance) private var appearance
-    @State private var restoreTask: Task<Void, Never>?
-    @State private var isVisible = false
+    @State private var revealedTarget: HomeFocusTarget?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -54,8 +53,7 @@ struct HomeRibbonView: View {
                                     onPlay: onPlay
                                 )
                                 .id(target)
-                                .focused(focus, equals: target)
-                                .focusedValue(\.homeFocusOwner, true)
+                                .homeFocus(focus, target: target, restore: focusRequest == target)
                             }
                             viewAllButton
                         case .empty:
@@ -68,20 +66,23 @@ struct HomeRibbonView: View {
                     .padding(.vertical, TvDimensions.ribbonFocusReserve)
                 }
                 .scrollClipDisabled()
-                .onAppear {
-                    isVisible = true
-                    applyRestore(using: proxy)
-                }
-                .onChange(of: restoreTarget) { _, _ in
-                    applyRestore(using: proxy)
+                .task(id: restoreTarget) { @MainActor in
+                    guard !Task.isCancelled else { return }
+                    if let restoreTarget {
+                        proxy.scrollTo(restoreTarget, anchor: .center)
+                    }
+                    revealedTarget = restoreTarget
                 }
                 .onDisappear {
-                    isVisible = false
-                    restoreTask?.cancel()
+                    revealedTarget = nil
                 }
             }
         }
         .focusSection()
+    }
+
+    private var focusRequest: HomeFocusTarget? {
+        revealedTarget == restoreTarget ? revealedTarget : nil
     }
 
     private func cardStyle(for card: TvMediaCard) -> MediaCardStyle {
@@ -117,8 +118,7 @@ struct HomeRibbonView: View {
         }
         .buttonStyle(.card)
         .id(target)
-        .focused(focus, equals: target)
-        .focusedValue(\.homeFocusOwner, true)
+        .homeFocus(focus, target: target, restore: focusRequest == target)
     }
 
     private func statusView(
@@ -136,20 +136,7 @@ struct HomeRibbonView: View {
             action: action
         )
         .id(target)
-        .focused(focus, equals: target)
-        .focusedValue(\.homeFocusOwner, true)
-    }
-
-    private func applyRestore(using proxy: ScrollViewProxy) {
-        restoreTask?.cancel()
-        guard let restoreTarget else { return }
-        restoreTask = Task { @MainActor in
-            guard !Task.isCancelled, isVisible else { return }
-            proxy.scrollTo(restoreTarget, anchor: .center)
-            await Task.yield()
-            guard !Task.isCancelled, isVisible else { return }
-            focus.wrappedValue = restoreTarget
-        }
+        .homeFocus(focus, target: target, restore: focusRequest == target)
     }
 }
 

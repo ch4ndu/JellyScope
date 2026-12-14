@@ -4,19 +4,23 @@ package com.jellyscope.ui.screen.seerr
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -35,8 +39,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -45,6 +54,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import com.jellyscope.core.domain.model.SeerrAvailability
@@ -135,15 +145,39 @@ import com.jellyscope.ui.theme.Dimensions
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import org.jetbrains.compose.resources.stringResource
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SeerrDetailContent(
     state: SeerrDetailUi,
     onIntent: (SeerrIntent) -> Unit,
     modifier: Modifier = Modifier,
     session: Session,
+) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val columns =
+            if (LocalWindowWidthTier.current == WindowWidthTier.Compact) {
+                val tileWidth = Dimensions.seerrSeasonWidth.tileScaled()
+                with(LocalDensity.current) {
+                    val available = constraints.maxWidth - 2 * Dimensions.screenPadding.roundToPx()
+                    val gap = Dimensions.inlineSpacing.roundToPx()
+                    ((available + gap) / (tileWidth.roundToPx() + gap)).coerceAtLeast(1)
+                }
+            } else {
+                null
+            }
+        SeerrDetailBody(state, onIntent, session, columns)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SeerrDetailBody(
+    state: SeerrDetailUi,
+    onIntent: (SeerrIntent) -> Unit,
+    session: Session,
+    columns: Int?,
 ) {
     val requestFocus = remember { FocusRequester() }
     val libraryFocus = remember { FocusRequester() }
@@ -190,27 +224,54 @@ fun SeerrDetailContent(
             .distinctUntilChanged()
             .collect { onIntent(SeerrIntent.RememberScroll(true, it)) }
     }
-    LaunchedEffect(state.focusRevision, state.loading) {
-        if (state.focusRevision > 0 && !state.loading && !state.reviewVisible && state.focusedId?.startsWith("season:") == true) {
-            val slot =
-                1 + (if (recoveryVisible) 1 else 0) +
-                    (if (state.error != null || state.notice != null) 1 else 0) + 1 +
-                    (if (state.option?.blockedBy != null) 1 else 0) + 1
-            if (scroll.layoutInfo.visibleItemsInfo.none { it.key == "season-controls" }) scroll.scrollToItem(slot)
-        }
-    }
     val content = Modifier.widthIn(max = Dimensions.adaptiveContentMaxWidth).fillMaxWidth().padding(horizontal = Dimensions.screenPadding)
     val detail = state.detail
-    val showTmdbCredits = LocalDemoPresentation.current != null
+    val showTmdbCredits = LocalDemoPresentation.current != null && detail != null
+    val statusVisible = state.loading || state.error != null || state.notice != null
+    val blockedBy = state.option?.blockedBy
+    val hasSeasons = detail?.media?.key?.type == SeerrMediaType.Tv && state.seasons.isNotEmpty()
+    val quotaExceeded =
+        detail != null &&
+            !detail.quota.allows(if (detail.media.key.type == SeerrMediaType.Movie) 1 else state.selectedSeasons.size) &&
+            detail.quota.kind == SeerrQuotaKind.Limited &&
+            state.selectedSeasons.isNotEmpty()
+    val hasCast = !detail?.cast.isNullOrEmpty()
+    val hasSimilar = state.related.phase != SeerrRelatedPhase.Ready || state.related.rows.isNotEmpty()
+    // Hero and facts are the two fixed items before the season heading.
+    val prefix = 2 + listOf(recoveryVisible, statusVisible, blockedBy != null).count { it }
+    val seasonRows =
+        when {
+            !hasSeasons -> 0
+            columns == null -> 1
+            else -> 1 + state.seasons.lastIndex / columns
+        }
+    val castSlot = prefix + seasonRows + listOf(hasSeasons, quotaExceeded, state.uncertain).count { it }
+    val similarSlot = castSlot + if (hasCast) 1 else 0
+    val seasonScroll = rememberLazyListState(state.seasonScroll.index, state.seasonScroll.offset)
+    val castScroll = rememberLazyListState(state.castScroll.index, state.castScroll.offset)
+    val similarScroll = rememberLazyListState(state.related.scroll.index, state.related.scroll.offset)
+    val restore =
+        rememberDetailRestore(
+            state,
+            scroll,
+            columns,
+            seasonScroll,
+            if (hasSeasons) prefix + 1 else null,
+            castScroll,
+            if (hasCast) castSlot else null,
+            similarScroll,
+            if (hasSimilar) similarSlot else null,
+        )
+    // Each section supplies its own trailing gap so wrapped rows can use a smaller one.
+    val bottom = if (showTmdbCredits) Dimensions.screenPadding else Dimensions.screenPadding - Dimensions.formSpacing
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         state = scroll,
-        contentPadding = PaddingValues(bottom = Dimensions.screenPadding),
+        contentPadding = PaddingValues(bottom = bottom),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(Dimensions.formSpacing),
     ) {
         if (detail != null) {
-            item(key = "hero", contentType = "hero") {
+            detailItem(key = "hero", contentType = "hero") {
                 SeerrDetailHero(
                     detail,
                     { if (!state.submitting) onIntent(SeerrIntent.Back) },
@@ -266,7 +327,7 @@ fun SeerrDetailContent(
             }
         }
         if (recoveryVisible) {
-            item(key = "recovery", contentType = "actions") {
+            detailItem(key = "recovery", contentType = "actions") {
                 FlowRow(modifier = content, horizontalArrangement = Arrangement.spacedBy(Dimensions.inlineSpacing)) {
                     if (detail == null) TextButton(onClick = { onIntent(SeerrIntent.Back) }) { Text(stringResource(Res.string.seerr_back)) }
                     if (recoveryEnabled) {
@@ -283,8 +344,8 @@ fun SeerrDetailContent(
                 }
             }
         }
-        if (state.loading || state.error != null || state.notice != null) {
-            item(key = "status", contentType = "status") {
+        if (statusVisible) {
+            detailItem(key = "status", contentType = "status") {
                 Column(content, verticalArrangement = Arrangement.spacedBy(Dimensions.contentSpacing)) {
                     if (state.loading) Text(stringResource(Res.string.seerr_loading))
                     state.error?.let { Text(seerrErrorText(it), color = MaterialTheme.colorScheme.error) }
@@ -305,7 +366,7 @@ fun SeerrDetailContent(
             }
         }
         if (detail != null) {
-            item(key = "facts", contentType = "metadata") {
+            detailItem(key = "facts", contentType = "metadata") {
                 FlowRow(
                     content,
                     horizontalArrangement = Arrangement.spacedBy(Dimensions.inlineSpacing),
@@ -326,24 +387,42 @@ fun SeerrDetailContent(
                     }
                 }
             }
-            state.option?.blockedBy?.let { error -> item { Text(seerrErrorText(error), modifier = content) } }
-            if (detail.media.key.type == SeerrMediaType.Tv && state.seasons.isNotEmpty()) {
-                item {
+            blockedBy?.let { error -> detailItem("blocked", "status") { Text(seerrErrorText(error), modifier = content) } }
+            if (hasSeasons) {
+                detailItem("season-heading", "heading") {
                     FlowRow(content, horizontalArrangement = Arrangement.spacedBy(Dimensions.inlineSpacing)) {
                         Text(stringResource(Res.string.seerr_seasons), style = MaterialTheme.typography.titleMedium)
                         Text(stringResource(Res.string.seerr_choose_season))
                     }
                 }
-                item(key = "season-controls", contentType = "seasons") { SeerrSeasonsContent(state, onIntent) }
+                if (columns == null) {
+                    detailItem("season-controls", "seasons") { SeerrSeasonsContent(state, onIntent, seasonScroll, restore) }
+                } else {
+                    items(
+                        count = seasonRows,
+                        key = { state.seasons[it * columns].season.number },
+                        contentType = { "season-row" },
+                    ) { row ->
+                        val start = row * columns
+                        val end = minOf(start + columns, state.seasons.size)
+                        val gap = if (end == state.seasons.size) Dimensions.formSpacing else Dimensions.contentSpacing
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = Dimensions.screenPadding).padding(bottom = gap),
+                            horizontalArrangement = Arrangement.spacedBy(Dimensions.inlineSpacing),
+                        ) {
+                            for (index in start until end) {
+                                val season = state.seasons[index]
+                                key(season.season.number) { SeasonTile(season, state.reviewEnabled, onIntent, restore) }
+                            }
+                        }
+                    }
+                }
             }
-            if (!detail.quota.allows(if (detail.media.key.type == SeerrMediaType.Movie) 1 else state.selectedSeasons.size) &&
-                detail.quota.kind == SeerrQuotaKind.Limited &&
-                state.selectedSeasons.isNotEmpty()
-            ) {
-                item { Text(stringResource(Res.string.seerr_quota_exceeded), modifier = content) }
+            if (quotaExceeded) {
+                detailItem("quota", "status") { Text(stringResource(Res.string.seerr_quota_exceeded), modifier = content) }
             }
             if (state.uncertain) {
-                item {
+                detailItem("uncertain", "actions") {
                     Column(content, verticalArrangement = Arrangement.spacedBy(Dimensions.contentSpacing)) {
                         Text(stringResource(Res.string.seerr_uncertain))
                         Button(enabled = !state.loading && !state.reconciling && !state.submitting, onClick = {
@@ -352,11 +431,10 @@ fun SeerrDetailContent(
                     }
                 }
             }
-            if (detail.cast.isNotEmpty()) {
-                item(key = "cast", contentType = "ribbon") {
+            if (hasCast) {
+                detailItem(key = "cast", contentType = "ribbon") {
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(DetailDimens.detailShelfTitleGap)) {
                         Text(stringResource(Res.string.seerr_cast), modifier = content, style = MaterialTheme.typography.titleLarge)
-                        val castScroll = rememberLazyListState(state.castScroll.index, state.castScroll.offset)
                         LaunchedEffect(castScroll) {
                             snapshotFlow {
                                 if (castScroll.isScrollInProgress) return@snapshotFlow null
@@ -376,11 +454,6 @@ fun SeerrDetailContent(
                         ) {
                             itemsIndexed(detail.cast, key = { index, member -> "cast:$index:${member.id}" }) { index, member ->
                                 val id = "cast:$index:${member.id}"
-                                val requester = remember(id) { FocusRequester() }
-                                val restoreId = remember { state.focusedId }
-                                LaunchedEffect(state.loading) {
-                                    if (!state.loading && restoreId == id) requester.requestFocusSafely()
-                                }
                                 PersonCard(
                                     member.name,
                                     member.character,
@@ -405,7 +478,7 @@ fun SeerrDetailContent(
                                         }
                                     },
                                     focusModifier =
-                                        Modifier.focusRequester(requester).onFocusChanged {
+                                        restore.modifierFor(id).onFocusChanged {
                                             if (it.isFocused) onIntent(SeerrIntent.Focused(id))
                                         },
                                     artwork =
@@ -425,15 +498,13 @@ fun SeerrDetailContent(
                     }
                 }
             }
-            if (state.related.phase != SeerrRelatedPhase.Ready ||
-                state.related.rows.isNotEmpty()
-            ) {
-                item(key = "similar", contentType = "ribbon") {
-                    SeerrSimilarContent(state, session, scroll, onIntent)
+            if (hasSimilar) {
+                detailItem(key = "similar", contentType = "ribbon") {
+                    SeerrSimilarContent(state, session, scroll, onIntent, similarScroll, restore)
                 }
             }
         }
-        tmdbCredits(showTmdbCredits && detail != null, scroll)
+        tmdbCredits(showTmdbCredits, scroll)
     }
     if (state.reviewVisible) {
         AlertDialog(
@@ -633,14 +704,175 @@ fun seerrRequestActionText(
         else -> stringResource(Res.string.seerr_request_seasons, selectedSeasonCount)
     }
 
+private fun LazyListScope.detailItem(
+    key: String,
+    contentType: String,
+    content: @Composable () -> Unit,
+) {
+    item(key = key, contentType = contentType) {
+        content()
+        Spacer(Modifier.height(Dimensions.formSpacing))
+    }
+}
+
+private class DetailRestore(
+    val id: String,
+) {
+    val requester = FocusRequester()
+
+    suspend fun focus(): Boolean {
+        if (requester.requestFocusSafely()) return true
+        // A freshly revealed child can still be awaiting placement in this frame.
+        withFrameNanos { }
+        return requester.requestFocusSafely()
+    }
+}
+
+private fun DetailRestore?.modifierFor(id: String): Modifier =
+    if (this != null && this.id == id) Modifier.focusRequester(requester) else Modifier
+
+private suspend fun LazyListState.reveal(
+    index: Int,
+    key: Any,
+): Boolean {
+    fun visible() = layoutInfo.visibleItemsInfo.any { it.key == key }
+    if (visible()) return true
+    scrollToItem(index)
+    if (!visible()) withFrameNanos { }
+    return visible()
+}
+
+@Composable
+private fun rememberDetailRestore(
+    state: SeerrDetailUi,
+    scroll: LazyListState,
+    columns: Int?,
+    seasonScroll: LazyListState,
+    seasonSlot: Int?,
+    castScroll: LazyListState,
+    castSlot: Int?,
+    similarScroll: LazyListState,
+    similarSlot: Int?,
+): DetailRestore? {
+    // A return recreates the entry. Within it only an explicit revision can start another request.
+    var pending by remember(state.entryId, state.focusRevision) {
+        mutableStateOf(state.focusedId?.takeIf { it.startsWith("season:") || it.startsWith("cast:") || it.startsWith("similar:") })
+    }
+    val savedId = pending
+    // A row keyed by its first season can disappear when a narrower row joins its neighbour.
+    var anchor by remember(scroll) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(scroll, columns) {
+        val number = anchor
+        if (number != null && seasonSlot != null && savedId == null) {
+            val index = state.seasons.indexOfFirst { it.season.number == number }
+            if (index >= 0) {
+                if (columns == null) {
+                    if (scroll.reveal(seasonSlot, "season-controls")) seasonScroll.scrollToItem(index)
+                } else {
+                    val slot = seasonSlot + index / columns
+                    if (scroll.firstVisibleItemIndex != slot) scroll.scrollToItem(slot)
+                }
+            }
+        }
+        snapshotFlow {
+            when (
+                val first =
+                    scroll.layoutInfo.visibleItemsInfo
+                        .firstOrNull()
+                        ?.key
+            ) {
+                is Int -> first
+                "season-controls" ->
+                    seasonScroll.layoutInfo.visibleItemsInfo
+                        .firstOrNull()
+                        ?.key as? Int
+                else -> null
+            }
+        }.collect { anchor = it }
+    }
+    if (savedId == null) return null
+    val cast = state.detail?.cast.orEmpty()
+    val castIndex =
+        remember(savedId, cast) {
+            if (savedId.startsWith("cast:")) {
+                val person = savedId.substringAfterLast(':').toIntOrNull() ?: return@remember null
+                val previous = savedId.substringAfter(':').substringBefore(':').toIntOrNull()
+                previous?.takeIf { cast.getOrNull(it)?.id == person } ?: cast.indexOfFirst { it.id == person }.takeIf { it >= 0 }
+            } else {
+                null
+            }
+        }
+    val id = if (castIndex == null) savedId else "cast:$castIndex:${cast[castIndex].id}"
+    val request = remember(id, state.focusRevision) { DetailRestore(id) }
+    LaunchedEffect(
+        request,
+        state.focusedId,
+        state.loading,
+        state.modalVisible,
+        state.relatedEnabled,
+        state.reviewEnabled,
+        seasonSlot,
+        columns,
+        castSlot,
+        similarSlot,
+        state.seasons,
+        state.related.rows,
+    ) {
+        if (state.focusedId != savedId || state.modalVisible) {
+            pending = null
+            return@LaunchedEffect
+        }
+        if (state.loading) return@LaunchedEffect
+        val revealed =
+            when {
+                id.startsWith("season:") && seasonSlot != null && state.reviewEnabled -> {
+                    val number = id.substringAfter(':').toIntOrNull()
+                    val index = state.seasons.indexOfFirst { it.season.number == number }
+                    when {
+                        index < 0 -> null
+                        columns == null ->
+                            scroll.reveal(seasonSlot, "season-controls") &&
+                                seasonScroll.reveal(index, state.seasons[index].season.number)
+                        else -> {
+                            val row = index / columns
+                            scroll.reveal(seasonSlot + row, state.seasons[row * columns].season.number)
+                        }
+                    }
+                }
+                // Retained Cast cards can receive focus after a failed refresh even when opening them is disabled.
+                castIndex != null && castSlot != null -> scroll.reveal(castSlot, "cast") && castScroll.reveal(castIndex, id)
+                id.startsWith("similar:") && similarSlot != null && state.relatedEnabled -> {
+                    val relatedId = id.substringAfter(':')
+                    val index = state.related.rows.indexOfFirst { it.id == relatedId }
+                    if (index < 0) null else scroll.reveal(similarSlot, "similar") && similarScroll.reveal(index, relatedId)
+                }
+                else -> null
+            }
+        if (revealed == null || (revealed && request.focus())) {
+            pending = null
+            return@LaunchedEffect
+        }
+        // A layout change can retry the pending request. Scrolling supersedes it without polling frames.
+        snapshotFlow {
+            scroll.isScrollInProgress ||
+                seasonScroll.isScrollInProgress ||
+                castScroll.isScrollInProgress ||
+                similarScroll.isScrollInProgress
+        }.first { it }
+        pending = null
+    }
+    return request
+}
+
 @Composable
 private fun SeerrSimilarContent(
     state: SeerrDetailUi,
     session: Session,
     mainScroll: LazyListState,
     onIntent: (SeerrIntent) -> Unit,
+    scroll: LazyListState,
+    restore: DetailRestore?,
 ) {
-    val scroll = rememberLazyListState(state.related.scroll.index, state.related.scroll.offset)
     LaunchedEffect(scroll) {
         snapshotFlow {
             if (scroll.isScrollInProgress) return@snapshotFlow null
@@ -686,17 +918,12 @@ private fun SeerrSimilarContent(
             horizontalArrangement = Arrangement.spacedBy(Dimensions.cardSpacing),
         ) {
             items(state.related.rows, key = { it.id }, contentType = { "poster" }) { row ->
-                val requester = remember(row.id) { FocusRequester() }
-                val restoreId = remember { state.focusedId }
-                LaunchedEffect(state.loading, restoreId) {
-                    if (!state.loading && restoreId == "similar:${row.id}") requester.requestFocusSafely()
-                }
                 MediaCard(
                     item = row.card.copy(title = row.media.title ?: stringResource(Res.string.seerr_untitled)),
                     session = session,
                     modifier =
-                        Modifier
-                            .focusRequester(requester)
+                        restore
+                            .modifierFor("similar:${row.id}")
                             .focusProperties { canFocus = state.relatedEnabled }
                             .alpha(if (state.relatedEnabled) 1f else 0.5f)
                             .semantics { if (!state.relatedEnabled) disabled() }
@@ -722,73 +949,58 @@ private fun SeerrSimilarContent(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SeerrSeasonsContent(
     state: SeerrDetailUi,
     onIntent: (SeerrIntent) -> Unit,
+    scroll: LazyListState,
+    restore: DetailRestore?,
 ) {
-    val tile: @Composable (SeerrSeasonUi) -> Unit = { season ->
-        Column(
-            Modifier.width(Dimensions.seerrSeasonWidth.tileScaled()),
-            verticalArrangement = Arrangement.spacedBy(Dimensions.labelGlyphSpacing),
-        ) {
-            val requester = remember(season.season.number) { FocusRequester() }
-            LaunchedEffect(state.focusRevision, state.loading) {
-                if (!state.reviewVisible &&
-                    !state.loading &&
-                    state.focusedId == "season:${season.season.number}"
-                ) {
-                    requester.requestFocusSafely()
-                }
-            }
-            FocusableBox(
-                onClick = { onIntent(SeerrIntent.ToggleSeason(season.season.number)) },
-                enabled = state.reviewEnabled,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(Dimensions.seerrSeasonArtworkAspectRatio)
-                        .focusRequester(requester)
-                        .onFocusChanged { if (it.isFocused) onIntent(SeerrIntent.Focused("season:${season.season.number}")) },
-                contentDescription = seerrSeasonText(season.season),
-            ) { SeerrSeasonArtwork(season.artworkUrl, season.selected, Modifier.fillMaxSize()) }
-            Text(seerrSeasonText(season.season), style = MaterialTheme.typography.titleMedium)
-            SeerrAvailabilityFact(SeerrQuality.Standard, season.season.standardAvailability)
-            SeerrAvailabilityFact(SeerrQuality.FourK, season.season.fourKAvailability)
+    LaunchedEffect(scroll) {
+        snapshotFlow {
+            if (scroll.isScrollInProgress) return@snapshotFlow null
+            SeerrScrollPosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset)
+        }.filterNotNull()
+            .distinctUntilChanged()
+            .collect { onIntent(SeerrIntent.RememberSeasonScroll(it)) }
+    }
+    LazyRow(
+        state = scroll,
+        contentPadding = PaddingValues(horizontal = Dimensions.screenPadding),
+        horizontalArrangement = Arrangement.spacedBy(Dimensions.inlineSpacing),
+    ) {
+        items(state.seasons, key = { it.season.number }, contentType = { "season" }) {
+            SeasonTile(it, state.reviewEnabled, onIntent, restore)
         }
     }
-    if (LocalWindowWidthTier.current == WindowWidthTier.Compact) {
-        FlowRow(
-            Modifier.fillMaxWidth().padding(horizontal = Dimensions.screenPadding),
-            horizontalArrangement = Arrangement.spacedBy(Dimensions.inlineSpacing),
-            verticalArrangement = Arrangement.spacedBy(Dimensions.contentSpacing),
-        ) {
-            state.seasons.forEach { season -> androidx.compose.runtime.key(season.season.number) { tile(season) } }
-        }
-    } else {
-        val scroll = rememberLazyListState(state.seasonScroll.index, state.seasonScroll.offset)
-        LaunchedEffect(scroll) {
-            snapshotFlow {
-                if (scroll.isScrollInProgress) return@snapshotFlow null
-                SeerrScrollPosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset)
-            }.filterNotNull()
-                .distinctUntilChanged()
-                .collect { onIntent(SeerrIntent.RememberSeasonScroll(it)) }
-        }
-        LaunchedEffect(state.focusRevision, state.loading) {
-            if (state.focusRevision > 0 && !state.loading && !state.reviewVisible) {
-                val index = state.seasons.indexOfFirst { "season:${it.season.number}" == state.focusedId }
-                if (index >= 0 && scroll.layoutInfo.visibleItemsInfo.none { it.index == index }) scroll.scrollToItem(index)
-            }
-        }
-        LazyRow(
-            state = scroll,
-            contentPadding = PaddingValues(horizontal = Dimensions.screenPadding),
-            horizontalArrangement = Arrangement.spacedBy(Dimensions.inlineSpacing),
-        ) {
-            items(state.seasons, key = { it.season.number }, contentType = { "season" }) { tile(it) }
-        }
+}
+
+@Composable
+private fun SeasonTile(
+    season: SeerrSeasonUi,
+    enabled: Boolean,
+    onIntent: (SeerrIntent) -> Unit,
+    restore: DetailRestore?,
+) {
+    val id = "season:${season.season.number}"
+    Column(
+        Modifier.width(Dimensions.seerrSeasonWidth.tileScaled()),
+        verticalArrangement = Arrangement.spacedBy(Dimensions.labelGlyphSpacing),
+    ) {
+        FocusableBox(
+            onClick = { onIntent(SeerrIntent.ToggleSeason(season.season.number)) },
+            enabled = enabled,
+            modifier =
+                restore
+                    .modifierFor(id)
+                    .fillMaxWidth()
+                    .aspectRatio(Dimensions.seerrSeasonArtworkAspectRatio)
+                    .onFocusChanged { if (it.isFocused) onIntent(SeerrIntent.Focused(id)) },
+            contentDescription = seerrSeasonText(season.season),
+        ) { SeerrSeasonArtwork(season.artworkUrl, season.selected, Modifier.fillMaxSize()) }
+        Text(seerrSeasonText(season.season), style = MaterialTheme.typography.titleMedium)
+        SeerrAvailabilityFact(SeerrQuality.Standard, season.season.standardAvailability)
+        SeerrAvailabilityFact(SeerrQuality.FourK, season.season.fourKAvailability)
     }
 }
 

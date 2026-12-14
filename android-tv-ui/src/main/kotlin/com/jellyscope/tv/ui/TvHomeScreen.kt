@@ -9,6 +9,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -69,10 +70,28 @@ internal fun TvHomeScreen(
                 val rowState = state.rowState(row)
                 rowState is RowState.Content && rowState.items.isNotEmpty()
             }
+    val waitingForHero = appsRow != null && heroEnabled && !showHero && HomeRow.entries.any { state.rowState(it) == RowState.Loading }
     val accountKey = "${session.serverId}|${session.userId}"
     var lastFocus by remember(accountKey, viewModel) { mutableStateOf<HomeCardFocus?>(null) }
     var cardHasFocus by remember(accountKey, viewModel) { mutableStateOf(false) }
-    var heroCard by remember(accountKey, viewModel) { mutableStateOf<Pair<MediaCardUi, Boolean>?>(null) }
+    // Snapshot entry restore targets so browsing does not recompose the tree.
+    val initialFocusItemId = remember { restoredFocusItemId }
+    val initialFocusRow = remember { restoredFocusRow }
+    val initialFocusIndex = remember { restoredFocusIndex }
+    val initialFocusViewAll = remember { restoredFocusViewAll }
+
+    // View All has no card of its own. Resolve the last settled identity in the current catalog.
+    var settledRow by rememberSaveable(accountKey) { mutableStateOf<HomeRow?>(null) }
+    var settledId by rememberSaveable(accountKey) { mutableStateOf<String?>(null) }
+    var liveHero by remember(accountKey, viewModel) { mutableStateOf<Pair<MediaCardUi, Boolean>?>(null) }
+    val heroCard by remember(accountKey, viewModel) {
+        derivedStateOf {
+            if (!initialFocusViewAll || liveHero != null) return@derivedStateOf liveHero
+            val row = settledRow ?: return@derivedStateOf null
+            val content = state.rowState(row) as? RowState.Content
+            content?.items?.firstOrNull { it.id == settledId }?.let { it to (row == HomeRow.NextUp) }
+        }
+    }
     val heroItem = heroCard?.first
     val ambientState =
         rememberTvHeroAmbientState(
@@ -130,7 +149,11 @@ internal fun TvHomeScreen(
         snapshotFlow { if (cardHasFocus) currentCard else null }.collectLatest { target ->
             if (target == null) return@collectLatest
             if (heroCard != null) delay(HERO_SETTLE_MS)
-            if (cardHasFocus && currentCard == target) heroCard = target
+            if (cardHasFocus && currentCard == target) {
+                settledRow = lastFocus?.row
+                settledId = target.first.id
+                liveHero = target
+            }
         }
     }
 
@@ -168,12 +191,6 @@ internal fun TvHomeScreen(
         }
     }
 
-    // Snapshot entry restore targets so browsing does not recompose the tree.
-    val initialFocusItemId = remember { restoredFocusItemId }
-    val initialFocusRow = remember { restoredFocusRow }
-    val initialFocusIndex = remember { restoredFocusIndex }
-    val initialFocusViewAll = remember { restoredFocusViewAll }
-
     // Show cached rows immediately, then refresh in the background.
     OnResumeEffect {
         if (refreshOnResume?.invoke() != false) viewModel.accept(HomeIntent.RefreshSilently)
@@ -185,6 +202,7 @@ internal fun TvHomeScreen(
         state = state,
         focusedItem = heroItem,
         showHero = showHero,
+        waitingForHero = waitingForHero,
         restoredFocusItemId = initialFocusItemId,
         restoredFocusRow = initialFocusRow,
         restoredFocusIndex = initialFocusIndex,

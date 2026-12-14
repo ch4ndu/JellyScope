@@ -41,6 +41,11 @@ See the [documentation map](../README.md) and [user guides](../USAGE.md).
 
 ### Related shelf focus
 
+On D-pad entry, vertically center the Cast or Related ribbon, including its
+title. Leave enough space below the last ribbon to center it. Moving between
+cards in the same ribbon keeps the vertical position steady. On return,
+reveal an offscreen ribbon before restoring its card.
+
 Give each rendered non-empty Related shelf a stable D-pad focus and scroll group.
 Traverse them in render order and use the Detail-family dead zone for horizontal
 visibility. Follow the [shared order and four-shelf cap](api-and-caching.md#related-shelves)

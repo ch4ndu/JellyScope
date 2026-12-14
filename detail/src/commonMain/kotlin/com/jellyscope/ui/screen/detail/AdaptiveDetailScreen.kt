@@ -258,13 +258,12 @@ fun AdaptiveDetailContent(
     val listState = rememberLazyListState()
     val hasCast = detail.castAndCrew.isNotEmpty()
     val heroBringIntoViewModifier = rememberScrollIntoViewOnFocusModifier(listState, index = 0, enabled = dpad)
-    val castBringIntoViewModifier = rememberScrollIntoViewOnFocusModifier(listState, index = 1, enabled = dpad)
-    // One bring-into-view hook per possible related shelf (indices follow the
-    // hero -> cast -> related-shelves order used in the D-pad layout below).
     val relatedBaseIndex = if (hasCast) 2 else 1
-    val relatedBringIntoViewModifiers =
-        List(RELATED_GROUP_DISPLAY_LIMIT) { shelf ->
-            rememberScrollIntoViewOnFocusModifier(listState, index = relatedBaseIndex + shelf, enabled = dpad)
+    // Empty groups retain their route identities but occupy no lazy slot.
+    val relatedShelves =
+        remember(detail.relatedGroups) {
+            val count = minOf(detail.relatedGroups.size, RELATED_GROUP_DISPLAY_LIMIT)
+            (0 until count).filter { detail.relatedGroups[it].items.isNotEmpty() }
         }
     val noAutoScrollSpec = rememberNoAutoScrollSpec()
     val horizontalBringIntoViewSpec = rememberDeadZoneCenterPivotBringIntoViewSpec()
@@ -325,6 +324,11 @@ fun AdaptiveDetailContent(
     }
 
     if (dpad) {
+        if (hasCast) RevealRibbonOnRestore(listState, index = 1, focus = castFocus)
+        relatedShelves.forEachIndexed { position, shelf ->
+            RevealRibbonOnRestore(listState, relatedBaseIndex + position, relatedFocuses[shelf])
+        }
+
         LaunchedEffect(detail.itemId) {
             if (castFocus.restorePending() || relatedFocuses.any { focus -> focus.restorePending() }) {
                 return@LaunchedEffect
@@ -342,9 +346,9 @@ fun AdaptiveDetailContent(
             if (!detail.relatedLoading && relatedLoadingHadFocus) {
                 relatedLoadingHadFocus = false
                 delay(RELATED_HANDOFF_DELAY_MS)
-                val lastShelf = detail.relatedGroups.lastIndex.coerceAtMost(relatedFocuses.lastIndex)
+                val lastShelf = relatedShelves.lastOrNull()
                 val landed =
-                    lastShelf >= 0 &&
+                    lastShelf != null &&
                         relatedFocuses[lastShelf].entryRequester.requestFocusSafely()
                 if (!landed) {
                     playRequester.requestFocusSafely()
@@ -424,11 +428,7 @@ fun AdaptiveDetailContent(
                 // related). The hero -> cast gap keeps the full section gap via the
                 // cast item's top padding below.
                 verticalArrangement = Arrangement.spacedBy(DetailDimens.detailSectionGap / 2f),
-                contentPadding =
-                    PaddingValues(
-                        top = DetailDimens.overscanVertical + DetailDimens.heroTopInset,
-                        bottom = DetailDimens.overscanVertical + DetailDimens.rowGap,
-                    ),
+                contentPadding = detailListPadding(listState, dpad && (hasCast || relatedShelves.isNotEmpty())),
             ) {
                 item(key = "hero-actions") {
                     Column(
@@ -489,8 +489,8 @@ fun AdaptiveDetailContent(
                         }
                     }
                 }
-                if (detail.castAndCrew.isNotEmpty()) {
-                    item(key = "cast") {
+                if (hasCast) {
+                    ribbonItem("cast", listState, index = 1) { ribbonModifier ->
                         DetailCastAndCrewShelf(
                             session = session,
                             people = detail.castAndCrew,
@@ -499,28 +499,24 @@ fun AdaptiveDetailContent(
                             castFocus = castFocus,
                             // Restore the full hero -> cast gap (the LazyColumn now
                             // uses half spacing for the tighter shelf rows).
-                            modifier =
-                                Modifier
-                                    .padding(top = DetailDimens.detailSectionGap / 2f)
-                                    .then(castBringIntoViewModifier),
+                            modifier = ribbonModifier.padding(top = DetailDimens.detailSectionGap / 2f),
                         )
                     }
                 }
-                val shownRelatedGroups = detail.relatedGroups.take(RELATED_GROUP_DISPLAY_LIMIT)
-                shownRelatedGroups.forEachIndexed { shelf, group ->
-                    if (group.items.isNotEmpty()) {
-                        item(key = "related-${group.kind}-${group.label.orEmpty()}") {
-                            AdaptiveRelatedShelf(
-                                session = session,
-                                title = relatedGroupTitle(group.kind, group.label),
-                                items = group.items,
-                                horizontalBringIntoViewSpec = horizontalBringIntoViewSpec,
-                                onRelatedItemSelected = onRelatedItemSelected,
-                                onPlayRelatedDirect = onPlayRelatedDirect,
-                                relatedFocus = relatedFocuses[shelf],
-                                modifier = relatedBringIntoViewModifiers[shelf],
-                            )
-                        }
+                relatedShelves.forEachIndexed { position, shelf ->
+                    val group = detail.relatedGroups[shelf]
+                    val key = "related-${group.kind}-${group.label.orEmpty()}"
+                    ribbonItem(key, listState, relatedBaseIndex + position) { ribbonModifier ->
+                        AdaptiveRelatedShelf(
+                            session = session,
+                            title = relatedGroupTitle(group.kind, group.label),
+                            items = group.items,
+                            horizontalBringIntoViewSpec = horizontalBringIntoViewSpec,
+                            onRelatedItemSelected = onRelatedItemSelected,
+                            onPlayRelatedDirect = onPlayRelatedDirect,
+                            relatedFocus = relatedFocuses[shelf],
+                            modifier = ribbonModifier,
+                        )
                     }
                 }
                 // Trailing loading indicator: visible while ANY related shelf is still
@@ -528,12 +524,12 @@ fun AdaptiveDetailContent(
                 if (detail.relatedLoading) {
                     item(key = "related-loading") {
                         AdaptiveRelatedLoadingShelf(
-                            showTitle = shownRelatedGroups.isEmpty(),
+                            showTitle = relatedShelves.isEmpty(),
                             onFocusChanged = { hasFocus -> relatedLoadingHadFocus = hasFocus },
                             modifier =
                                 rememberScrollIntoViewOnFocusModifier(
                                     listState,
-                                    index = relatedBaseIndex + shownRelatedGroups.size,
+                                    index = relatedBaseIndex + relatedShelves.size,
                                     enabled = dpad,
                                 ),
                         )

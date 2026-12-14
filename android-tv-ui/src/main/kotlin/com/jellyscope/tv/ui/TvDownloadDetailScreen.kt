@@ -14,9 +14,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -51,6 +52,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -68,6 +70,7 @@ import com.jellyscope.core.domain.model.OfflineTrackSnapshot
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.model.accountIdentity
 import com.jellyscope.core.domain.playback.formatBitrateMbps
+import com.jellyscope.tv.ui.focus.LocalTvFocusCoordinator
 import com.jellyscope.tv.ui.focus.TvFocusTargetKind
 import com.jellyscope.tv.ui.focus.TvFocusTrapEffect
 import com.jellyscope.tv.ui.focus.rememberChildRequester
@@ -197,12 +200,14 @@ private fun TvDownloadDetailContent(
     val scope = rememberTvFocusScopeNode(listOf("downloads", "detail", record.downloadId.value))
     val actions = tvDownloadDetailActions(record, busy, artifactLeased)
     val actionFocusKeys = actions.map { option -> tvDownloadDetailFocusKey(record.downloadId, option.action.name) }
-    val semanticFocusKeys = actionFocusKeys
     val semanticIndexByFocusKey =
         remember(actionFocusKeys) {
             actionFocusKeys.withIndex().associate { (index, key) -> key to index }
         }
-    val listState = rememberScrollState()
+    val listState = rememberLazyListState()
+    val coordinator = requireNotNull(LocalTvFocusCoordinator.current)
+    val entry = remember(coordinator) { coordinator.activeRouteEntryId }
+    var attachedActionKeys by remember(scope) { mutableStateOf<List<String>?>(null) }
     val scrollScope = rememberCoroutineScope()
     val currentActionFocusKeys by rememberUpdatedState(actionFocusKeys)
     val restoreRequest = scope.restoreRequest()
@@ -212,32 +217,41 @@ private fun TvDownloadDetailContent(
     LaunchedEffect(hostedRail.visible, hostedRail.contentRegistrationKey, scope) {
         hostedRail.setContentRightFocusRequester(hostedRail.contentRegistrationKey, null)
         hostedRail.setContentRightFocusAction(hostedRail.contentRegistrationKey) {
-            scope.requestEntry(currentActionFocusKeys)
+            attachedActionKeys == currentActionFocusKeys && scope.requestEntry(currentActionFocusKeys)
         }
     }
+    LaunchedEffect(scope) {
+        // A restored list can start among the chapters, before the action item can pin itself.
+        if (attachedActionKeys == null && listState.firstVisibleItemIndex > 0) listState.scrollToItem(0)
+    }
+    val canFocus =
+        attachedActionKeys == actionFocusKeys &&
+            coordinator.activeRouteEntryId == entry &&
+            !coordinator.focusTrapActive &&
+            !hostedRail.railHasFocus
     LaunchedEffect(
-        restoreRequest,
-        semanticFocusKeys,
+        canFocus,
+        coordinator.pendingRestore,
+        actionFocusKeys,
         hostedRail.contentAutofocusSuppressed,
         initialContentFocusCompleted,
+        focusedKey,
     ) {
+        if (!canFocus) return@LaunchedEffect
+        val previousKey = focusedKey
         when {
             restoreRequest != null ->
                 scope.restoreFocus(
                     request = restoreRequest,
-                    semanticKeys = semanticFocusKeys,
+                    semanticKeys = actionFocusKeys,
                     lazySlotIndex = { 0 },
-                    revealCentered = { listState.scrollTo(0) },
+                    revealCentered = { listState.scrollToItem(it) },
                 )
+            coordinator.pendingRestore != null -> Unit
+            previousKey != null && previousKey !in actionFocusKeys -> scope.requestEntry(actionFocusKeys)
             !hostedRail.contentAutofocusSuppressed && !initialContentFocusCompleted -> {
                 initialContentFocusCompleted = scope.requestEntry(actionFocusKeys)
             }
-        }
-    }
-    LaunchedEffect(focusedKey, semanticFocusKeys, hostedRail.railHasFocus) {
-        val previousKey = focusedKey ?: return@LaunchedEffect
-        if (!hostedRail.railHasFocus && previousKey !in semanticFocusKeys) {
-            scope.requestEntry(actionFocusKeys)
         }
     }
     BackHandler {
@@ -263,7 +277,8 @@ private fun TvDownloadDetailContent(
                     },
             contentScale = ContentScale.Crop,
         )
-        Column(
+        LazyColumn(
+            state = listState,
             modifier =
                 Modifier
                     .fillMaxSize()
@@ -279,120 +294,146 @@ private fun TvDownloadDetailContent(
                         if (direction != 0) {
                             if (canScroll && event.type == KeyEventType.KeyDown) {
                                 scrollScope.launch {
-                                    listState.scrollBy(direction * listState.viewportSize / 3f)
+                                    listState.scrollBy(direction * listState.layoutInfo.viewportSize.height / 3f)
                                 }
                             }
                             true
                         } else {
                             false
                         }
-                    }.verticalScroll(listState)
-                    .padding(
-                        start = if (hostedRail.visible) TvDimens.drawerContentStartPadding else TvDimens.overscanHorizontal,
-                        top = TvDimens.overscanVertical + TvDimens.heroTopInset,
-                        end = TvDimens.overscanHorizontal,
-                        bottom = TvDimens.overscanVertical,
-                    ),
-            verticalArrangement = Arrangement.spacedBy(TvDimens.itemGap),
+                    },
+            contentPadding =
+                PaddingValues(
+                    start = if (hostedRail.visible) TvDimens.drawerContentStartPadding else TvDimens.overscanHorizontal,
+                    top = TvDimens.overscanVertical + TvDimens.heroTopInset,
+                    end = TvDimens.overscanHorizontal,
+                    bottom = TvDimens.overscanVertical,
+                ),
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(TvDimens.detailSectionGap),
-            ) {
-                TvDownloadDetailHero(session, detail, viewModel)
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(TvDimens.detailMetaGap),
-                    verticalAlignment = Alignment.CenterVertically,
+            item(key = "download-detail:${record.downloadId.value}:actions", contentType = "actions") {
+                // Up/Down events still travel through the focused action while reading distant facts.
+                val container = LocalPinnableContainer.current
+                DisposableEffect(container, scope, actionFocusKeys) {
+                    val pin = container?.pin()
+                    attachedActionKeys = actionFocusKeys
+                    onDispose {
+                        attachedActionKeys = null
+                        pin?.release()
+                    }
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(TvDimens.detailSectionGap),
                 ) {
-                    actions.forEach { option ->
-                        val focusKey = tvDownloadDetailFocusKey(record.downloadId, option.action.name)
-                        val requester = scope.rememberChildRequester(focusKey)
-                        TvFocusableBox(
-                            onClick = {
-                                when (option.action) {
-                                    TvDownloadDetailAction.Play -> onPlayOffline(record, false)
-                                    TvDownloadDetailAction.Restart -> onPlayOffline(record, true)
-                                    TvDownloadDetailAction.Pause -> viewModel.accept(DownloadsIntent.Pause(record.downloadId.value))
-                                    TvDownloadDetailAction.ResumeTransfer ->
-                                        viewModel.accept(
-                                            DownloadsIntent.Resume(record.downloadId.value),
-                                        )
-                                    TvDownloadDetailAction.Retry -> viewModel.accept(DownloadsIntent.Retry(record.downloadId.value))
-                                    TvDownloadDetailAction.Cancel -> onRequestCancel()
-                                    TvDownloadDetailAction.Delete -> onRequestDelete()
-                                }
-                            },
-                            enabled = option.enabled,
-                            focusableWhenDisabled = true,
-                            modifier =
-                                Modifier
-                                    .height(ChromeDimens.detailActionHeight)
-                                    .focusRequester(requester)
-                                    .onFocusChanged { focus ->
-                                        if (focus.isFocused) {
-                                            focusedKey = focusKey
-                                            initialContentFocusCompleted = true
-                                            scope.onChildFocused(
-                                                key = focusKey,
-                                                kind = TvFocusTargetKind.Action,
-                                                semanticIndex = semanticIndexByFocusKey.getValue(focusKey),
+                    TvDownloadDetailHero(session, detail, viewModel)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(TvDimens.detailMetaGap),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        actions.forEach { option ->
+                            val focusKey = tvDownloadDetailFocusKey(record.downloadId, option.action.name)
+                            val requester = scope.rememberChildRequester(focusKey)
+                            TvFocusableBox(
+                                onClick = {
+                                    when (option.action) {
+                                        TvDownloadDetailAction.Play -> onPlayOffline(record, false)
+                                        TvDownloadDetailAction.Restart -> onPlayOffline(record, true)
+                                        TvDownloadDetailAction.Pause -> viewModel.accept(DownloadsIntent.Pause(record.downloadId.value))
+                                        TvDownloadDetailAction.ResumeTransfer ->
+                                            viewModel.accept(
+                                                DownloadsIntent.Resume(record.downloadId.value),
                                             )
-                                        }
-                                    },
-                            contentDescription = stringResource(tvDownloadDetailActionResource(option.action, record)),
-                            contentAlignment = Alignment.Center,
-                            focusedScale = 1f,
-                            backgroundColor = LocalJellyfinPalette.current.surfaceRaised,
-                            focusedBackgroundColor = Color.White,
-                            focusedBorderColor = Color.White,
-                            shape = RoundedCornerShape(percent = 50),
-                            contentPadding = PaddingValues(ChromeDimens.buttonHorizontalPadding, ChromeDimens.buttonVerticalPadding),
-                        ) { focused ->
-                            val foreground =
-                                if (focused) LocalJellyfinPalette.current.onFocusedLight else LocalJellyfinPalette.current.textPrimary
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(TvDimens.detailIconLabelGap),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    imageVector =
-                                        when (option.action) {
-                                            TvDownloadDetailAction.Play, TvDownloadDetailAction.ResumeTransfer -> TvIcons.Play
-                                            TvDownloadDetailAction.Restart -> TvIcons.Restart
-                                            TvDownloadDetailAction.Pause -> TvIcons.Pause
-                                            TvDownloadDetailAction.Retry -> Icons.Default.Refresh
-                                            TvDownloadDetailAction.Cancel -> Icons.Default.Close
-                                            TvDownloadDetailAction.Delete -> Icons.Default.Delete
+                                        TvDownloadDetailAction.Retry -> viewModel.accept(DownloadsIntent.Retry(record.downloadId.value))
+                                        TvDownloadDetailAction.Cancel -> onRequestCancel()
+                                        TvDownloadDetailAction.Delete -> onRequestDelete()
+                                    }
+                                },
+                                enabled = option.enabled,
+                                focusableWhenDisabled = true,
+                                modifier =
+                                    Modifier
+                                        .height(ChromeDimens.detailActionHeight)
+                                        .focusRequester(requester)
+                                        .onFocusChanged { focus ->
+                                            if (focus.isFocused) {
+                                                focusedKey = focusKey
+                                                initialContentFocusCompleted = true
+                                                scope.onChildFocused(
+                                                    key = focusKey,
+                                                    kind = TvFocusTargetKind.Action,
+                                                    semanticIndex = semanticIndexByFocusKey.getValue(focusKey),
+                                                )
+                                            }
                                         },
-                                    contentDescription = null,
-                                    tint = foreground,
-                                    modifier = Modifier.size(ChromeDimens.detailActionIconSize),
-                                )
-                                TvText(
-                                    text = stringResource(tvDownloadDetailActionResource(option.action, record)),
-                                    style = TvBodyStyle,
-                                    color = foreground,
-                                    maxLines = 1,
-                                )
+                                contentDescription = stringResource(tvDownloadDetailActionResource(option.action, record)),
+                                contentAlignment = Alignment.Center,
+                                focusedScale = 1f,
+                                backgroundColor = LocalJellyfinPalette.current.surfaceRaised,
+                                focusedBackgroundColor = Color.White,
+                                focusedBorderColor = Color.White,
+                                shape = RoundedCornerShape(percent = 50),
+                                contentPadding = PaddingValues(ChromeDimens.buttonHorizontalPadding, ChromeDimens.buttonVerticalPadding),
+                            ) { focused ->
+                                val foreground =
+                                    if (focused) LocalJellyfinPalette.current.onFocusedLight else LocalJellyfinPalette.current.textPrimary
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(TvDimens.detailIconLabelGap),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector =
+                                            when (option.action) {
+                                                TvDownloadDetailAction.Play, TvDownloadDetailAction.ResumeTransfer -> TvIcons.Play
+                                                TvDownloadDetailAction.Restart -> TvIcons.Restart
+                                                TvDownloadDetailAction.Pause -> TvIcons.Pause
+                                                TvDownloadDetailAction.Retry -> Icons.Default.Refresh
+                                                TvDownloadDetailAction.Cancel -> Icons.Default.Close
+                                                TvDownloadDetailAction.Delete -> Icons.Default.Delete
+                                            },
+                                        contentDescription = null,
+                                        tint = foreground,
+                                        modifier = Modifier.size(ChromeDimens.detailActionIconSize),
+                                    )
+                                    TvText(
+                                        text = stringResource(tvDownloadDetailActionResource(option.action, record)),
+                                        style = TvBodyStyle,
+                                        color = foreground,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                     }
+                    TvDownloadDetailState(detail, commandError)
                 }
-                TvDownloadDetailState(detail, commandError)
             }
-            TvDownloadDetailMetadata(detail)
+            item(key = "download-detail:metadata", contentType = "metadata") {
+                Box(Modifier.padding(top = TvDimens.itemGap)) { TvDownloadDetailMetadata(detail) }
+            }
             if (detail.hasDownloadTrackFacts()) {
-                TvDownloadTrackFacts(detail)
+                item(key = "download-detail:tracks", contentType = "tracks") {
+                    Box(Modifier.padding(top = TvDimens.itemGap)) { TvDownloadTrackFacts(detail) }
+                }
             }
             if (detail.chapters.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(TvDimens.settingsValueGap)) {
-                    TvText(stringResource(R.string.tv_downloads_detail_chapters), style = TvTitleStyle, maxLines = 1)
-                    detail.chapters.forEachIndexed { index, chapter ->
-                        TvDetailFact(
-                            label = null,
-                            value = "${chapter.name.ifBlank { (index + 1).toString() }} · ${formatDuration(chapter.startMs)}",
-                        )
-                    }
+                item(key = "download-detail:chapters", contentType = "chapter-heading") {
+                    TvText(
+                        text = stringResource(R.string.tv_downloads_detail_chapters),
+                        modifier = Modifier.padding(top = TvDimens.itemGap),
+                        style = TvTitleStyle,
+                        maxLines = 1,
+                    )
+                }
+                itemsIndexed(
+                    items = detail.chapters,
+                    key = { index, _ -> "download-detail:${record.downloadId.value}:chapter:$index" },
+                    contentType = { _, _ -> "chapter" },
+                ) { index, chapter ->
+                    TvText(
+                        text = "${chapter.name.ifBlank { (index + 1).toString() }} · ${formatDuration(chapter.startMs)}",
+                        modifier = Modifier.padding(top = TvDimens.settingsValueGap),
+                        style = TvBodyStyle,
+                    )
                 }
             }
         }

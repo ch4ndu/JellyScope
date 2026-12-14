@@ -13,10 +13,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -24,7 +27,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,8 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
@@ -44,6 +45,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import com.jellyscope.core.domain.model.Session
+import com.jellyscope.tv.ui.focus.TvFocusPath
+import com.jellyscope.tv.ui.focus.TvFocusScopeNode
 import com.jellyscope.tv.ui.focus.TvFocusTargetKind
 import com.jellyscope.tv.ui.focus.rememberChildRequester
 import com.jellyscope.tv.ui.focus.rememberTvFocusScopeNode
@@ -51,7 +54,6 @@ import com.jellyscope.tv.ui.focus.tvFocusScope
 import com.jellyscope.ui.component.MediaCardUi
 import com.jellyscope.ui.focus.rememberRestoreAwareBringIntoViewSpec
 import com.jellyscope.ui.screen.find.FindResultTab
-import com.jellyscope.ui.screen.find.FindResultsUi
 import com.jellyscope.ui.screen.find.FindUiState
 import com.jellyscope.ui.screen.find.PersonUi
 import com.jellyscope.ui.screen.find.findResultTabsInOrder
@@ -61,128 +63,6 @@ import com.jellyscope.ui.component.AdaptiveSpinner as TvSpinner
 import com.jellyscope.ui.component.DetailBodyStyle as TvBodyStyle
 import com.jellyscope.ui.component.DetailText as TvText
 import com.jellyscope.ui.component.DetailTitleStyle as TvTitleStyle
-
-@Composable
-internal fun TvFindResultsPane(
-    session: Session,
-    state: FindUiState,
-    resultsFocusRequester: FocusRequester,
-    contentStartPadding: Dp,
-    onRecentSelected: (String) -> Unit,
-    onClearRecentSearches: () -> Unit,
-    onPersonSelected: (PersonUi) -> Unit,
-    onResultTabSelected: (FindResultTab) -> Unit,
-    onRetry: () -> Unit,
-    onItemSelected: (MediaCardUi) -> Unit,
-    onItemPlayDirect: (MediaCardUi) -> Unit,
-    onMediaFocused: (MediaCardUi) -> Unit,
-) {
-    if (state.queryText.isBlank() && state.recentSearches.isNotEmpty()) {
-        TvFindChipSection(
-            title = stringResource(R.string.tv_find_recent_searches),
-            contentStartPadding = contentStartPadding,
-        ) {
-            items(
-                items = state.recentSearches,
-                key = { search -> "find:history:query:$search" },
-            ) { search ->
-                TvFindChip(
-                    label = search,
-                    selected = false,
-                    onClick = { onRecentSelected(search) },
-                )
-            }
-            item(key = "find:history:control:clear") {
-                TvFindChip(
-                    label = stringResource(R.string.tv_find_clear_recent_searches),
-                    selected = false,
-                    onClick = onClearRecentSearches,
-                )
-            }
-        }
-    }
-    if (state.personSuggestions.isNotEmpty()) {
-        TvFindPersonSection(
-            people = state.personSuggestions,
-            contentStartPadding = contentStartPadding,
-            onPersonSelected = onPersonSelected,
-        )
-    }
-    if (state.isSearching) {
-        Row(
-            modifier =
-                Modifier.padding(
-                    start = contentStartPadding,
-                    end = TvDimens.overscanHorizontal,
-                ),
-            horizontalArrangement = Arrangement.spacedBy(TvDimens.itemGap),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TvSpinner(size = TvDimens.playerIconSize)
-            TvText(
-                text = stringResource(R.string.tv_find_loading),
-                color = LocalJellyfinPalette.current.textSecondary,
-            )
-        }
-    }
-    if (state.error) {
-        Row(
-            modifier =
-                Modifier.padding(
-                    start = contentStartPadding,
-                    end = TvDimens.overscanHorizontal,
-                ),
-            horizontalArrangement = Arrangement.spacedBy(TvDimens.itemGap),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TvText(
-                text = stringResource(R.string.tv_find_error),
-                color = LocalJellyfinPalette.current.error,
-            )
-            TvButton(
-                text = stringResource(R.string.tv_retry),
-                onClick = onRetry,
-            )
-        }
-    }
-    if (!state.groupedResults.isEmpty) {
-        TvFindTabs(
-            selected = state.selectedResultTab,
-            contentStartPadding = contentStartPadding,
-            onResultTabSelected = onResultTabSelected,
-        )
-        TvFindResultSections(
-            session = session,
-            selectedTab = state.selectedResultTab,
-            results = state.groupedResults,
-            resultsFocusRequester = resultsFocusRequester,
-            contentStartPadding = contentStartPadding,
-            onItemSelected = onItemSelected,
-            onItemPlayDirect = onItemPlayDirect,
-            onMediaFocused = onMediaFocused,
-        )
-    } else if (!state.isSearching && !state.error && state.hasActiveFindUi()) {
-        TvText(
-            text = stringResource(R.string.tv_find_empty),
-            color = LocalJellyfinPalette.current.textSecondary,
-            modifier =
-                Modifier.padding(
-                    start = contentStartPadding,
-                    end = TvDimens.overscanHorizontal,
-                ),
-        )
-    } else if (state.queryText.isBlank() && state.recentSearches.isEmpty()) {
-        TvText(
-            text = stringResource(R.string.tv_find_prompt),
-            color = LocalJellyfinPalette.current.textSecondary,
-            modifier =
-                Modifier.padding(
-                    start = contentStartPadding,
-                    end = TvDimens.overscanHorizontal,
-                ),
-        )
-    }
-}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -310,119 +190,38 @@ private fun TvFindChip(
     }
 }
 
-@Composable
-private fun TvFindResultSections(
-    session: Session,
-    selectedTab: FindResultTab,
-    results: FindResultsUi,
-    resultsFocusRequester: FocusRequester,
-    contentStartPadding: Dp,
-    onItemSelected: (MediaCardUi) -> Unit,
-    onItemPlayDirect: (MediaCardUi) -> Unit,
-    onMediaFocused: (MediaCardUi) -> Unit,
-) {
-    var nextResultFocusRequester: FocusRequester? = resultsFocusRequester
-
-    fun focusRequesterFor(items: List<MediaCardUi>): FocusRequester? {
-        val requester = if (items.isNotEmpty()) nextResultFocusRequester else null
-        if (requester != null) {
-            nextResultFocusRequester = null
-        }
-        return requester
-    }
-
-    if (selectedTab == FindResultTab.All || selectedTab == FindResultTab.Movies) {
-        TvFindResultRow(
-            rowKey = "movies",
-            title = stringResource(R.string.tv_find_tab_movies),
-            session = session,
-            items = results.movies,
-            focusRequester = focusRequesterFor(results.movies),
-            contentStartPadding = contentStartPadding,
-            onItemSelected = onItemSelected,
-            onItemPlayDirect = onItemPlayDirect,
-            onMediaFocused = onMediaFocused,
-        )
-    }
-    if (selectedTab == FindResultTab.All || selectedTab == FindResultTab.Shows) {
-        TvFindResultRow(
-            rowKey = "shows",
-            title = stringResource(R.string.tv_find_tab_shows),
-            session = session,
-            items = results.shows,
-            focusRequester = focusRequesterFor(results.shows),
-            contentStartPadding = contentStartPadding,
-            onItemSelected = onItemSelected,
-            onItemPlayDirect = onItemPlayDirect,
-            onMediaFocused = onMediaFocused,
-        )
-    }
-    if (selectedTab == FindResultTab.All || selectedTab == FindResultTab.Episodes) {
-        TvFindResultRow(
-            rowKey = "episodes",
-            title = stringResource(R.string.tv_find_tab_episodes),
-            session = session,
-            items = results.episodes,
-            focusRequester = focusRequesterFor(results.episodes),
-            contentStartPadding = contentStartPadding,
-            onItemSelected = onItemSelected,
-            onItemPlayDirect = onItemPlayDirect,
-            onMediaFocused = onMediaFocused,
-        )
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TvFindResultRow(
-    rowKey: String,
-    title: String,
+    ribbon: FindRibbon,
     session: Session,
-    items: List<MediaCardUi>,
-    focusRequester: FocusRequester?,
+    targeted: Boolean,
+    onCardFocused: (TvFocusPath) -> Unit,
     contentStartPadding: Dp,
     onItemSelected: (MediaCardUi) -> Unit,
     onItemPlayDirect: (MediaCardUi) -> Unit,
     onMediaFocused: (MediaCardUi) -> Unit,
 ) {
-    if (items.isEmpty()) {
-        return
-    }
+    val items = ribbon.items
+    val rowScope = ribbon.scope
     val semanticKeys = remember(items) { items.map { item -> "item:${item.id}" } }
-    val rowScope = rememberTvFocusScopeNode(listOf("find", "row:$rowKey"))
-    val rowState = rememberLazyListState()
-    val restoreRequest = rowScope.restoreRequest()
-    val horizontalBringIntoViewSpec = rememberMarioBringIntoViewSpec()
-    val restoreAwareSpec =
-        rememberRestoreAwareBringIntoViewSpec(horizontalBringIntoViewSpec, rowScope.restoreHandoffActive)
-    LaunchedEffect(restoreRequest, items, rowState) {
-        val request = restoreRequest ?: return@LaunchedEffect
-        rowScope.restoreFocus(
-            request = request,
-            semanticKeys = semanticKeys,
-            lazySlotIndex = { it },
-            revealCentered = { index ->
-                rowState.scrollToItem(index)
-                val info = rowState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
-                if (info != null) {
-                    val viewportCenter =
-                        (rowState.layoutInfo.viewportStartOffset + rowState.layoutInfo.viewportEndOffset) / 2
-                    rowState.scrollToItem(index, -(viewportCenter - info.size / 2))
-                }
-            },
-        )
-    }
+    val restoreAwareSpec = rememberRestoreAwareBringIntoViewSpec(rememberMarioBringIntoViewSpec(), targeted)
     Column(verticalArrangement = Arrangement.spacedBy(TvDimens.detailShelfTitleGap)) {
         TvText(
-            text = title,
+            text = findTabLabel(ribbon.tab),
             style = TvTitleStyle,
             maxLines = 1,
             modifier = Modifier.padding(start = contentStartPadding),
         )
         CompositionLocalProvider(LocalBringIntoViewSpec provides restoreAwareSpec) {
             LazyRow(
-                state = rowState,
-                modifier = Modifier.tvFocusScope(rowScope) { semanticKeys },
+                state = ribbon.scroll,
+                modifier =
+                    Modifier
+                        .focusProperties {
+                            // A direct request already chose its child. Don't redirect to the remembered card.
+                            if (targeted) onEnter = {}
+                        }.tvFocusScope(rowScope) { semanticKeys },
                 horizontalArrangement = Arrangement.spacedBy(TvDimens.itemGap),
                 contentPadding =
                     PaddingValues(
@@ -438,12 +237,7 @@ private fun TvFindResultRow(
                     contentType = { _, _ -> "find-result" },
                 ) { index, item ->
                     val itemKey = semanticKeys[index]
-                    val itemRequester =
-                        if (index == 0 && focusRequester != null) {
-                            rowScope.rememberChildRequester(itemKey, focusRequester)
-                        } else {
-                            rowScope.rememberChildRequester(itemKey)
-                        }
+                    val itemRequester = rowScope.rememberChildRequester(itemKey)
                     val onItemClick = remember(item, onItemSelected) { { onItemSelected(item) } }
                     val onItemPlay = remember(item, onItemPlayDirect) { { onItemPlayDirect(item) } }
                     TvMediaCard(
@@ -453,7 +247,7 @@ private fun TvFindResultRow(
                         modifier = Modifier,
                         focusRequester = itemRequester,
                         onFocused = {
-                            rowScope.onChildFocused(itemKey, TvFocusTargetKind.Item, index)
+                            onCardFocused(rowScope.path(itemKey, TvFocusTargetKind.Item, index))
                             onMediaFocused(item)
                         },
                         onClick = onItemClick,
@@ -473,3 +267,152 @@ private fun findTabLabel(tab: FindResultTab): String =
         FindResultTab.Shows -> stringResource(R.string.tv_find_tab_shows)
         FindResultTab.Episodes -> stringResource(R.string.tv_find_tab_episodes)
     }
+
+internal sealed interface FindSection {
+    val key: String
+}
+
+private enum class FindBlock : FindSection {
+    Recent,
+    People,
+    Loading,
+    Error,
+    Tabs,
+    Empty,
+    Prompt,
+    ;
+
+    override val key: String = name
+}
+
+internal class FindRibbon(
+    val tab: FindResultTab,
+    val items: List<MediaCardUi>,
+    val scope: TvFocusScopeNode,
+    val scroll: LazyListState,
+) : FindSection {
+    override val key: String = scope.scopeKey
+}
+
+@Composable
+private fun rememberFindRibbon(
+    tab: FindResultTab,
+    items: List<MediaCardUi>,
+): FindRibbon {
+    val scope = rememberTvFocusScopeNode(listOf("find", "row:${tab.name.lowercase()}"))
+    val scroll = rememberLazyListState()
+    return remember(scope, items, scroll) { FindRibbon(tab, items, scope, scroll) }
+}
+
+@Composable
+internal fun rememberFindSections(state: FindUiState): List<FindSection> {
+    // Keep each horizontal position across vertical disposal and tab switches.
+    val movies = rememberFindRibbon(FindResultTab.Movies, state.groupedResults.movies)
+    val shows = rememberFindRibbon(FindResultTab.Shows, state.groupedResults.shows)
+    val episodes = rememberFindRibbon(FindResultTab.Episodes, state.groupedResults.episodes)
+    return remember(state, movies, shows, episodes) {
+        buildList {
+            if (state.queryText.isBlank() && state.recentSearches.isNotEmpty()) add(FindBlock.Recent)
+            if (state.personSuggestions.isNotEmpty()) add(FindBlock.People)
+            if (state.isSearching) add(FindBlock.Loading)
+            if (state.error) add(FindBlock.Error)
+            if (!state.groupedResults.isEmpty) {
+                add(FindBlock.Tabs)
+                for (row in listOf(movies, shows, episodes)) {
+                    if (row.items.isNotEmpty() && (state.selectedResultTab == FindResultTab.All || state.selectedResultTab == row.tab)) {
+                        add(row)
+                    }
+                }
+            } else if (!state.isSearching && !state.error && state.hasActiveFindUi()) {
+                add(FindBlock.Empty)
+            } else if (state.queryText.isBlank() && state.recentSearches.isEmpty()) {
+                add(FindBlock.Prompt)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TvFindResultsPane(
+    session: Session,
+    state: FindUiState,
+    sections: List<FindSection>,
+    scroll: LazyListState,
+    target: FindRibbon?,
+    contentStartPadding: Dp,
+    onRecentSelected: (String) -> Unit,
+    onClearRecentSearches: () -> Unit,
+    onPersonSelected: (PersonUi) -> Unit,
+    onResultTabSelected: (FindResultTab) -> Unit,
+    onRetry: () -> Unit,
+    onItemSelected: (MediaCardUi) -> Unit,
+    onItemPlayDirect: (MediaCardUi) -> Unit,
+    onCardFocused: (TvFocusPath) -> Unit,
+    onMediaFocused: (MediaCardUi) -> Unit,
+) {
+    val inset = Modifier.padding(start = contentStartPadding, end = TvDimens.overscanHorizontal)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        state = scroll,
+        contentPadding = PaddingValues(bottom = TvDimens.overscanVertical),
+        verticalArrangement = Arrangement.spacedBy(TvDimens.rowGap),
+    ) {
+        items(sections, key = { it.key }, contentType = { if (it is FindRibbon) FindRibbon::class else it }) { section ->
+            when (section) {
+                FindBlock.Recent -> {
+                    TvFindChipSection(stringResource(R.string.tv_find_recent_searches), contentStartPadding) {
+                        items(state.recentSearches, key = { "find:history:query:$it" }) { search ->
+                            TvFindChip(search, selected = false, onClick = { onRecentSelected(search) })
+                        }
+                        item(key = "find:history:control:clear") {
+                            TvFindChip(
+                                label = stringResource(R.string.tv_find_clear_recent_searches),
+                                selected = false,
+                                onClick = onClearRecentSearches,
+                            )
+                        }
+                    }
+                }
+                FindBlock.People -> TvFindPersonSection(state.personSuggestions, contentStartPadding, onPersonSelected)
+                FindBlock.Loading, FindBlock.Error -> {
+                    Row(
+                        modifier = inset,
+                        horizontalArrangement = Arrangement.spacedBy(TvDimens.itemGap),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (section == FindBlock.Loading) {
+                            TvSpinner(size = TvDimens.playerIconSize)
+                            TvText(
+                                text = stringResource(R.string.tv_find_loading),
+                                color = LocalJellyfinPalette.current.textSecondary,
+                            )
+                        } else {
+                            TvText(text = stringResource(R.string.tv_find_error), color = LocalJellyfinPalette.current.error)
+                            TvButton(text = stringResource(R.string.tv_retry), onClick = onRetry)
+                        }
+                    }
+                }
+                FindBlock.Tabs -> TvFindTabs(state.selectedResultTab, contentStartPadding, onResultTabSelected)
+                FindBlock.Empty, FindBlock.Prompt -> {
+                    TvText(
+                        text = stringResource(if (section == FindBlock.Empty) R.string.tv_find_empty else R.string.tv_find_prompt),
+                        color = LocalJellyfinPalette.current.textSecondary,
+                        modifier = inset,
+                    )
+                }
+                is FindRibbon -> {
+                    TvFindResultRow(
+                        ribbon = section,
+                        session = session,
+                        targeted = section === target,
+                        onCardFocused = onCardFocused,
+                        contentStartPadding = contentStartPadding,
+                        onItemSelected = onItemSelected,
+                        onItemPlayDirect = onItemPlayDirect,
+                        onMediaFocused = onMediaFocused,
+                    )
+                }
+            }
+        }
+    }
+}

@@ -26,7 +26,7 @@ The launcher supplies Android Home integration, the Apps row and signed-out acce
 Use the [TV drawer](tv-ux-behaviors.md#navigation-drawer-contract-all-screens-with-the-drawer)
 and registered content-entry actions in both apps. Signed-in and demo visits use
 `TvLoggedInApp`, its media destinations, navigation history and focus restoration.
-The launcher inserts Apps first in the same Home scroll. Demo uses the shared
+Apps and the hero share the header above the Home shelves. Demo uses the shared
 catalog and exits from the drawer. No launcher-specific media tab or layout
 query participates in navigation.
 
@@ -67,8 +67,10 @@ drawer returns to content. A dialog or Move handles Back first.
 Sample the displayed banner or, when absent, the app icon off the UI thread.
 Prefer a distinct secondary hue when the artwork has one. Otherwise use
 TV's standard color selection. Keep TV's focus settling delay and gradient
-fade. Clear the tint for the gear. Reveal the hero and
-scroll Apps offscreen together, reversing both when focus returns to Apps.
+fade. Clear the tint for the gear. Fade between full-size Apps and the hero
+without moving the first shelf. Keep Apps available while all shelves load.
+With the hero disabled or only errors left, give focused shelves the full
+viewport. Up from the first shelf or Back from any shelf restores Apps.
 
 Other drawer destinations follow TV exit behavior unless the launcher is the
 default Home app, in which case Back returns to Apps.

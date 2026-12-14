@@ -3,6 +3,33 @@
 import SwiftUI
 import SharedTv
 
+private struct FocusedHomeTargetKey: FocusedValueKey {
+    typealias Value = HomeFocusTarget
+}
+
+private extension FocusedValues {
+    var focusedHomeTarget: HomeFocusTarget? {
+        get { self[FocusedHomeTargetKey.self] }
+        set { self[FocusedHomeTargetKey.self] = newValue }
+    }
+}
+
+extension View {
+    func homeFocus(
+        _ focus: FocusState<HomeFocusTarget?>.Binding,
+        target: HomeFocusTarget,
+        restore: Bool
+    ) -> some View {
+        focused(focus, equals: target)
+            .focusedValue(\.homeFocusOwner, true)
+            .focusedValue(\.focusedHomeTarget, target)
+            .task(id: restore) { @MainActor in
+                guard restore, !Task.isCancelled else { return }
+                focus.wrappedValue = target
+            }
+    }
+}
+
 struct HomeContent: View {
     let state: TvHomeState
     let onRetry: (TvHomeRowKind) -> Void
@@ -12,16 +39,16 @@ struct HomeContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.tvAppearance) private var appearance
     @FocusedValue(\.focusedMedia) private var focusedMedia
-    @FocusedValue(\.homeFocusOwner) private var focusedHomeOwner
+    @FocusedValue(\.focusedHomeTarget) private var focusedHomeTarget
     @FocusState private var focusedTarget: HomeFocusTarget?
     @State private var homeOwnsFocus = false
     @State private var settledCard: TvMediaCard?
     @State private var lastFocusedTarget: HomeFocusTarget?
-    @State private var restoreTarget: HomeFocusTarget?
+    @State private var pendingTarget: HomeFocusTarget?
+    @State private var revealedRowTarget: HomeFocusTarget?
     @State private var heroTask: Task<Void, Never>?
     @State private var focusRestoreTask: Task<Void, Never>?
     @State private var focusDepartureTask: Task<Void, Never>?
-    @State private var focusRestorePending = false
     @State private var isVisible = false
 
     private let terminalStatusId = "home-status"
@@ -40,7 +67,7 @@ struct HomeContent: View {
 
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) {
-                        VStack(alignment: .leading, spacing: TvDimensions.ribbonSpacing) {
+                        LazyVStack(alignment: .leading, spacing: TvDimensions.ribbonSpacing) {
                             if showsTerminalStatus {
                                 terminalStatus
                                     .id(terminalStatusId)
@@ -49,7 +76,8 @@ struct HomeContent: View {
                                     HomeRibbonView(
                                         row: row,
                                         focus: $focusedTarget,
-                                        restoreTarget: restoreTarget?.rowId == row.stableId ? restoreTarget : nil,
+                                        restoreTarget: revealedRowTarget?.rowId == row.stableId
+                                            ? revealedRowTarget : nil,
                                         onRetry: { onRetry(row.kind) },
                                         onViewAll: { onViewAll(row.kind) },
                                         onPlay: onPlay
@@ -63,18 +91,16 @@ struct HomeContent: View {
                     }
                     .onAppear {
                         isVisible = true
-                        focusRestorePending = true
-                        requestFocus(using: proxy, preferred: lastFocusedTarget)
+                        requestFocus(using: proxy)
                     }
                     .onChange(of: focusTopology) { _, _ in
-                        guard isVisible, homeOwnsFocus || focusRestorePending else { return }
-                        if focusedHomeOwner == true,
-                           let focusedTarget,
-                           isValid(focusedTarget) {
+                        guard isVisible, homeOwnsFocus || pendingTarget != nil else { return }
+                        if let pendingTarget {
+                            guard !isValid(pendingTarget) else { return }
+                        } else if let focusedHomeTarget, isValid(focusedHomeTarget) {
                             return
                         }
-                        focusRestorePending = true
-                        requestFocus(using: proxy, preferred: lastFocusedTarget)
+                        requestFocus(using: proxy)
                     }
                 }
             }
@@ -82,35 +108,30 @@ struct HomeContent: View {
         .onChange(of: focusedMedia) { _, _ in
             settleFocusedMedia()
         }
-        .onChange(of: focusedTarget) { _, target in
-            guard let target else { return }
-            lastFocusedTarget = target
-        }
-        .onChange(of: focusedHomeOwner) { _, owner in
+        .onChange(of: focusedHomeTarget) { previous, target in
+            guard isVisible else { return }
             focusDepartureTask?.cancel()
-            if owner == true {
+            if let target {
                 homeOwnsFocus = true
-                focusRestorePending = false
-            } else if homeOwnsFocus {
+                // A temporary landing while a lazy row attaches must not replace the return point.
+                guard pendingTarget == nil || pendingTarget == target else { return }
+                lastFocusedTarget = target
+                cancelRestore()
+            } else if let previous, isValid(previous) {
                 focusDepartureTask = Task { @MainActor in
                     await Task.yield()
-                    guard !Task.isCancelled,
-                          focusedHomeOwner != true,
-                          !focusRestorePending
-                    else { return }
+                    guard !Task.isCancelled, focusedHomeTarget == nil else { return }
                     homeOwnsFocus = false
-                    focusRestoreTask?.cancel()
-                    restoreTarget = nil
+                    cancelRestore()
                 }
             }
         }
         .onDisappear {
             isVisible = false
             heroTask?.cancel()
-            focusRestoreTask?.cancel()
             focusDepartureTask?.cancel()
-            focusRestorePending = false
-            restoreTarget = nil
+            homeOwnsFocus = false
+            cancelRestore()
         }
     }
 
@@ -143,6 +164,7 @@ struct HomeContent: View {
 
     private var terminalStatus: some View {
         let hasError = rows.contains { row in row.status == .error }
+        let target = HomeFocusTarget(rowId: terminalStatusId, kind: .status)
         return MediaStatusView(
             status: hasError ? .error : .empty,
             title:
@@ -158,8 +180,7 @@ struct HomeContent: View {
                 }
             }
         )
-        .focused($focusedTarget, equals: HomeFocusTarget(rowId: terminalStatusId, kind: .status))
-        .focusedValue(\.homeFocusOwner, true)
+        .homeFocus($focusedTarget, target: target, restore: revealedRowTarget == target)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, TvDimensions.screenInset)
     }
@@ -181,32 +202,26 @@ struct HomeContent: View {
         }
     }
 
-    private func requestFocus(
-        using proxy: ScrollViewProxy,
-        preferred: HomeFocusTarget?
-    ) {
+    private func cancelRestore() {
         focusRestoreTask?.cancel()
-        restoreTarget = nil
+        pendingTarget = nil
+        revealedRowTarget = nil
+    }
+
+    private func requestFocus(using proxy: ScrollViewProxy) {
+        cancelRestore()
+        let target = resolvedTarget(preferred: lastFocusedTarget)
+        if focusedHomeTarget == target {
+            homeOwnsFocus = true
+            lastFocusedTarget = target
+            return
+        }
+        pendingTarget = target
         focusRestoreTask = Task { @MainActor in
             await Task.yield()
-            guard !Task.isCancelled, isVisible else { return }
-            var target = resolvedTarget(preferred: preferred)
+            guard !Task.isCancelled, isVisible, pendingTarget == target else { return }
             proxy.scrollTo(target.rowId, anchor: .top)
-            await Task.yield()
-            guard !Task.isCancelled, isVisible else { return }
-            let latestTarget = resolvedTarget(preferred: preferred)
-            if latestTarget.rowId != target.rowId {
-                target = latestTarget
-                proxy.scrollTo(target.rowId, anchor: .top)
-                await Task.yield()
-                guard !Task.isCancelled, isVisible else { return }
-            } else {
-                target = latestTarget
-            }
-            restoreTarget = target
-            if target.rowId == terminalStatusId {
-                focusedTarget = target
-            }
+            revealedRowTarget = target
         }
     }
 
