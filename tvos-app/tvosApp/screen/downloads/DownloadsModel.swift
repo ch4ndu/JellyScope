@@ -5,7 +5,22 @@ import SharedTv
 
 @MainActor
 final class DownloadsModel: ObservableObject {
-    @Published private(set) var state: TvDownloadsState
+    @Published private(set) var state: TvDownloadsState {
+        didSet { cachedRows = nil }
+    }
+    private var cachedRows: (rows: [TvDownloadRow], firstIndexById: [String: Int])?
+
+    var indexedRows: (rows: [TvDownloadRow], firstIndexById: [String: Int]) {
+        if let cachedRows { return cachedRows }
+        let rows = state.sections.flatMap(\.rows)
+        var firstIndexById: [String: Int] = [:]
+        for (index, row) in rows.enumerated() where firstIndexById[row.id] == nil {
+            firstIndexById[row.id] = index
+        }
+        cachedRows = (rows, firstIndexById)
+        return (rows, firstIndexById)
+    }
+
     private let presenter: TvDownloadsPresenter
     private var handle: WatchHandle?
     private var closed = false
@@ -56,9 +71,9 @@ final class DownloadsModel: ObservableObject {
     }
 
     func row(downloadId: String) -> TvDownloadRow? {
-        state.sections
-            .flatMap(\.rows)
-            .first { $0.id == downloadId }
+        let indexed = indexedRows
+        guard let index = indexed.firstIndexById[downloadId] else { return nil }
+        return indexed.rows[index]
     }
 
     func close() {

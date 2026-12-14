@@ -159,7 +159,7 @@ class TvPersonPresenter(
                                     personId = personId,
                                     startIndex = offset,
                                     limit = DEFAULT_DISCOVERY_PAGE_SIZE,
-                                ).map { page -> page.toProjection(existingMovies, existingShows, appendPage) }
+                                ).map { page -> page.toProjection(existingMovies, existingShows) }
                             } catch (error: CancellationException) {
                                 throw error
                             } catch (error: Throwable) {
@@ -220,15 +220,24 @@ class TvPersonPresenter(
     private fun PersonFilmography.toProjection(
         existingMovies: List<TvMediaCard>,
         existingShows: List<TvMediaCard>,
-        append: Boolean,
     ): TvPersonPageProjection {
-        val ids = if (append) existingMovies.mapTo(mutableSetOf()) { card -> card.id } else mutableSetOf()
-        if (append) existingShows.mapTo(ids) { card -> card.id }
+        val ids = existingMovies.mapTo(mutableSetOf()) { card -> card.id }
+        existingShows.mapTo(ids) { card -> card.id }
         val newMovies = movies.map { item -> item.toTvMediaCard(session, imageUrlBuilder) }.filter { card -> ids.add(card.id) }
         val newShows = series.map { item -> item.toTvMediaCard(session, imageUrlBuilder) }.filter { card -> ids.add(card.id) }
         return TvPersonPageProjection(
-            movies = if (append) existingMovies + newMovies else newMovies,
-            shows = if (append) existingShows + newShows else newShows,
+            movies =
+                when {
+                    existingMovies.isEmpty() -> newMovies
+                    newMovies.isEmpty() -> existingMovies
+                    else -> existingMovies + newMovies
+                },
+            shows =
+                when {
+                    existingShows.isEmpty() -> newShows
+                    newShows.isEmpty() -> existingShows
+                    else -> existingShows + newShows
+                },
             rawCount = receivedCount,
             startIndex = startIndex,
             addedCount = newMovies.size + newShows.size,

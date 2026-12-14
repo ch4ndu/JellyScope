@@ -197,11 +197,25 @@ struct SeerrView: View {
                     onRequest: { model.send(TvSeerrIntentConfirmRequest.shared) },
                     onReconcile: { model.send(TvSeerrIntentReconcile.shared) },
                     onLibrary: { model.send(TvSeerrIntentViewInLibrary.shared) },
-                    onSimilar: { model.send(TvSeerrIntentOpenSimilar(id: $0)) },
+                    onSimilar: { id, verticalAnchor, similarAnchor in
+                        guard let current = model.state.detail, current.entryId == detail.entryId else { return }
+                        if current.verticalAnchor != verticalAnchor {
+                            model.send(TvSeerrIntentRememberPosition(section: "vertical", id: verticalAnchor))
+                        }
+                        if current.similarAnchor != similarAnchor {
+                            model.send(TvSeerrIntentRememberPosition(section: "similar", id: similarAnchor))
+                        }
+                        model.send(TvSeerrIntentOpenSimilar(id: id))
+                    },
                     onRetrySimilar: { model.send(TvSeerrIntentRetrySimilar.shared) },
-                    onFocus: { model.send(TvSeerrIntentFocusDetail(id: $0)) },
-                    onPosition: { model.send(TvSeerrIntentRememberPosition(section: $0, id: $1)) }
-
+                    onFocus: { id in
+                        guard model.state.detail?.entryId == detail.entryId else { return }
+                        model.send(TvSeerrIntentFocusDetail(id: id))
+                    },
+                    onPosition: { section, id in
+                        guard model.state.detail?.entryId == detail.entryId else { return }
+                        model.send(TvSeerrIntentRememberPosition(section: section, id: id))
+                    }
                 )
                 .id(detail.entryId)
                 .onExitCommand { model.send(TvSeerrIntentBack.shared) }
@@ -296,7 +310,12 @@ private struct SeerrBrowseView: View {
             .onChange(of: state.submittedQuery) { _, _ in if active { restoreFocus(proxy) } }
             .onChange(of: state.catalog) { _, _ in if active { restoreFocus(proxy) } }
             .onChange(of: state.focusedCardId) { _, _ in
-                if active && (focusedCard == nil || !state.cards.contains(where: { $0.id == focusedCard })) { restoreFocus(proxy) }
+                guard active else { return }
+                if let focusedCard,
+                   focusedCard == state.focusedCardId || state.cards.contains(where: { $0.id == focusedCard }) {
+                    return
+                }
+                restoreFocus(proxy)
             }
             .onChange(of: state.hideAvailable) { _, _ in if active { restoreFocus(proxy) } }
             .onChange(of: focusedCard) { _, id in

@@ -12,7 +12,7 @@ struct SeerrDetailView: View {
     let onRequest: () -> Void
     let onReconcile: () -> Void
     let onLibrary: () -> Void
-    let onSimilar: (String) -> Void
+    let onSimilar: (String, String?, String?) -> Void
     let onRetrySimilar: () -> Void
     let onFocus: (String) -> Void
     let onPosition: (String, String?) -> Void
@@ -258,7 +258,9 @@ struct SeerrDetailView: View {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 34) {
                     ForEach(state.similar, id: \.id) { card in
-                        Button { onSimilar(card.id) } label: {
+                        Button {
+                            onSimilar(card.id, verticalAnchor, similarAnchor)
+                        } label: {
                             MediaCardContent(title: card.artworkCard.title.isEmpty ? SeerrCopy.text("seerr.title.unknown") : card.artworkCard.title, subtitle: card.year, width: appearance.cards.posterWidth) {
                                 SeerrPosterView(url: card.artworkCard.imageUrl, width: appearance.cards.posterWidth)
                             }

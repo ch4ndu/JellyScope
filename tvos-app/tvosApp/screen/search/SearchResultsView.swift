@@ -4,7 +4,7 @@ import SharedTv
 import SwiftUI
 
 struct SearchResultsView: View {
-    let state: TvSearchState
+    private let sections: [SearchResultSection]
     let scrollProxy: ScrollViewProxy
     let onPlay: (TvMediaCard) -> Void
 
@@ -19,6 +19,19 @@ struct SearchResultsView: View {
     @State private var restorePending = false
     @State private var restoreOnReentry = false
     @State private var isVisible = false
+
+    init(state: TvSearchState, scrollProxy: ScrollViewProxy, onPlay: @escaping (TvMediaCard) -> Void) {
+        self.scrollProxy = scrollProxy
+        self.onPlay = onPlay
+        sections = state.visibleResultSections.map { section in
+            SearchResultSection(
+                id: section.category.name.lowercased(),
+                title: SearchLabels.resultCategory(section.category),
+                cards: section.cards,
+                style: section.category == .episodes ? .landscape : .poster
+            )
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: TvDimensions.ribbonSpacing) {
@@ -89,17 +102,6 @@ struct SearchResultsView: View {
             departureTask?.cancel()
             restorePending = false
             restoreTarget = nil
-        }
-    }
-
-    private var sections: [SearchResultSection] {
-        state.visibleResultSections.map { section in
-            SearchResultSection(
-                id: section.category.name.lowercased(),
-                title: SearchLabels.resultCategory(section.category),
-                cards: section.cards,
-                style: section.category == .episodes ? .landscape : .poster
-            )
         }
     }
 

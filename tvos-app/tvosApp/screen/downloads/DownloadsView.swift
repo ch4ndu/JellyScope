@@ -76,12 +76,8 @@ struct DownloadsView: View {
                         .padding(.top, 28)
                     }
                     .onAppear { restoreFocus(using: proxy) }
-                    .onChange(of: rowIdentity) { _, _ in
-                        guard restoreFocusPending else { return }
-                        restoreFocus(using: proxy)
-                    }
-                    .onChange(of: restoreFocusPending) { _, pending in
-                        guard pending else { return }
+                    .onChange(of: restoreFocusPending ? rowIdentity : nil) { _, identity in
+                        guard restoreFocusPending, identity != nil else { return }
                         restoreFocus(using: proxy)
                     }
                 }
@@ -109,7 +105,7 @@ struct DownloadsView: View {
         }
         .onChange(of: focusedDownloadId) { _, downloadId in
             guard let downloadId,
-                  let index = rows.firstIndex(where: { $0.id == downloadId })
+                  let index = model.indexedRows.firstIndexById[downloadId]
             else { return }
             lastFocusedDownloadId = downloadId
             lastFocusedIndex = index
@@ -165,12 +161,8 @@ struct DownloadsView: View {
         }
     }
 
-    private var rows: [TvDownloadRow] {
-        model.state.sections.flatMap(\.rows)
-    }
-
     private var rowIdentity: String {
-        rows.map { "\($0.id)|\($0.attemptGeneration)" }.joined(separator: ",")
+        model.indexedRows.rows.map { "\($0.id)|\($0.attemptGeneration)" }.joined(separator: ",")
     }
 
     private func requestFocusRestoration() {
@@ -186,18 +178,20 @@ struct DownloadsView: View {
         restoreFocusPending = false
         Task { @MainActor in
             await Task.yield()
-            guard rows.contains(where: { $0.id == target }) else { return }
+            guard model.row(downloadId: target) != nil else { return }
             proxy.scrollTo(target, anchor: .center)
             await Task.yield()
+            guard model.row(downloadId: target) != nil else { return }
             focusedDownloadId = target
         }
     }
 
     private var restoredDownloadId: String? {
         if let lastFocusedDownloadId,
-           rows.contains(where: { $0.id == lastFocusedDownloadId }) {
+           model.row(downloadId: lastFocusedDownloadId) != nil {
             return lastFocusedDownloadId
         }
+        let rows = model.indexedRows.rows
         guard let lastFocusedIndex, !rows.isEmpty else { return rows.first?.id }
         return rows[min(lastFocusedIndex, rows.count - 1)].id
     }

@@ -751,8 +751,9 @@ class TvSeerrPresenter(
 
     private fun projectCards(): List<TvSeerrCard> =
         if (state.value.section == TvSeerrSection.Requests) {
+            val cardsByKey = cards.associateBy { it.key }
             requests.mapNotNull { request ->
-                cards.firstOrNull { it.key == request.key }?.toTvSeerr(listOf(request))?.copy(id = "request:${request.id}")
+                cardsByKey[request.key]?.toTvSeerr(listOf(request))?.copy(id = "request:${request.id}")
             }
         } else {
             val requestsByMedia = (submittedVisitRequests?.values ?: requests).groupBy { it.key }

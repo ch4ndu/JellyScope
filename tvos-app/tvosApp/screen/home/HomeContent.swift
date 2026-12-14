@@ -49,7 +49,7 @@ struct HomeContent: View {
                                     HomeRibbonView(
                                         row: row,
                                         focus: $focusedTarget,
-                                        restoreTarget: restoreTarget,
+                                        restoreTarget: restoreTarget?.rowId == row.stableId ? restoreTarget : nil,
                                         onRetry: { onRetry(row.kind) },
                                         onViewAll: { onViewAll(row.kind) },
                                         onPlay: onPlay
@@ -170,7 +170,7 @@ struct HomeContent: View {
         let card = focusedMedia.card
         heroTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 220_000_000)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, isVisible else { return }
             if reduceMotion {
                 settledCard = card
             } else {

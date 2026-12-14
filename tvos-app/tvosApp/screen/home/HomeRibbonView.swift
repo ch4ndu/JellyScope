@@ -141,10 +141,10 @@ struct HomeRibbonView: View {
     }
 
     private func applyRestore(using proxy: ScrollViewProxy) {
-        guard let restoreTarget, restoreTarget.rowId == row.stableId else { return }
         restoreTask?.cancel()
+        guard let restoreTarget else { return }
         restoreTask = Task { @MainActor in
-            guard isVisible else { return }
+            guard !Task.isCancelled, isVisible else { return }
             proxy.scrollTo(restoreTarget, anchor: .center)
             await Task.yield()
             guard !Task.isCancelled, isVisible else { return }

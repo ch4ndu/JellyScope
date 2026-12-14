@@ -158,6 +158,7 @@ struct SeasonDetailView: View {
                 MediaStatusView(status: .empty, title: String(localized: "No episodes found."))
                     .focusedValue(\.seasonEpisodesFocusOwner, true)
             } else if !model.state.episodes.isEmpty {
+                let defaultEpisodeId = initialEpisodeId
                 LazyVStack(alignment: .leading, spacing: 22) {
                     ForEach(model.state.episodes, id: \.id) { episode in
                         SeriesEpisodeRow(
@@ -178,7 +179,7 @@ struct SeasonDetailView: View {
                         .id(episode.id)
                         .focused($focusedEpisodeId, equals: episode.id)
                         .focusedValue(\.seasonEpisodesFocusOwner, true)
-                        .defaultFocus($focusedEpisodeId, initialEpisodeId)
+                        .defaultFocus($focusedEpisodeId, defaultEpisodeId)
                     }
                 }
             }

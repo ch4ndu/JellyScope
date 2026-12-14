@@ -92,9 +92,10 @@ struct PlayerControlsView: View {
     }
 
     private var subtitleMenu: some View {
-        Menu(String(localized: "Subtitles")) {
+        let tracks = model.subtitleTracks
+        return Menu(String(localized: "Subtitles")) {
             Button("Off") { model.selectSubtitle(nil) }
-            ForEach(model.subtitleTracks, id: \.streamIndex) { track in
+            ForEach(tracks, id: \.streamIndex) { track in
                 Button {
                     model.selectSubtitle(track.streamIndex)
                 } label: {
@@ -106,18 +107,19 @@ struct PlayerControlsView: View {
                 }
             }
         }
-        .disabled(model.subtitleTracks.isEmpty && !model.hasSelectedSubtitle)
+        .disabled(tracks.isEmpty && !model.localSubtitleSelected)
     }
 
     private var chapterMenu: some View {
-        Menu(String(localized: "Chapters")) {
-            ForEach(Array(model.chapters.enumerated()), id: \.offset) { index, chapter in
+        let chapters = model.chapters
+        return Menu(String(localized: "Chapters")) {
+            ForEach(Array(chapters.enumerated()), id: \.offset) { index, chapter in
                 Button(chapter.name.isEmpty ? String(format: String(localized: "Chapter %lld"), Int64(index + 1)) : chapter.name) {
                     model.seekToChapter(index)
                 }
             }
         }
-        .disabled(model.chapters.isEmpty)
+        .disabled(chapters.isEmpty)
     }
 
     private var speedMenu: some View {

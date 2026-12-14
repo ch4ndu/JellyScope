@@ -112,9 +112,6 @@ final class PlaybackModel: ObservableObject {
     var subtitleNotice: TvPlaybackNotice? { onlineState?.subtitleNotice }
     var localSubtitleSelected: Bool { onlineState?.localSubtitleSelected ?? false }
     var canOpenLocalSubtitles: Bool { !isOffline && !itemId.isEmpty && mediaSourceId != nil }
-    var hasSelectedSubtitle: Bool {
-        subtitleTracks.contains(where: { $0.selected }) || localSubtitleSelected
-    }
     var pendingReplacementSeek: Bool { onlineState?.pendingReplacementSeek ?? false }
     var hostTransportEpoch: Int64 { onlineState?.hostTransportEpoch ?? 0 }
     var desiredPlayWhenReady: Bool { onlineState?.desiredPlayWhenReady ?? false }
@@ -217,7 +214,9 @@ final class PlaybackModel: ObservableObject {
     func seekToChapter(_ index: Int) {
         if let offlinePresenter {
             offlinePresenter.accept(intent: TvOfflinePlaybackIntentSeekToChapter(index: Int32(index)))
-        } else if chapters.indices.contains(index) {
+        } else {
+            let chapters = self.chapters
+            guard chapters.indices.contains(index) else { return }
             seek(to: chapters[index].startMs)
         }
     }
@@ -283,8 +282,8 @@ final class PlaybackModel: ObservableObject {
     private func refreshNativeHost() {
         guard playerInstalled else {
             installedPlayerIdentity = nil
-            avPlayer = nil
-            vlcSurface = nil
+            if avPlayer != nil { avPlayer = nil }
+            if vlcSurface != nil { vlcSurface = nil }
             return
         }
         guard playerIdentity > 0 else { return }

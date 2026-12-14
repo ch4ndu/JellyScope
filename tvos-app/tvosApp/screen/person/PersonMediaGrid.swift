@@ -214,9 +214,16 @@ struct PersonMediaGrid: View {
         if let lastFocusedTarget, index(for: lastFocusedTarget) != nil {
             return lastFocusedTarget
         }
-        let all = state.movies.map { PersonMediaFocusTarget(section: "movies", itemId: $0.id) } +
-            state.shows.map { PersonMediaFocusTarget(section: "shows", itemId: $0.id) }
-        guard !all.isEmpty else { return nil }
-        return all[min(lastFocusedIndex ?? 0, all.count - 1)]
+        let movies = state.movies
+        let index = lastFocusedIndex ?? 0
+        if index < movies.count {
+            return PersonMediaFocusTarget(section: "movies", itemId: movies[index].id)
+        }
+        let shows = state.shows
+        guard !shows.isEmpty else {
+            return movies.last.map { PersonMediaFocusTarget(section: "movies", itemId: $0.id) }
+        }
+        let offset = min(index - movies.count, shows.count - 1)
+        return PersonMediaFocusTarget(section: "shows", itemId: shows[offset].id)
     }
 }
