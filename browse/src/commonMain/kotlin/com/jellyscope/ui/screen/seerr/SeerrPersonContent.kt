@@ -30,14 +30,17 @@ fun SeerrPersonContent(
     val series = rememberLazyListState(state.seriesScroll.index, state.seriesScroll.offset)
     val restoreId = remember(state.entryId) { state.focusedId }
     val credits = state.credits
+
+    fun positions() =
+        SeerrIntent.RememberPerson(
+            SeerrScrollPosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset),
+            SeerrScrollPosition(movies.firstVisibleItemIndex, movies.firstVisibleItemScrollOffset),
+            SeerrScrollPosition(series.firstVisibleItemIndex, series.firstVisibleItemScrollOffset),
+        )
+
     LaunchedEffect(scroll, movies, series) {
         snapshotFlow {
-            if (scroll.isScrollInProgress || movies.isScrollInProgress || series.isScrollInProgress) return@snapshotFlow null
-            SeerrIntent.RememberPerson(
-                SeerrScrollPosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset),
-                SeerrScrollPosition(movies.firstVisibleItemIndex, movies.firstVisibleItemScrollOffset),
-                SeerrScrollPosition(series.firstVisibleItemIndex, series.firstVisibleItemScrollOffset),
-            )
+            if (scroll.isScrollInProgress || movies.isScrollInProgress || series.isScrollInProgress) null else positions()
         }.filterNotNull().distinctUntilChanged().collect { onIntent(it) }
     }
     PersonContent(
@@ -47,13 +50,7 @@ fun SeerrPersonContent(
         onRetry = { onIntent(SeerrIntent.RetryPerson) },
         onLoadMore = {},
         onItemSelected = {
-            onIntent(
-                SeerrIntent.RememberPerson(
-                    SeerrScrollPosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset),
-                    SeerrScrollPosition(movies.firstVisibleItemIndex, movies.firstVisibleItemScrollOffset),
-                    SeerrScrollPosition(series.firstVisibleItemIndex, series.firstVisibleItemScrollOffset),
-                ),
-            )
+            onIntent(positions())
             onIntent(SeerrIntent.PersonFocused(it.id))
             onIntent(SeerrIntent.OpenCredit(it.id))
         },

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -428,7 +429,7 @@ fun SeerrDetailContent(
                 state.related.rows.isNotEmpty()
             ) {
                 item(key = "similar", contentType = "ribbon") {
-                    SeerrSimilarContent(state, session, onIntent)
+                    SeerrSimilarContent(state, session, scroll, onIntent)
                 }
             }
         }
@@ -636,6 +637,7 @@ fun seerrRequestActionText(
 private fun SeerrSimilarContent(
     state: SeerrDetailUi,
     session: Session,
+    mainScroll: LazyListState,
     onIntent: (SeerrIntent) -> Unit,
 ) {
     val scroll = rememberLazyListState(state.related.scroll.index, state.related.scroll.offset)
@@ -702,6 +704,12 @@ private fun SeerrSimilarContent(
                     onClick = {
                         if (state.relatedEnabled) {
                             onIntent(SeerrIntent.Focused("similar:${row.id}"))
+                            onIntent(
+                                SeerrIntent.RememberScroll(
+                                    true,
+                                    SeerrScrollPosition(mainScroll.firstVisibleItemIndex, mainScroll.firstVisibleItemScrollOffset),
+                                ),
+                            )
                             val position = SeerrScrollPosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset)
                             onIntent(SeerrIntent.RememberRelatedScroll(position))
                             onIntent(SeerrIntent.OpenSimilar(row.id))

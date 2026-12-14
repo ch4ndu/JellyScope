@@ -180,7 +180,7 @@ data class SeerrDetailUi(
     val focusRevision: Long = 0,
     val hasLibrary: Boolean = true,
 ) {
-    val selectedSeasonNumbers: List<Int> = selectedSeasons.sorted()
+    val selectedSeasonNumbers: List<Int> get() = selectedSeasons.sorted()
     val submitting: Boolean get() = mutation is SeerrMutation.Submitting
     val reconciling: Boolean get() = mutation is SeerrMutation.Reconciling
     val confirmation: SeerrRequestIntent?
@@ -523,14 +523,36 @@ internal fun reduceSeerr(
     when (change) {
         is SeerrChange.Person -> state.copy(person = change.value)
         is SeerrChange.HideAvailable -> state.copy(hideAvailable = change.value)
-        is SeerrChange.Connection -> state.copy(connection = change.value)
+        is SeerrChange.Connection -> {
+            val connection = change.value.connection
+            val detail = if (connection == state.connection.connection) state.detail else state.detail?.project(connection)
+            state.copy(connection = change.value, detail = detail)
+        }
         is SeerrChange.Feed ->
             when (change.section) {
                 SeerrSection.Requests -> state.copy(requests = change.value)
                 SeerrSection.Search -> state.copy(search = change.value)
                 else -> state.copy(discover = change.value)
             }
-        is SeerrChange.Detail -> state.copy(detail = change.value)
+        is SeerrChange.Detail -> {
+            val previous = state.detail
+            val next = change.value
+            val detail =
+                when {
+                    next == null -> null
+                    previous == null ||
+                        next.entryId != previous.entryId ||
+                        next.key != previous.key ||
+                        next.detail !== previous.detail ||
+                        next.quality != previous.quality ||
+                        next.selectedSeasons != previous.selectedSeasons ||
+                        next.selectionEnabled != previous.selectionEnabled ||
+                        next.submitting != previous.submitting ||
+                        next.error != previous.error -> next.project(state.connection.connection)
+                    else -> next
+                }
+            state.copy(detail = detail)
+        }
         is SeerrChange.Section ->
             state.copy(
                 section = change.value,

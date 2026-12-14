@@ -217,6 +217,12 @@ private data class SeerrRetryFocusReturn(
     val cancelled: Boolean = false,
 )
 
+private fun SeerrViewModel.entryIntents(entryId: Long?): (SeerrIntent) -> Unit =
+    { intent ->
+        val current = state.value
+        if (entryId == (current.person?.entryId ?: current.detail?.entryId)) accept(intent)
+    }
+
 @Composable
 internal fun TvSeerrScreen(
     viewModel: SeerrViewModel,
@@ -227,7 +233,9 @@ internal fun TvSeerrScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     SeerrScreenEffects(viewModel, onOpenLibrary)
-    TvSeerrContent(state, session, viewModel.owner.account, viewModel::accept, onBack, modifier)
+    val entryId = state.person?.entryId ?: state.detail?.entryId
+    val onIntent = remember(viewModel, entryId) { viewModel.entryIntents(entryId) }
+    TvSeerrContent(state, session, viewModel.owner.account, onIntent, onBack, modifier)
 }
 
 /** The signed-out launcher supplies its public image loader and the rail focus callbacks. */
@@ -244,7 +252,10 @@ fun TvSeerrScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     SeerrScreenEffects(viewModel)
     val owner = viewModel.owner
-    val registration = state.artworkScope(owner)
+    val registration =
+        remember(owner, state.connected, state.connection.token?.connectionGeneration) {
+            state.artworkScope(owner)
+        }
     key(registration) {
         val coordinator = rememberTvFocusCoordinator()
         val bridge = remember(coordinator) { TvRouteEntryDetailFocusBridge(coordinator, coordinator.activeRouteEntryId) }
@@ -283,11 +294,12 @@ fun TvSeerrScreen(
             LocalDetailFocusBridge provides bridge,
             LocalDetailInteractionMode provides DetailInteractionMode.Dpad,
         ) {
+            val entryId = state.person?.entryId ?: state.detail?.entryId
             TvSeerrContent(
                 state,
                 null,
                 owner.account,
-                viewModel::accept,
+                remember(viewModel, entryId) { viewModel.entryIntents(entryId) },
                 { returnFocus.value() },
                 Modifier.fillMaxSize().background(LocalAppBackgroundBrush.current),
             )
@@ -352,6 +364,9 @@ private fun TvSeerrContent(
     val body = rememberTvFocusScopeNode(listOf("requests", surface))
     val currentState by rememberUpdatedState(state)
     val currentBody by rememberUpdatedState(body)
+    val browseSlots =
+        if (state.ownerValid && state.section != SeerrSection.Connection) tvSeerrBrowseSlots(state, demo) else emptyMap()
+    val currentBrowseSlots by rememberUpdatedState(browseSlots)
     val currentTab by rememberUpdatedState(selectedTab)
     var pendingEntry by remember { mutableStateOf(false) }
     var entryGeneration by remember { mutableStateOf(0L) }
@@ -472,7 +487,7 @@ private fun TvSeerrContent(
                         openerValid -> (if (kind == "filters") filterRequester else catalogRequester).requestFocusSafely()
                         !latest.ownerValid -> rail.requestRailFocus()
                         latest.detail == null -> currentTab.requestFocusSafely()
-                        else -> currentBody.requestEntry(tvSeerrFocusSlots(latest, canLogin = false, demo = demo).keys.toList())
+                        else -> currentBody.requestEntry(currentBrowseSlots.keys.toList())
                     }
                 }
                 dismissedPicker = null
@@ -679,7 +694,13 @@ private fun TvSeerrContent(
                         password = ""
                     }
                 }
-                val slots = tvSeerrFocusSlots(state, state.connection.canLogin(identifier, password), demo)
+                val slots =
+                    when {
+                        !state.ownerValid -> mapOf("owner-return" to 1)
+                        state.section == SeerrSection.Connection ->
+                            tvSeerrConnectionSlots(state.connection, state.connection.canLogin(identifier, password))
+                        else -> browseSlots
+                    }
                 val latestSlots by rememberUpdatedState(slots)
                 val workScope = rememberCoroutineScope()
                 var entered by remember { mutableStateOf(retryReturn != null) }
@@ -1104,76 +1125,94 @@ private fun TvSeerrContent(
     state.detail?.takeIf { it.libraryPickerVisible || it.qualityPickerVisible }?.let { TvSeerrQualityPicker(it, onIntent) }
 }
 
-/** Lazy slots are layout positions, separate from the stable focus keys. */
-private fun tvSeerrFocusSlots(
-    state: SeerrUiState,
+private fun tvSeerrConnectionSlots(
+    connection: SeerrConnectionUi,
     canLogin: Boolean,
-    demo: Boolean,
 ): Map<String, Int> =
     buildMap {
-        val detail = state.detail
-        if (!state.ownerValid) {
-            put("owner-return", 1)
-        } else if (state.section == SeerrSection.Connection) {
-            val connection = state.connection
-            val service = connection.connection.service
-            if (!connection.busy) {
-                if (connection.canDisconnect || connection.retryRestore) {
-                    put("verify", 0)
-                    if (connection.canDisconnect) put("disconnect", 0)
-                } else {
-                    put("url", 0)
-                    if (connection.url.isNotBlank()) put("validate", 0)
-                    if (service != null) {
-                        if (service.jellyfinLoginEnabled) put("jellyfin-login", 0)
-                        if (service.localLoginEnabled) put("local-login", 0)
-                        if (service.jellyfinLoginEnabled || service.localLoginEnabled) {
-                            put("identifier", 0)
-                            put("password", 0)
-                            if (canLogin) put("login", 0)
-                        }
-                        if (service.quickConnectSupported) put("quick-connect", 0)
+        val service = connection.connection.service
+        if (!connection.busy) {
+            if (connection.canDisconnect || connection.retryRestore) {
+                put("verify", 0)
+                if (connection.canDisconnect) put("disconnect", 0)
+            } else {
+                put("url", 0)
+                if (connection.url.isNotBlank()) put("validate", 0)
+                if (service != null) {
+                    if (service.jellyfinLoginEnabled) put("jellyfin-login", 0)
+                    if (service.localLoginEnabled) put("local-login", 0)
+                    if (service.jellyfinLoginEnabled || service.localLoginEnabled) {
+                        put("identifier", 0)
+                        put("password", 0)
+                        if (canLogin) put("login", 0)
                     }
+                    if (service.quickConnectSupported) put("quick-connect", 0)
                 }
             }
-            put("cancel-auth", 0)
-        } else if (state.restricted || !state.connected) {
-            put(if (state.connection.managementAvailable) "manage" else "owner-return", 1)
-        } else if ((detail?.loading == true && detail.detail == null) ||
-            (detail == null && state.section == SeerrSection.Requests && state.feed.loading && state.feed.rows.isEmpty())
-        ) {
-            put("loading", 0)
-        } else if (detail != null) {
-            if ((detail.error != null || !detail.admissionFresh) &&
-                !detail.loading &&
-                !detail.submitting &&
-                !detail.reconciling
-            ) {
-                put("recovery", 0)
+        }
+        put("cancel-auth", 0)
+    }
+
+/** Lazy slots are layout positions, separate from the stable focus keys. */
+@Composable
+private fun tvSeerrBrowseSlots(
+    state: SeerrUiState,
+    demo: Boolean,
+): Map<String, Int> {
+    if (state.restricted || !state.connected) {
+        return mapOf((if (state.connection.managementAvailable) "manage" else "owner-return") to 1)
+    }
+    val detail = state.detail
+    if (detail == null) {
+        val feed = state.feed
+        return remember(state.section, feed.rows, feed.loading, feed.error) {
+            buildMap {
+                if (state.section == SeerrSection.Requests && feed.loading && feed.rows.isEmpty()) {
+                    put("loading", 0)
+                    return@buildMap
+                }
+                feed.rows.forEachIndexed { index, row -> put(row.id, index) }
+                if (state.section == SeerrSection.Search) put("search", 0)
+                if (feed.loading && feed.rows.isEmpty()) put("feed-loading", 0)
+                if (feed.error != null) put("feed-retry", feed.rows.size)
+                if (!feed.loading && feed.error == null && feed.rows.isEmpty()) put("feed-empty", 0)
             }
+        }
+    }
+    val value = detail.detail
+    val idle = !detail.loading && !detail.submitting && !detail.reconciling
+    val recovery = (detail.error != null || !detail.admissionFresh) && idle
+    val library = idle && detail.admissionFresh && !detail.resolvingLibrary && detail.libraryAvailable
+    val quality = detail.selectionEnabled && detail.requestQualities.size > 1
+    return remember(
+        value,
+        idle,
+        recovery,
+        library,
+        quality,
+        detail.loading,
+        detail.reviewEnabled,
+        detail.seasons,
+        detail.uncertain,
+        detail.relatedEnabled,
+        detail.related.phase,
+        detail.related.rows,
+        demo,
+    ) {
+        buildMap {
+            if (recovery) put("recovery", 0)
             if (detail.loading) put("loading", 0)
-            val value = detail.detail
             if (value != null) {
                 if (detail.reviewEnabled) put("request", 0)
-                if (detail.libraryAvailable &&
-                    detail.admissionFresh &&
-                    !detail.loading &&
-                    !detail.submitting &&
-                    !detail.resolvingLibrary &&
-                    !detail.reconciling
-                ) {
-                    put("library", 0)
-                }
-                if (detail.selectionEnabled && detail.requestQualities.size > 1) {
-                    put("quality", 0)
-                }
+                if (library) put("library", 0)
+                if (quality) put("quality", 0)
                 var slot = 1
                 if (detail.seasons.isNotEmpty()) {
                     detail.seasons.forEach { put("season:${it.season.number}", slot) }
                     slot++
                 }
                 if (detail.uncertain) {
-                    if (!detail.loading && !detail.reconciling && !detail.submitting) put("reconcile", slot)
+                    if (idle) put("reconcile", slot)
                     slot++
                 }
                 if (value.cast.isNotEmpty()) {
@@ -1190,14 +1229,9 @@ private fun tvSeerrFocusSlots(
                 }
                 if (demo) put(TMDB_CREDITS, if (detail.showsSimilarShelf) slot + 1 else slot)
             }
-        } else {
-            state.feed.rows.forEachIndexed { index, row -> put(row.id, index) }
-            if (state.section == SeerrSection.Search) put("search", 0)
-            if (state.feed.loading && state.feed.rows.isEmpty()) put("feed-loading", 0)
-            if (state.feed.error != null) put("feed-retry", state.feed.rows.size)
-            if (!state.feed.loading && state.feed.error == null && state.feed.rows.isEmpty()) put("feed-empty", 0)
         }
     }
+}
 
 @Composable
 private fun seerrFocus(
@@ -1687,17 +1721,26 @@ private fun TvSeerrDetail(
             }
         }
     LaunchedEffect(seasonScroll) {
-        snapshotFlow { SeerrScrollPosition(seasonScroll.firstVisibleItemIndex, seasonScroll.firstVisibleItemScrollOffset) }
+        snapshotFlow {
+            if (seasonScroll.isScrollInProgress) return@snapshotFlow null
+            SeerrScrollPosition(seasonScroll.firstVisibleItemIndex, seasonScroll.firstVisibleItemScrollOffset)
+        }.filterNotNull()
             .distinctUntilChanged()
             .collect { onIntent(SeerrIntent.RememberSeasonScroll(it)) }
     }
     LaunchedEffect(castScroll) {
-        snapshotFlow { SeerrScrollPosition(castScroll.firstVisibleItemIndex, castScroll.firstVisibleItemScrollOffset) }
+        snapshotFlow {
+            if (castScroll.isScrollInProgress) return@snapshotFlow null
+            SeerrScrollPosition(castScroll.firstVisibleItemIndex, castScroll.firstVisibleItemScrollOffset)
+        }.filterNotNull()
             .distinctUntilChanged()
             .collect { onIntent(SeerrIntent.RememberCastScroll(it)) }
     }
     LaunchedEffect(relatedScroll) {
-        snapshotFlow { SeerrScrollPosition(relatedScroll.firstVisibleItemIndex, relatedScroll.firstVisibleItemScrollOffset) }
+        snapshotFlow {
+            if (relatedScroll.isScrollInProgress) return@snapshotFlow null
+            SeerrScrollPosition(relatedScroll.firstVisibleItemIndex, relatedScroll.firstVisibleItemScrollOffset)
+        }.filterNotNull()
             .distinctUntilChanged()
             .collect { onIntent(SeerrIntent.RememberRelatedScroll(it)) }
     }
@@ -1997,7 +2040,26 @@ private fun TvSeerrDetail(
                                         scope.onChildFocused(id, TvFocusTargetKind.Item, index)
                                         trackedIntent(SeerrIntent.Focused(id))
                                     },
-                                    onClick = { if (state.relatedEnabled) onIntent(SeerrIntent.OpenSimilar(row.id)) },
+                                    onClick = {
+                                        if (state.relatedEnabled) {
+                                            trackedIntent(SeerrIntent.Focused(id))
+                                            onIntent(
+                                                SeerrIntent.RememberScroll(
+                                                    true,
+                                                    SeerrScrollPosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset),
+                                                ),
+                                            )
+                                            onIntent(
+                                                SeerrIntent.RememberRelatedScroll(
+                                                    SeerrScrollPosition(
+                                                        relatedScroll.firstVisibleItemIndex,
+                                                        relatedScroll.firstVisibleItemScrollOffset,
+                                                    ),
+                                                ),
+                                            )
+                                            onIntent(SeerrIntent.OpenSimilar(row.id))
+                                        }
+                                    },
                                     modifier = Modifier.alpha(if (state.relatedEnabled) 1f else 0.5f).then(boundary(id)),
                                     focusRequester = scope.rememberChildRequester(id),
                                     focusChildModifier =
@@ -2378,14 +2440,18 @@ private fun TvSeerrPerson(
     val restoreId = remember(state.entryId) { state.focusedId }
     val credits = state.credits
     BackHandler { onIntent(SeerrIntent.Back) }
+
+    fun positions() =
+        SeerrIntent.RememberPerson(
+            SeerrScrollPosition(offset = scroll.value),
+            SeerrScrollPosition(movies.firstVisibleItemIndex, movies.firstVisibleItemScrollOffset),
+            SeerrScrollPosition(series.firstVisibleItemIndex, series.firstVisibleItemScrollOffset),
+        )
+
     LaunchedEffect(scroll, movies, series) {
         snapshotFlow {
-            SeerrIntent.RememberPerson(
-                SeerrScrollPosition(offset = scroll.value),
-                SeerrScrollPosition(movies.firstVisibleItemIndex, movies.firstVisibleItemScrollOffset),
-                SeerrScrollPosition(series.firstVisibleItemIndex, series.firstVisibleItemScrollOffset),
-            )
-        }.distinctUntilChanged().collect { onIntent(it) }
+            if (scroll.isScrollInProgress || movies.isScrollInProgress || series.isScrollInProgress) null else positions()
+        }.filterNotNull().distinctUntilChanged().collect { onIntent(it) }
     }
     TvPersonContent(
         session = session,
@@ -2396,13 +2462,7 @@ private fun TvSeerrPerson(
         onFavoritesSelected = {},
         onSettingsSelected = {},
         onItemSelected = {
-            onIntent(
-                SeerrIntent.RememberPerson(
-                    SeerrScrollPosition(offset = scroll.value),
-                    SeerrScrollPosition(movies.firstVisibleItemIndex, movies.firstVisibleItemScrollOffset),
-                    SeerrScrollPosition(series.firstVisibleItemIndex, series.firstVisibleItemScrollOffset),
-                ),
-            )
+            onIntent(positions())
             onIntent(SeerrIntent.PersonFocused(it.id))
             onIntent(SeerrIntent.OpenCredit(it.id))
         },

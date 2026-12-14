@@ -579,7 +579,7 @@ class SeerrViewModel(
         reduce(SeerrChange.Connection(transform(state.value.connection)))
 
     private fun updateDetail(transform: (SeerrDetailUi) -> SeerrDetailUi) {
-        state.value.detail?.let { reduce(SeerrChange.Detail(transform(it).project(state.value.connection.connection))) }
+        state.value.detail?.let { reduce(SeerrChange.Detail(transform(it))) }
     }
 
     private fun catalogAllowed(): Boolean {

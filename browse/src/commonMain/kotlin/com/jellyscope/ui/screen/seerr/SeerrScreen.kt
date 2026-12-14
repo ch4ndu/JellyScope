@@ -101,7 +101,12 @@ fun SeerrScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     SeerrScreenEffects(viewModel, onOpenLibrary)
-    SeerrContent(state, session, onSettingsClick, bottomContentPadding, viewModel::accept, modifier)
+    val entryId = state.person?.entryId ?: state.detail?.entryId
+    val onIntent: (SeerrIntent) -> Unit = { intent ->
+        val current = viewModel.state.value
+        if (entryId == (current.person?.entryId ?: current.detail?.entryId)) viewModel.accept(intent)
+    }
+    SeerrContent(state, session, onSettingsClick, bottomContentPadding, onIntent, modifier)
 }
 
 /** Shared lifecycle bridge only; TV supplies its own focusable rendering. */

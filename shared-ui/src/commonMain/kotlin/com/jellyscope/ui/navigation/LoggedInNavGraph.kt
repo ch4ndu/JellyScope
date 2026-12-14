@@ -7,6 +7,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -160,16 +161,15 @@ internal fun LoggedInNavGraph(
         }
         composable(Routes.Requests) {
             val viewModel = requestsViewModel()
-            val requestsState by viewModel.state.collectAsStateWithLifecycle()
-            BackHandler(
-                enabled =
-                    requestsState.ownerValid &&
-                        (
-                            requestsState.detail != null ||
-                                requestsState.connection.authenticating ||
-                                requestsState.section == SeerrSection.Connection
-                        ),
-            ) {
+            val requestsState = viewModel.state.collectAsStateWithLifecycle()
+            val handlesBack by remember(requestsState) {
+                derivedStateOf {
+                    val state = requestsState.value
+                    state.ownerValid &&
+                        (state.detail != null || state.connection.authenticating || state.section == SeerrSection.Connection)
+                }
+            }
+            BackHandler(enabled = handlesBack) {
                 viewModel.accept(SeerrIntent.Back)
             }
             LoggedInScreenFrame(
