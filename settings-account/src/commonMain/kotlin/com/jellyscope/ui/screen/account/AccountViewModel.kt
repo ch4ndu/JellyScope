@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -50,6 +51,8 @@ class AccountViewModel(
     private val releaseDownloadRemovalPreviewUseCase: DownloadRemovalPreviewReleaser? = null,
     private val workDispatcher: CoroutineDispatcher = platformIoDispatcher(),
 ) : ViewModel() {
+    private val accounts = observeAccountsUseCase()
+    private var owner = accounts.value.singleOrNull { it.isActive }?.let(::accountIdentity)
     private val _state = MutableStateFlow(AccountUiState())
     val state: StateFlow<AccountUiState> = _state.asStateFlow()
     private var removalJob: Job? = null
@@ -60,6 +63,13 @@ class AccountViewModel(
     }
 
     fun accept(intent: AccountIntent) {
+        if (intent != AccountIntent.DismissPendingRemoval) {
+            val active = accounts.value.singleOrNull { it.isActive }
+            if (!viewModelScope.isActive || active == null || accountIdentity(active) != owner) {
+                accountLogger.i { "stage=account-command event=rejected reason=stale-owner" }
+                return
+            }
+        }
         when (intent) {
             is AccountIntent.AddAccount -> addAccount(intent.serverUrl, intent.username, intent.password)
             is AccountIntent.SwitchTo -> switchTo(intent.accountId)
@@ -74,7 +84,7 @@ class AccountViewModel(
                         confirmation != null -> "confirmation"
                         else -> "settling"
                     }
-                removalLogger.i { "stage=account-removal event=dismissed state=$phase" }
+                accountLogger.i { "stage=account-removal event=dismissed state=$phase" }
                 job.cancel()
             }
         }
@@ -82,8 +92,10 @@ class AccountViewModel(
 
     init {
         viewModelScope.launch {
-            observeAccountsUseCase().collect { accounts ->
-                reduce(AccountChange.AccountsObserved(accounts))
+            accounts.collect { current ->
+                // The first active account owns this visit even while a switch remounts Settings.
+                if (owner == null) owner = current.singleOrNull { it.isActive }?.let(::accountIdentity)
+                reduce(AccountChange.AccountsObserved(current))
             }
         }
     }
@@ -125,7 +137,7 @@ class AccountViewModel(
 
     private fun signOut(accountId: String) {
         if (removalJob != null) return
-        val account = _state.value.accounts.firstOrNull { it.accountId == accountId } ?: return
+        val account = accounts.value.firstOrNull { it.accountId == accountId } ?: return
         val scope = SessionRemovalScope.Account(accountIdentity(account))
         val reader = getDownloadRemovalPreviewUseCase
         val issuer = issueDownloadRemovalAuthorizationUseCase
@@ -141,10 +153,10 @@ class AccountViewModel(
                     error = accountRemovalMutex.withLock { removeWithPreview(accountId, scope, reader, issuer) }
                 }
             } catch (cancellation: CancellationException) {
-                removalLogger.i { "stage=account-removal event=cancelled" }
+                accountLogger.i { "stage=account-removal event=cancelled" }
                 throw cancellation
             } catch (failure: Throwable) {
-                removalLogger.w {
+                accountLogger.w {
                     formatSafeFailureDiagnostic(stage = "account-removal", event = "failed", throwable = failure)
                 }
                 error = failure.toUiError()
@@ -185,13 +197,13 @@ class AccountViewModel(
                 withContext(workDispatcher) {
                     signOutAccountAction(accountId, authorization).getOrThrow()
                     acquired = null
-                    removalLogger.i { "stage=account-removal event=sign-out result=consumed" }
+                    accountLogger.i { "stage=account-removal event=sign-out result=consumed" }
                 }
                 return null
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (failure: Throwable) {
-                removalLogger.w {
+                accountLogger.w {
                     formatSafeFailureDiagnostic("account-removal", "failed", operation, failure)
                 }
                 // A stale empty preview gets one automatic reread. A new confirmation starts a new attempt.
@@ -220,12 +232,12 @@ class AccountViewModel(
             try {
                 val released = withContext(workDispatcher) { release(scope, preview) }
                 val result = if (released) "released" else "not-held"
-                removalLogger.i { "stage=account-removal-preview event=release result=$result" }
+                accountLogger.i { "stage=account-removal-preview event=release result=$result" }
             } catch (_: CancellationException) {
                 // The coordinator releases both guards before issuing the cancellable queue wake.
-                removalLogger.i { "stage=account-removal-preview event=release result=wake-cancelled" }
+                accountLogger.i { "stage=account-removal-preview event=release result=wake-cancelled" }
             } catch (failure: Throwable) {
-                removalLogger.w {
+                accountLogger.w {
                     formatSafeFailureDiagnostic(
                         stage = "account-removal-preview",
                         event = "release-failed",
@@ -255,4 +267,4 @@ private fun Throwable.toUiError(): AccountUiError =
 
 // A reopened Settings owner can receive the same guarded preview until the old owner's release finishes.
 private val accountRemovalMutex = Mutex()
-private val removalLogger = diagnosticLogger(DiagnosticTag.SettingsViewModel)
+private val accountLogger = diagnosticLogger(DiagnosticTag.SettingsViewModel)

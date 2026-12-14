@@ -65,6 +65,7 @@ import com.jellyscope.core.domain.playback.PlayerBackend
 import com.jellyscope.core.domain.playback.PlayerHdrMode
 import com.jellyscope.core.domain.playback.playbackQualityChoices
 import com.jellyscope.core.domain.playback.vlcTranscodeBudgetOptions
+import com.jellyscope.core.util.LogBufferSize
 import com.jellyscope.tv.TvSettingsPreferencesIntent
 import com.jellyscope.tv.TvSettingsPreferencesViewModel
 import com.jellyscope.ui.generated.resources.Res
@@ -493,7 +494,7 @@ internal fun TvSettingsContent(
                     TvSettingsSectionRow(section, contentStartPadding) {
                         tvSettingsGridRows[section.row].forEach { tile ->
                             val presentation =
-                                tvSettingsTilePresentation(tile, state, accountState, focusedCardZoomEnabled, showLibraryGridHero)
+                                tvSettingsTilePresentation(tile, state, focusedCardZoomEnabled, showLibraryGridHero)
                             TvSettingsGridTile(
                                 icon = settingsTileIcon(tile),
                                 coral = tile.usesCoralIcon(),
@@ -777,12 +778,9 @@ private fun tvSettingsSectionTitle(section: TvSettingsSectionId): String =
 private fun tvSettingsTilePresentation(
     tile: TvSettingsTileId,
     state: SettingsUiState,
-    accountState: AccountUiState,
     focusedCardZoomEnabled: Boolean,
     showLibraryGridHero: Boolean,
 ): TvSettingsTilePresentation {
-    val auto = stringResource(R.string.tv_settings_language_auto)
-    val unknown = stringResource(R.string.tv_settings_player_unknown)
     val presentation =
         when (tile) {
             TvSettingsTileId.Server -> TvSettingsTilePresentation(stringResource(R.string.tv_settings_server_name), state.serverName)
@@ -827,12 +825,12 @@ private fun tvSettingsTilePresentation(
             TvSettingsTileId.AudioLanguage ->
                 TvSettingsTilePresentation(
                     stringResource(R.string.tv_settings_audio_language),
-                    state.playbackPreferences.preferredAudioLanguage ?: auto,
+                    state.playbackPreferences.preferredAudioLanguage ?: stringResource(R.string.tv_settings_language_auto),
                 )
             TvSettingsTileId.SubtitleLanguage ->
                 TvSettingsTilePresentation(
                     stringResource(R.string.tv_settings_subtitle_language),
-                    state.playbackPreferences.preferredSubtitleLanguage ?: auto,
+                    state.playbackPreferences.preferredSubtitleLanguage ?: stringResource(R.string.tv_settings_language_auto),
                 )
             TvSettingsTileId.MaxBitrate ->
                 TvSettingsTilePresentation(
@@ -896,12 +894,12 @@ private fun tvSettingsTilePresentation(
                     state.playerDevicePolicy
                         ?.capabilities
                         ?.videoCodecs
-                        ?.formatCapabilityValue(unknown) ?: unknown,
+                        .formatCapabilityValue(),
                 )
             TvSettingsTileId.AudioFormats ->
                 TvSettingsTilePresentation(
                     stringResource(R.string.tv_settings_audio_formats),
-                    state.playerDevicePolicy?.audioCodecs?.formatCapabilityValue(unknown) ?: unknown,
+                    state.playerDevicePolicy?.audioCodecs.formatCapabilityValue(),
                 )
             TvSettingsTileId.HdrHandling ->
                 TvSettingsTilePresentation(
@@ -916,10 +914,8 @@ private fun tvSettingsTilePresentation(
             TvSettingsTileId.RefreshCapabilities ->
                 TvSettingsTilePresentation(
                     stringResource(R.string.tv_settings_refresh_capabilities),
-                    if (state.playerDevicePolicy ==
-                        null
-                    ) {
-                        unknown
+                    if (state.playerDevicePolicy == null) {
+                        stringResource(R.string.tv_settings_player_unknown)
                     } else {
                         stringResource(R.string.tv_settings_capabilities_available)
                     },
@@ -1068,7 +1064,9 @@ private fun String.maskedSettingValue(): String =
         stringResource(R.string.tv_settings_concealed_value)
     }
 
-private fun List<String>.formatCapabilityValue(unknown: String): String = takeIf(List<String>::isNotEmpty)?.joinToString() ?: unknown
+@Composable
+private fun List<String>?.formatCapabilityValue(): String =
+    if (isNullOrEmpty()) stringResource(R.string.tv_settings_player_unknown) else joinToString()
 
 @Composable
 private fun TvSettingsScrollIndicator(
@@ -1168,7 +1166,7 @@ private fun TvSettingsTileDialog(
     val retrySave = onRetryPlaybackPreferences.takeIf { usesPlaybackPreferences && state.playbackPreferencesError }
     when (tile.action()) {
         TvSettingsTileAction.Detail -> {
-            val presentation = tvSettingsTilePresentation(tile, state, accountState, focusedCardZoomEnabled, showLibraryGridHero)
+            val presentation = tvSettingsTilePresentation(tile, state, focusedCardZoomEnabled, showLibraryGridHero)
             val detail =
                 if (tile == TvSettingsTileId.AboutJellyScope) {
                     stringResource(
@@ -1455,7 +1453,15 @@ private fun TvSettingsTileDialog(
                 },
                 onDismiss = onDismiss,
             )
-        TvSettingsTileAction.RefreshCapabilities -> TvRefreshCapabilitiesDialog(state, onRefreshPlayerDevicePolicy, onDismiss)
+        TvSettingsTileAction.RefreshCapabilities ->
+            TvRefreshCapabilitiesDialog(
+                available = state.playerDevicePolicy != null,
+                refreshing = state.isRefreshingPlayerDevicePolicy,
+                completion = state.playerDevicePolicyRefreshCompletion,
+                hasError = state.playerDevicePolicyError,
+                onRefresh = onRefreshPlayerDevicePolicy,
+                onDismiss = onDismiss,
+            )
         TvSettingsTileAction.OpenSubtitlesKey ->
             if (!state.isOpenSubtitlesApiKeyLoaded) {
                 TvOpenSubtitlesKeyStatusDialog(
@@ -1495,7 +1501,8 @@ private fun TvSettingsTileDialog(
             )
         TvSettingsTileAction.SendClientLogs ->
             TvClientLogsDialog(
-                state = state,
+                bufferSize = state.logBufferSize,
+                isSending = state.isSendingClientLogs,
                 feedback = logFeedback,
                 onSend = onSendClientLogs,
                 onDismiss = onDismiss,
@@ -1536,7 +1543,8 @@ private fun TvSettingsTileDialog(
         TvSettingsTileAction.SavePlaybackTimeline ->
             TvPlaybackTimelineDialog(
                 delivery = PlaybackTimelineDelivery.Save,
-                state = state,
+                activity = state.playbackTimelineActivity,
+                collectLogs = state.collectLogs,
                 feedback = timelineSaveFeedback,
                 onAction = onSavePlaybackTimeline,
                 onDismiss = onDismiss,
@@ -1544,7 +1552,8 @@ private fun TvSettingsTileDialog(
         TvSettingsTileAction.SendPlaybackTimeline ->
             TvPlaybackTimelineDialog(
                 delivery = PlaybackTimelineDelivery.Send,
-                state = state,
+                activity = state.playbackTimelineActivity,
+                collectLogs = state.collectLogs,
                 feedback = timelineSendFeedback,
                 onAction = onSendPlaybackTimeline,
                 onDismiss = onDismiss,
@@ -1555,13 +1564,14 @@ private fun TvSettingsTileDialog(
 @Composable
 private fun TvPlaybackTimelineDialog(
     delivery: PlaybackTimelineDelivery,
-    state: SettingsUiState,
+    activity: PlaybackTimelineActivity?,
+    collectLogs: Boolean,
     feedback: PlaybackTimelineFeedback?,
     onAction: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val actionRequester = remember { FocusRequester() }
-    val busy = state.playbackTimelineActivity != null
+    val busy = activity != null
     val title =
         stringResource(
             when (delivery) {
@@ -1588,7 +1598,7 @@ private fun TvPlaybackTimelineDialog(
                 ),
             color = com.jellyscope.ui.theme.LocalJellyfinPalette.current.textSecondary,
         )
-        if (!state.collectLogs) {
+        if (!collectLogs) {
             TvText(
                 text = stringResource(R.string.tv_settings_timeline_requires_collection),
                 color = com.jellyscope.ui.theme.LocalJellyfinPalette.current.error,
@@ -1604,11 +1614,11 @@ private fun TvPlaybackTimelineDialog(
             )
         }
         TvSettingsDialogAction(
-            text = tvPlaybackTimelineProgress(state, delivery) ?: title,
+            text = tvPlaybackTimelineProgress(activity, delivery) ?: title,
             focusRequester = actionRequester,
             onClick = onAction,
             // The prepare and send actions re-check collection; this mirrors the switch and blocks re-entry.
-            enabled = state.collectLogs && !busy,
+            enabled = collectLogs && !busy,
         )
     }
 }
@@ -1618,7 +1628,7 @@ private fun tvPlaybackTimelineTileValue(
     state: SettingsUiState,
     delivery: PlaybackTimelineDelivery,
 ): String =
-    tvPlaybackTimelineProgress(state, delivery)
+    tvPlaybackTimelineProgress(state.playbackTimelineActivity, delivery)
         ?: if (!state.collectLogs) {
             stringResource(R.string.tv_settings_timeline_collection_off)
         } else {
@@ -1631,10 +1641,10 @@ private fun tvPlaybackTimelineTileValue(
 
 @Composable
 private fun tvPlaybackTimelineProgress(
-    state: SettingsUiState,
+    activity: PlaybackTimelineActivity?,
     delivery: PlaybackTimelineDelivery,
 ): String? =
-    when (state.playbackTimelineActivity) {
+    when (activity) {
         PlaybackTimelineActivity.Preparing -> stringResource(R.string.tv_settings_timeline_preparing)
         PlaybackTimelineActivity.Saving ->
             stringResource(R.string.tv_settings_timeline_saving).takeIf { delivery == PlaybackTimelineDelivery.Save }
@@ -1662,7 +1672,8 @@ private fun tvPlaybackTimelineFeedback(feedback: PlaybackTimelineFeedback): Stri
 
 @Composable
 private fun TvClientLogsDialog(
-    state: SettingsUiState,
+    bufferSize: LogBufferSize,
+    isSending: Boolean,
     feedback: SendClientLogsResult?,
     onSend: () -> Unit,
     onDismiss: () -> Unit,
@@ -1680,8 +1691,8 @@ private fun TvClientLogsDialog(
             text =
                 stringResource(
                     R.string.tv_settings_log_buffer,
-                    state.logBufferSize.entryCount,
-                    state.logBufferSize.byteCount / 1_024,
+                    bufferSize.entryCount,
+                    bufferSize.byteCount / 1_024,
                 ),
             color = com.jellyscope.ui.theme.LocalJellyfinPalette.current.textSecondary,
             maxLines = 1,
@@ -1699,10 +1710,10 @@ private fun TvClientLogsDialog(
             )
         }
         TvSettingsDialogAction(
-            text = stringResource(if (state.isSendingClientLogs) R.string.tv_settings_log_sending else R.string.tv_settings_send_logs),
+            text = stringResource(if (isSending) R.string.tv_settings_log_sending else R.string.tv_settings_send_logs),
             focusRequester = sendRequester,
             onClick = onSend,
-            enabled = tvClientLogsSendEnabled(state.isSendingClientLogs),
+            enabled = tvClientLogsSendEnabled(isSending),
         )
     }
 }
@@ -2169,17 +2180,20 @@ private fun TvClearSubtitlesDialog(
 
 @Composable
 private fun TvRefreshCapabilitiesDialog(
-    state: SettingsUiState,
+    available: Boolean,
+    refreshing: Boolean,
+    completion: Int,
+    hasError: Boolean,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val refreshRequester = remember { FocusRequester() }
     var submitted by remember { mutableStateOf(false) }
-    var completionAtSubmit by remember { mutableIntStateOf(state.playerDevicePolicyRefreshCompletion) }
+    var completionAtSubmit by remember { mutableIntStateOf(completion) }
     LaunchedEffect(refreshRequester) { requestTvFocusWithRetry { refreshRequester.requestFocusSafely() } }
-    LaunchedEffect(state.playerDevicePolicyRefreshCompletion, state.playerDevicePolicyError) {
-        if (submitted && state.playerDevicePolicyRefreshCompletion != completionAtSubmit) {
-            if (state.playerDevicePolicyError) {
+    LaunchedEffect(completion, hasError) {
+        if (submitted && completion != completionAtSubmit) {
+            if (hasError) {
                 submitted = false
             } else {
                 onDismiss()
@@ -2189,14 +2203,12 @@ private fun TvRefreshCapabilitiesDialog(
     TvSettingsDialogFrame(
         title = stringResource(R.string.tv_settings_refresh_capabilities),
         onDismiss = {
-            if (!submitted && !state.isRefreshingPlayerDevicePolicy) onDismiss()
+            if (!submitted && !refreshing) onDismiss()
         },
     ) {
         TvText(
             text =
-                if (state.playerDevicePolicy ==
-                    null
-                ) {
+                if (!available) {
                     stringResource(R.string.tv_settings_capabilities_unknown)
                 } else {
                     stringResource(R.string.tv_settings_capabilities_available)
@@ -2204,23 +2216,23 @@ private fun TvRefreshCapabilitiesDialog(
             color = com.jellyscope.ui.theme.LocalJellyfinPalette.current.textSecondary,
             maxLines = 3,
         )
-        if (state.playerDevicePolicyError) {
+        if (hasError) {
             TvText(
                 text = stringResource(R.string.tv_settings_refresh_capabilities_error),
                 color = com.jellyscope.ui.theme.LocalJellyfinPalette.current.error,
                 maxLines = 2,
             )
         }
-        if (state.isRefreshingPlayerDevicePolicy) TvSpinner(size = TvDimens.spinnerSize)
+        if (refreshing) TvSpinner(size = TvDimens.spinnerSize)
         TvSettingsDialogAction(
             text =
                 stringResource(
-                    if (state.playerDevicePolicyError) R.string.tv_retry else R.string.tv_settings_refresh_capabilities,
+                    if (hasError) R.string.tv_retry else R.string.tv_settings_refresh_capabilities,
                 ),
             focusRequester = refreshRequester,
-            enabled = !submitted && !state.isRefreshingPlayerDevicePolicy,
+            enabled = !submitted && !refreshing,
             onClick = {
-                completionAtSubmit = state.playerDevicePolicyRefreshCompletion
+                completionAtSubmit = completion
                 submitted = true
                 onRefresh()
             },

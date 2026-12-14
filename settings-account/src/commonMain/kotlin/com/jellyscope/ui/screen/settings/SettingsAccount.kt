@@ -99,36 +99,6 @@ internal fun AccountSettingsSection(
     onOpenRow: (SettingsRowId) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var accountDialogSubmitted by remember { mutableStateOf(false) }
-    var addDialogSubmitted by remember { mutableStateOf(false) }
-    var addOperationStarted by remember { mutableStateOf(false) }
-
-    LaunchedEffect(openRow) {
-        if (openRow != SettingsRowId.ActiveAccount) {
-            accountDialogSubmitted = false
-        }
-        if (openRow != SettingsRowId.AddAccount) {
-            addDialogSubmitted = false
-            addOperationStarted = false
-        }
-    }
-    LaunchedEffect(openRow, accountState.isAddingAccount, accountState.error, addDialogSubmitted) {
-        if (openRow == SettingsRowId.AddAccount && accountState.isAddingAccount) {
-            addOperationStarted = true
-        }
-        if (
-            openRow == SettingsRowId.AddAccount &&
-            addDialogSubmitted &&
-            addOperationStarted &&
-            !accountState.isAddingAccount &&
-            accountState.error == null
-        ) {
-            addDialogSubmitted = false
-            addOperationStarted = false
-            onDismiss()
-        }
-    }
-
     val activeAccount = accountState.accounts.firstOrNull { account -> account.isActive }
     val activeAccountValue =
         stringResource(
@@ -192,6 +162,7 @@ internal fun AccountSettingsSection(
     )
 
     if (openRow == SettingsRowId.ActiveAccount) {
+        var accountDialogSubmitted by remember { mutableStateOf(false) }
         val dismissRemoval by rememberUpdatedState(onDismissAccountRemoval)
         DisposableEffect(Unit) {
             onDispose { dismissRemoval() }
@@ -222,6 +193,16 @@ internal fun AccountSettingsSection(
         }
     }
     if (openRow == SettingsRowId.AddAccount) {
+        var addDialogSubmitted by remember { mutableStateOf(false) }
+        var addOperationStarted by remember { mutableStateOf(false) }
+        LaunchedEffect(accountState.isAddingAccount, accountState.error, addDialogSubmitted) {
+            if (accountState.isAddingAccount) addOperationStarted = true
+            if (addDialogSubmitted && addOperationStarted && !accountState.isAddingAccount && accountState.error == null) {
+                addDialogSubmitted = false
+                addOperationStarted = false
+                onDismiss()
+            }
+        }
         AddAccountDialog(
             state = accountState,
             initialServerUrl = accountState.accounts.firstOrNull()?.serverUrl ?: serverUrl,

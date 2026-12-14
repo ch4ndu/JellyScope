@@ -321,7 +321,7 @@ fun SettingsContent(
                         onSignOutAccount = onSignOutAccount,
                         onConfirmAccountRemoval = onConfirmAccountRemoval,
                         onDismissAccountRemoval = onDismissAccountRemoval,
-                        openRow = openRow,
+                        openRow = openRow?.takeIf { it.section() == SettingsSectionId.Account },
                         onOpenRow = { openRow = it },
                         onDismiss = onDismiss,
                     )
@@ -336,14 +336,22 @@ fun SettingsContent(
                         onSetImageQuality = onSetImageQuality,
                         rememberLastLibraryView = state.rememberLastLibraryView,
                         onRememberLastLibraryViewChange = onSetRememberLastLibraryView,
-                        openRow = openRow,
+                        openRow = openRow?.takeIf { it.section() == SettingsSectionId.Appearance },
                         onOpenRow = { openRow = it },
                         onDismiss = onDismiss,
                     )
                 }
                 item(key = SettingsSectionId.Playback) {
                     PlaybackSettingsSection(
-                        state = state,
+                        preferences = state.playbackPreferences,
+                        preferencesEnabled = state.isPlaybackPreferencesLoaded,
+                        isLoadingPlaybackPreferences = state.isLoadingPlaybackPreferences,
+                        playbackPreferencesError = state.playbackPreferencesError,
+                        playerClockEnabled = state.playerClockEnabled,
+                        desktopMpvPresentation = state.desktopMpvPresentation,
+                        desktopMpvPresentationError = state.desktopMpvPresentationError,
+                        backendChoices = state.playerBackendChoices,
+                        selectedBackend = state.selectedPlayerBackend,
                         onReload = onReloadPlaybackPreferences,
                         onSetDefaultMaxBitrateBps = onSetDefaultMaxBitrateBps,
                         onSetDefaultQualityPolicy = onSetDefaultQualityPolicy,
@@ -357,7 +365,7 @@ fun SettingsContent(
                         onSetPlayerClockEnabled = onSetPlayerClockEnabled,
                         onSetAllowInsecureDesktopTls = onSetAllowInsecureDesktopTls,
                         onSetAutoPlayNextDelaySeconds = onSetAutoPlayNextDelaySeconds,
-                        openRow = openRow,
+                        openRow = openRow?.takeIf { it.section() == SettingsSectionId.Playback },
                         onOpenRow = { openRow = it },
                         onDismiss = onDismiss,
                         onSetDesktopMpvPresentation = onSetDesktopMpvPresentation,
@@ -368,21 +376,26 @@ fun SettingsContent(
                         preferences = state.playbackPreferences,
                         enabled = state.isPlaybackPreferencesLoaded,
                         onSetSegmentSkipPolicy = onSetSegmentSkipPolicy,
-                        openRow = openRow,
+                        openRow = openRow?.takeIf { it.section() == SettingsSectionId.SkipSegments },
                         onOpenRow = { openRow = it },
                         onDismiss = onDismiss,
                     )
                 }
                 item(key = SettingsSectionId.AdvancedPlayback) {
                     AdvancedPlaybackSettingsSection(
-                        state = state,
+                        playerDeviceSettings = state.playerDeviceSettings,
+                        policy = state.playerDevicePolicy,
+                        playerDevicePolicyError = state.playerDevicePolicyError,
+                        playerDevicePolicyRefreshCompletion = state.playerDevicePolicyRefreshCompletion,
+                        isRefreshingPlayerDevicePolicy = state.isRefreshingPlayerDevicePolicy,
+                        pictureInPictureEnabled = state.pictureInPictureEnabled,
                         onSetPlayerAudioMode = onSetPlayerAudioMode,
                         onSetPlayerHdrMode = onSetPlayerHdrMode,
                         onSetMaxVideoResolution = onSetMaxVideoResolution,
                         onSetIosPlaybackCompatibilityMode = onSetIosPlaybackCompatibilityMode,
                         onRefreshPlayerDevicePolicy = onRefreshPlayerDevicePolicy,
                         onSetPictureInPictureEnabled = onSetPictureInPictureEnabled,
-                        openRow = openRow,
+                        openRow = openRow?.takeIf { it.section() == SettingsSectionId.AdvancedPlayback },
                         onOpenRow = { openRow = it },
                         onDismiss = onDismiss,
                     )
@@ -417,7 +430,7 @@ fun SettingsContent(
                         localSubtitlesClearCompletion = state.localSubtitlesClearCompletion,
                         localSubtitlesClearError = state.localSubtitlesClearError,
                         onClearLocalSubtitles = onClearLocalSubtitles,
-                        openRow = openRow,
+                        openRow = openRow?.takeIf { it.section() == SettingsSectionId.Services },
                         onOpenRow = { openRow = it },
                         onDismiss = onDismiss,
                     )

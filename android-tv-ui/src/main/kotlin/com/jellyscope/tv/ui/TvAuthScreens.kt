@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,9 +62,11 @@ fun TvServerEntryScreen(
     showEmptyDiscovery: Boolean = false,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val currentOnServerValidated by rememberUpdatedState(onServerValidated)
 
-    LaunchedEffect(initialServerUrl) {
-        if (!initialServerUrl.isNullOrBlank() && state.input.isBlank()) {
+    LaunchedEffect(viewModel, initialServerUrl) {
+        val input = viewModel.state.value.input
+        if (!initialServerUrl.isNullOrBlank() && input.isBlank()) {
             viewModel.accept(ServerEntryIntent.UpdateInput(initialServerUrl))
         }
     }
@@ -71,7 +74,7 @@ fun TvServerEntryScreen(
     LaunchedEffect(viewModel) {
         viewModel.eventFlow.collect { event ->
             when (event) {
-                is ServerEntryEvent.Validated -> onServerValidated(event.serverInfo)
+                is ServerEntryEvent.Validated -> currentOnServerValidated(event.serverInfo)
             }
         }
     }
@@ -143,76 +146,15 @@ internal fun TvServerEntryContent(
         }
         Spacer(modifier = Modifier.height(TvDimens.launchSectionGap))
 
-        // Discovered servers as a horizontal list (matches the landscape mockup).
         if (hasDiscoveryContent || (showEmptyDiscovery && state.isDiscoveryAvailable)) {
-            TvAmbientSectionTitle(
-                text = stringResource(R.string.tv_discovered_title),
-                leadingIcon = LaunchIcons.Lan,
+            TvDiscoveredServers(
+                servers = state.discoveredServers,
+                isScanning = state.isScanning,
+                scanFailed = state.scanFailed,
+                enabled = !state.isValidating,
+                firstServerRequester = firstServerRequester,
+                onDiscoveredServerClick = onDiscoveredServerClick,
             )
-            LazyRow(
-                // Reserve both list edges so focus scaling cannot clip the first or last card.
-                contentPadding =
-                    PaddingValues(
-                        horizontal = TvDimens.launchListHorizontalReserve,
-                        vertical = TvDimens.gridContentTopPadding,
-                    ),
-                horizontalArrangement = Arrangement.spacedBy(TvDimens.formGap),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (!hasDiscoveryContent) {
-                    item(key = "none") {
-                        Text(
-                            text =
-                                if (state.scanFailed) {
-                                    stringResource(R.string.tv_discovery_failed)
-                                } else {
-                                    sharedStringResource(Res.string.server_entry_discovered_none)
-                                },
-                            color = AmbientLaunchTokens.textSecondary,
-                            style = AmbientTvBodyTextStyle,
-                        )
-                    }
-                }
-                if (state.isScanning) {
-                    item(key = "scanning") {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(TvDimens.settingsValueGap),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TvSpinner(
-                                size = TvDimens.launchSpinnerSize,
-                                color = AmbientLaunchTokens.accent,
-                            )
-                            Text(
-                                text = stringResource(R.string.tv_discovered_scanning),
-                                color = AmbientLaunchTokens.textSecondary,
-                                style = AmbientTvBodyTextStyle,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-                itemsIndexed(
-                    items = state.discoveredServers,
-                    key = { _, server -> server.id },
-                ) { index, server ->
-                    TvAmbientDiscoveredServerCard(
-                        server = server,
-                        onClick = { onDiscoveredServerClick(server) },
-                        enabled = !state.isValidating,
-                        modifier =
-                            Modifier
-                                .wrapContentWidth()
-                                .then(
-                                    if (index == 0) {
-                                        Modifier.focusRequester(firstServerRequester)
-                                    } else {
-                                        Modifier
-                                    },
-                                ),
-                    )
-                }
-            }
         }
         Spacer(modifier = Modifier.height(TvDimens.launchSectionGap.plus(20.dp)))
 
@@ -272,16 +214,97 @@ internal fun TvServerEntryContent(
                         .focusRequester(validateRequester)
                         .padding(bottom = 12.dp),
             )
-            TvAmbientSecondaryButton(
-                text = stringResource(R.string.tv_scan_again),
-                onClick = {
-                    validateRequester.requestFocusSafely()
-                    onScanAgain()
-                },
-                enabled = !state.isScanning,
+            if (state.isDiscoveryAvailable) {
+                TvAmbientSecondaryButton(
+                    text = stringResource(R.string.tv_scan_again),
+                    onClick = {
+                        validateRequester.requestFocusSafely()
+                        onScanAgain()
+                    },
+                    enabled = !state.isScanning,
+                    modifier =
+                        Modifier
+                            .padding(bottom = 12.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvDiscoveredServers(
+    servers: List<DiscoveredServerUi>,
+    isScanning: Boolean,
+    scanFailed: Boolean,
+    enabled: Boolean,
+    firstServerRequester: FocusRequester,
+    onDiscoveredServerClick: (DiscoveredServerUi) -> Unit,
+) {
+    TvAmbientSectionTitle(
+        text = stringResource(R.string.tv_discovered_title),
+        leadingIcon = LaunchIcons.Lan,
+    )
+    LazyRow(
+        // Reserve both list edges so focus scaling cannot clip the first or last card.
+        contentPadding =
+            PaddingValues(
+                horizontal = TvDimens.launchListHorizontalReserve,
+                vertical = TvDimens.gridContentTopPadding,
+            ),
+        horizontalArrangement = Arrangement.spacedBy(TvDimens.formGap),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        if (servers.isEmpty() && !isScanning) {
+            item(key = "none") {
+                Text(
+                    text =
+                        if (scanFailed) {
+                            stringResource(R.string.tv_discovery_failed)
+                        } else {
+                            sharedStringResource(Res.string.server_entry_discovered_none)
+                        },
+                    color = AmbientLaunchTokens.textSecondary,
+                    style = AmbientTvBodyTextStyle,
+                )
+            }
+        }
+        if (isScanning) {
+            item(key = "scanning") {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(TvDimens.settingsValueGap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TvSpinner(
+                        size = TvDimens.launchSpinnerSize,
+                        color = AmbientLaunchTokens.accent,
+                    )
+                    Text(
+                        text = stringResource(R.string.tv_discovered_scanning),
+                        color = AmbientLaunchTokens.textSecondary,
+                        style = AmbientTvBodyTextStyle,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        itemsIndexed(
+            items = servers,
+            key = { _, server -> server.id },
+        ) { index, server ->
+            TvAmbientDiscoveredServerCard(
+                server = server,
+                onClick = { onDiscoveredServerClick(server) },
+                enabled = enabled,
                 modifier =
                     Modifier
-                        .padding(bottom = 12.dp),
+                        .wrapContentWidth()
+                        .then(
+                            if (index == 0) {
+                                Modifier.focusRequester(firstServerRequester)
+                            } else {
+                                Modifier
+                            },
+                        ),
             )
         }
     }

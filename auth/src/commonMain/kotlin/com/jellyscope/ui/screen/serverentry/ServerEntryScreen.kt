@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
@@ -82,9 +83,11 @@ fun ServerEntryScreen(
     onTryDemo: (() -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val currentOnServerValidated by rememberUpdatedState(onServerValidated)
 
-    LaunchedEffect(initialServerUrl) {
-        if (!initialServerUrl.isNullOrBlank() && state.input.isBlank()) {
+    LaunchedEffect(viewModel, initialServerUrl) {
+        val input = viewModel.state.value.input
+        if (!initialServerUrl.isNullOrBlank() && input.isBlank()) {
             viewModel.accept(ServerEntryIntent.UpdateInput(initialServerUrl))
         }
     }
@@ -92,7 +95,7 @@ fun ServerEntryScreen(
     LaunchedEffect(viewModel) {
         viewModel.eventFlow.collect { event ->
             when (event) {
-                is ServerEntryEvent.Validated -> onServerValidated(event.serverInfo)
+                is ServerEntryEvent.Validated -> currentOnServerValidated(event.serverInfo)
             }
         }
     }

@@ -54,22 +54,6 @@ internal fun AppearanceSettingsSection(
     onOpenRow: (SettingsRowId) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val themeOptions =
-        AppColorThemeId.entries.map { theme ->
-            SettingsPickerOption(
-                value = theme,
-                label = appThemeLabel(theme),
-                leading = { ThemeSwatchRow(themeId = theme) },
-            )
-        }
-    val tileSizeOptions =
-        TileSizeId.entries.map { tileSize ->
-            SettingsPickerOption(
-                value = tileSize,
-                label = tileSizeLabel(tileSize),
-            )
-        }
-
     SettingsSectionCard(
         title = stringResource(Res.string.settings_appearance),
         rows =
@@ -121,6 +105,14 @@ internal fun AppearanceSettingsSection(
     )
 
     if (openRow == SettingsRowId.Theme) {
+        val themeOptions =
+            AppColorThemeId.entries.map { theme ->
+                SettingsPickerOption(
+                    value = theme,
+                    label = appThemeLabel(theme),
+                    leading = { ThemeSwatchRow(themeId = theme) },
+                )
+            }
         SettingsOptionPicker(
             title = stringResource(Res.string.settings_theme),
             subtitle = stringResource(Res.string.settings_picker_theme_subtitle),
@@ -131,6 +123,13 @@ internal fun AppearanceSettingsSection(
         )
     }
     if (openRow == SettingsRowId.TileSize) {
+        val tileSizeOptions =
+            TileSizeId.entries.map { tileSize ->
+                SettingsPickerOption(
+                    value = tileSize,
+                    label = tileSizeLabel(tileSize),
+                )
+            }
         SettingsOptionPicker(
             title = stringResource(Res.string.settings_tile_size),
             subtitle = stringResource(Res.string.settings_picker_tile_size_subtitle),

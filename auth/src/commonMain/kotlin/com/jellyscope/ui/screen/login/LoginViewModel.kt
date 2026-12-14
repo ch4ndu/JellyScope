@@ -76,7 +76,10 @@ class LoginViewModel(
                 try {
                     // The poll may have entered the repository's commit before cancellation.
                     polling?.join()
-                    if (!canAuthenticate(sessionState.value)) return@launch
+                    if (!canAuthenticate(sessionState.value)) {
+                        reduce(LoginChange.SubmitCancelled)
+                        return@launch
+                    }
 
                     withContext(workDispatcher) {
                         if (recoveryOwner == null) {

@@ -12,12 +12,14 @@ import com.jellyscope.core.domain.model.DesktopMpvPresentationAvailability
 import com.jellyscope.core.domain.model.DesktopMpvPresentationState
 import com.jellyscope.core.domain.model.PlaybackPreferences
 import com.jellyscope.core.domain.model.SegmentSkipPolicy
+import com.jellyscope.core.domain.playback.EffectivePlayerDevicePolicy
 import com.jellyscope.core.domain.playback.IosPlaybackCompatibilityMode
 import com.jellyscope.core.domain.playback.MediaSegmentType
 import com.jellyscope.core.domain.playback.PlaybackQualityMode
 import com.jellyscope.core.domain.playback.PlaybackQualityPolicy
 import com.jellyscope.core.domain.playback.PlayerAudioMode
 import com.jellyscope.core.domain.playback.PlayerBackend
+import com.jellyscope.core.domain.playback.PlayerDeviceSettings
 import com.jellyscope.core.domain.playback.PlayerHdrMode
 import com.jellyscope.core.domain.playback.PlayerVideoResolutionLimit
 import com.jellyscope.core.domain.playback.QualityOption
@@ -100,7 +102,15 @@ import org.jetbrains.compose.resources.stringResource
 
 @Composable
 internal fun PlaybackSettingsSection(
-    state: SettingsUiState,
+    preferences: PlaybackPreferences,
+    preferencesEnabled: Boolean,
+    isLoadingPlaybackPreferences: Boolean,
+    playbackPreferencesError: Boolean,
+    playerClockEnabled: Boolean,
+    desktopMpvPresentation: DesktopMpvPresentationState?,
+    desktopMpvPresentationError: Boolean,
+    backendChoices: List<PlayerBackendChoice>,
+    selectedBackend: PlayerBackend,
     onReload: () -> Unit,
     onSetDefaultMaxBitrateBps: (Long?) -> Unit,
     onSetDefaultQualityPolicy: (PlaybackQualityPolicy) -> Unit = { policy -> onSetDefaultMaxBitrateBps(policy.maxBitrateBps) },
@@ -119,56 +129,21 @@ internal fun PlaybackSettingsSection(
     onDismiss: () -> Unit,
     onSetDesktopMpvPresentation: (DesktopMpvPresentation) -> Unit = {},
 ) {
-    val preferences = state.playbackPreferences
-    val preferencesEnabled = state.isPlaybackPreferencesLoaded
     // Domain state decides visibility; there is no platform check here.
-    val mpvPresentation = state.desktopMpvPresentation?.takeIf(DesktopMpvPresentationState::isSelectorVisible)
+    val mpvPresentation = desktopMpvPresentation?.takeIf(DesktopMpvPresentationState::isSelectorVisible)
     val selectedQualityPolicy = preferences.effectiveDefaultQualityPolicy()
-    // The ViewModel owns backend order and availability.
-    val backendChoices = state.playerBackendChoices
-    val selectedBackend = state.selectedPlayerBackend
-    val bitrateOptions =
-        playbackQualitySettingChoices(selectedQualityPolicy).map { choice ->
-            SettingsPickerOption(
-                value = qualityPolicy(choice),
-                label = qualityLabel(choice),
-            )
-        }
     val vlcBudgetVisible =
         backendChoices.any { choice ->
             choice.backend == PlayerBackend.LibVlc || choice.backend == PlayerBackend.VlcKit
         }
-    val vlcBudgetOptions =
-        vlcTranscodeBudgetOptions.map { bitrate ->
-            SettingsPickerOption(
-                value = bitrate,
-                label = vlcBudgetLabel(bitrate),
-            )
-        }
-    val autoplayDelayPickerOptions =
-        autoplayDelayOptions.map { delaySeconds ->
-            SettingsPickerOption(value = delaySeconds, label = autoplayDelayLabel(delaySeconds))
-        }
-    val backendUnavailableReason = stringResource(Res.string.settings_player_backend_unavailable)
-    val backendOptions =
-        backendChoices.map { choice ->
-            SettingsPickerOption(
-                value = choice.backend,
-                label = playerBackendLabel(choice.backend),
-                supporting =
-                    stringResource(Res.string.settings_player_backend_vlckit_warning)
-                        .takeIf { choice.backend == PlayerBackend.VlcKit },
-                disabledReason = backendUnavailableReason.takeUnless { choice.available },
-            )
-        }
     val header: (@Composable () -> Unit)? =
-        if (state.isLoadingPlaybackPreferences || state.playbackPreferencesError) {
+        if (isLoadingPlaybackPreferences || playbackPreferencesError) {
             {
                 Column(verticalArrangement = Arrangement.spacedBy(Dimensions.contentSpacing)) {
-                    if (state.isLoadingPlaybackPreferences) {
+                    if (isLoadingPlaybackPreferences) {
                         LoadingPlaybackPreferences()
                     }
-                    if (state.playbackPreferencesError) {
+                    if (playbackPreferencesError) {
                         PlaybackPreferencesError(saveFailed = preferencesEnabled, onRetry = onReload)
                     }
                 }
@@ -277,11 +252,11 @@ internal fun PlaybackSettingsSection(
                     icon = SettingsRowId.PlayerClock.icon(),
                     iconRole = SettingsRowId.PlayerClock.iconRole(),
                     title = stringResource(Res.string.settings_player_clock),
-                    value = settingsBooleanValue(state.playerClockEnabled),
+                    value = settingsBooleanValue(playerClockEnabled),
                     description = stringResource(Res.string.settings_player_clock_description),
                     trailing =
                         SettingsRowTrailing.Switch(
-                            checked = state.playerClockEnabled,
+                            checked = playerClockEnabled,
                             onCheckedChange = onSetPlayerClockEnabled,
                         ),
                 )
@@ -336,7 +311,7 @@ internal fun PlaybackSettingsSection(
                             mpvPresentationStatus(
                                 presentation = mpvPresentation,
                                 saving = mpvPresentation.isSaving,
-                                saveFailed = state.desktopMpvPresentationError,
+                                saveFailed = desktopMpvPresentationError,
                             ),
                         trailing = SettingsRowTrailing.Chevron,
                         onClick = { onOpenRow(SettingsRowId.MpvPresentation) },
@@ -380,6 +355,13 @@ internal fun PlaybackSettingsSection(
         )
     }
     if (preferenceRow == SettingsRowId.MaxBitrate) {
+        val bitrateOptions =
+            playbackQualitySettingChoices(selectedQualityPolicy).map { choice ->
+                SettingsPickerOption(
+                    value = qualityPolicy(choice),
+                    label = qualityLabel(choice),
+                )
+            }
         SettingsOptionPicker(
             title = stringResource(Res.string.settings_max_bitrate),
             subtitle = stringResource(Res.string.settings_picker_bitrate_subtitle),
@@ -390,6 +372,13 @@ internal fun PlaybackSettingsSection(
         )
     }
     if (preferenceRow == SettingsRowId.VlcTranscodeLimit && vlcBudgetVisible) {
+        val vlcBudgetOptions =
+            vlcTranscodeBudgetOptions.map { bitrate ->
+                SettingsPickerOption(
+                    value = bitrate,
+                    label = vlcBudgetLabel(bitrate),
+                )
+            }
         SettingsOptionPicker(
             title = stringResource(Res.string.settings_vlc_transcode_limit),
             subtitle = stringResource(Res.string.settings_vlc_transcode_limit_subtitle),
@@ -400,6 +389,10 @@ internal fun PlaybackSettingsSection(
         )
     }
     if (preferenceRow == SettingsRowId.AutoPlayNextDelay) {
+        val autoplayDelayPickerOptions =
+            autoplayDelayOptions.map { delaySeconds ->
+                SettingsPickerOption(value = delaySeconds, label = autoplayDelayLabel(delaySeconds))
+            }
         SettingsOptionPicker(
             title = stringResource(Res.string.settings_autoplay_delay),
             subtitle = stringResource(Res.string.settings_picker_autoplay_delay_subtitle),
@@ -410,6 +403,18 @@ internal fun PlaybackSettingsSection(
         )
     }
     if (preferenceRow == SettingsRowId.PlayerBackend) {
+        val backendUnavailableReason = stringResource(Res.string.settings_player_backend_unavailable)
+        val backendOptions =
+            backendChoices.map { choice ->
+                SettingsPickerOption(
+                    value = choice.backend,
+                    label = playerBackendLabel(choice.backend),
+                    supporting =
+                        stringResource(Res.string.settings_player_backend_vlckit_warning)
+                            .takeIf { choice.backend == PlayerBackend.VlcKit },
+                    disabledReason = backendUnavailableReason.takeUnless { choice.available },
+                )
+            }
         SettingsOptionPicker(
             title = stringResource(Res.string.settings_player_backend_title),
             subtitle = stringResource(Res.string.settings_picker_player_backend_subtitle),
@@ -492,7 +497,12 @@ internal fun SkipSegmentsSettingsSection(
 
 @Composable
 internal fun AdvancedPlaybackSettingsSection(
-    state: SettingsUiState,
+    playerDeviceSettings: PlayerDeviceSettings,
+    policy: EffectivePlayerDevicePolicy?,
+    playerDevicePolicyError: Boolean,
+    playerDevicePolicyRefreshCompletion: Int,
+    isRefreshingPlayerDevicePolicy: Boolean,
+    pictureInPictureEnabled: Boolean,
     onSetPlayerAudioMode: (PlayerAudioMode) -> Unit,
     onSetPlayerHdrMode: (PlayerHdrMode) -> Unit,
     onSetMaxVideoResolution: (PlayerVideoResolutionLimit) -> Unit,
@@ -503,23 +513,22 @@ internal fun AdvancedPlaybackSettingsSection(
     onOpenRow: (SettingsRowId) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val policy = state.playerDevicePolicy
     val footer: (@Composable () -> Unit)? =
         if (
-            state.playerDevicePolicyError ||
-            state.playerDevicePolicyRefreshCompletion > 0 ||
+            playerDevicePolicyError ||
+            playerDevicePolicyRefreshCompletion > 0 ||
             isDesktopHdrToneMapNoticeVisible()
         ) {
             {
                 Column(verticalArrangement = Arrangement.spacedBy(Dimensions.contentSpacing)) {
-                    if (state.playerDevicePolicyError) {
+                    if (playerDevicePolicyError) {
                         Text(
                             text = stringResource(Res.string.settings_player_policy_error),
                             color = androidx.compose.material3.MaterialTheme.colorScheme.error,
                             style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
                         )
                     }
-                    if (state.playerDevicePolicyRefreshCompletion > 0) {
+                    if (playerDevicePolicyRefreshCompletion > 0) {
                         Text(
                             text = stringResource(Res.string.settings_player_refresh_complete),
                             style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
@@ -537,17 +546,20 @@ internal fun AdvancedPlaybackSettingsSection(
         } else {
             null
         }
+    val videoFormats =
+        policy
+            ?.capabilities
+            ?.videoCodecs
+            ?.joinToString(", ")
+            .orUnknown()
+    val audioFormats = policy?.audioCodecs?.joinToString(", ").orUnknown()
     val header: @Composable () -> Unit = {
         Text(
             text =
                 stringResource(
                     Res.string.settings_player_detected_summary,
-                    policy
-                        ?.capabilities
-                        ?.videoCodecs
-                        ?.joinToString(", ")
-                        .orUnknown(),
-                    policy?.audioCodecs?.joinToString(", ").orUnknown(),
+                    videoFormats,
+                    audioFormats,
                     policy?.maxAudioChannels?.toString().orUnknown(),
                 ),
             color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
@@ -558,14 +570,14 @@ internal fun AdvancedPlaybackSettingsSection(
         buildList<@Composable () -> Unit> {
             add {
                 PlayerAudioOutputRow(
-                    settings = state.playerDeviceSettings,
+                    settings = playerDeviceSettings,
                     policy = policy,
                     onOpen = { onOpenRow(SettingsRowId.AudioOutput) },
                 )
             }
             add {
                 PlayerHdrHandlingRow(
-                    settings = state.playerDeviceSettings,
+                    settings = playerDeviceSettings,
                     policy = policy,
                     onOpen = { onOpenRow(SettingsRowId.HdrHandling) },
                 )
@@ -573,7 +585,7 @@ internal fun AdvancedPlaybackSettingsSection(
             if (isDesktopPlayerDeviceSettingsVisible()) {
                 add {
                     PlayerMaximumVideoResolutionRow(
-                        settings = state.playerDeviceSettings,
+                        settings = playerDeviceSettings,
                         onOpen = { onOpenRow(SettingsRowId.MaximumVideoResolution) },
                     )
                 }
@@ -581,7 +593,7 @@ internal fun AdvancedPlaybackSettingsSection(
             if (isPlaybackCompatibilityVisible()) {
                 add {
                     PlaybackCompatibilityRow(
-                        settings = state.playerDeviceSettings,
+                        settings = playerDeviceSettings,
                         onOpen = { onOpenRow(SettingsRowId.IosPlaybackCompatibility) },
                     )
                 }
@@ -591,12 +603,7 @@ internal fun AdvancedPlaybackSettingsSection(
                     icon = SettingsRowId.VideoFormats.icon(),
                     iconRole = SettingsRowId.VideoFormats.iconRole(),
                     title = stringResource(Res.string.settings_video_formats),
-                    value =
-                        policy
-                            ?.capabilities
-                            ?.videoCodecs
-                            ?.joinToString(", ")
-                            .orUnknown(),
+                    value = videoFormats,
                     trailing = SettingsRowTrailing.None,
                 )
             }
@@ -605,7 +612,7 @@ internal fun AdvancedPlaybackSettingsSection(
                     icon = SettingsRowId.AudioFormats.icon(),
                     iconRole = SettingsRowId.AudioFormats.iconRole(),
                     title = stringResource(Res.string.settings_audio_formats),
-                    value = policy?.audioCodecs?.joinToString(", ").orUnknown(),
+                    value = audioFormats,
                     trailing = SettingsRowTrailing.None,
                 )
             }
@@ -615,12 +622,12 @@ internal fun AdvancedPlaybackSettingsSection(
                     iconRole = SettingsRowId.RefreshCapabilities.iconRole(),
                     title = stringResource(Res.string.settings_player_refresh_capabilities),
                     value =
-                        state.isRefreshingPlayerDevicePolicy
+                        isRefreshingPlayerDevicePolicy
                             .takeIf { running -> running }
                             ?.let { stringResource(Res.string.settings_playback_loading) },
                     trailing =
                         SettingsRowTrailing.Progress(
-                            running = state.isRefreshingPlayerDevicePolicy,
+                            running = isRefreshingPlayerDevicePolicy,
                         ),
                     onClick = onRefreshPlayerDevicePolicy,
                 )
@@ -631,10 +638,10 @@ internal fun AdvancedPlaybackSettingsSection(
                         icon = SettingsRowId.PictureInPicture.icon(),
                         iconRole = SettingsRowId.PictureInPicture.iconRole(),
                         title = stringResource(Res.string.settings_picture_in_picture),
-                        value = settingsBooleanValue(state.pictureInPictureEnabled),
+                        value = settingsBooleanValue(pictureInPictureEnabled),
                         trailing =
                             SettingsRowTrailing.Switch(
-                                checked = state.pictureInPictureEnabled,
+                                checked = pictureInPictureEnabled,
                                 onCheckedChange = onSetPictureInPictureEnabled,
                             ),
                     )
@@ -649,7 +656,7 @@ internal fun AdvancedPlaybackSettingsSection(
         footer = footer,
     )
     PlayerDevicePickers(
-        settings = state.playerDeviceSettings,
+        settings = playerDeviceSettings,
         policy = policy,
         openRow = openRow,
         onSetAudioMode = onSetPlayerAudioMode,
