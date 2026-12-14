@@ -30,6 +30,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -447,6 +448,13 @@ internal fun TvLibraryContent(
         contentAutofocusEnabled && !hostedRailController.contentAutofocusSuppressed
     val hostedRailContentRegistrationKey = remember { hostedRailController.contentRegistrationKey }
     val railHasFocus = hostedRailController.railHasFocus
+    val coordinator = requireNotNull(LocalTvFocusCoordinator.current)
+    val entryId = remember(coordinator) { coordinator.activeRouteEntryId }
+    val currentItems = rememberUpdatedState(state.items)
+    val gridOwnerId =
+        remember(state.parentId, state.sortBy, state.sortOrder, state.filters) {
+            mutableStateOf<String?>(null)
+        }
     var sortPickerWasOpen by remember { mutableStateOf(false) }
     var filterPickerWasOpen by remember { mutableStateOf(false) }
     val loadingFocusParkActive = navigationVisible && state.isLoading && state.items.isEmpty()
@@ -578,33 +586,57 @@ internal fun TvLibraryContent(
         }
     }
 
-    // A card can disappear on a grid update. Moving focus alone does not require a membership scan.
-    LaunchedEffect(state.items, state.isLoading, state.isLoadingMore) {
-        if (state.isLoading || state.isLoadingMore) return@LaunchedEffect
-        val currentId = focusedCard?.first?.id ?: return@LaunchedEffect
-        if (state.items.any { it.id == currentId }) return@LaunchedEffect
-        withFrameNanos { }
-        if (focusedCard?.first?.id != currentId) return@LaunchedEffect
+    val pickerOpen = sortPickerOpen || filterPickerOpen
+    val activeEntry = coordinator.activeRouteEntryId == entryId
+    val gridReady = !state.isLoading && !state.isLoadingMore && !state.error && !state.hasMore
+    LaunchedEffect(gridOwnerId, state.items, gridReady, state.isLoading, pickerOpen, railHasFocus, activeEntry) {
+        if (state.isLoading || pickerOpen || railHasFocus || !activeEntry) {
+            gridOwnerId.value = null
+            return@LaunchedEffect
+        }
+        if (!gridReady) return@LaunchedEffect
+        val removedId = gridOwnerId.value ?: return@LaunchedEffect
+        val path = coordinator.activePath ?: return@LaunchedEffect
+        if (path.scopeKey != "library/grid" || path.targetKey != "item:$removedId") return@LaunchedEffect
+        if (state.items.any { it.id == removedId }) return@LaunchedEffect
+        val inputGeneration = hostedRailController.inputGeneration
+
+        fun ownsRemoval(): Boolean =
+            gridOwnerId.value == removedId &&
+                coordinator.activeRouteEntryId == entryId &&
+                coordinator.activePath == path &&
+                coordinator.pendingRestore == null &&
+                !coordinator.focusTrapActive &&
+                hostedRailController.inputGeneration == inputGeneration &&
+                !hostedRailController.railHasFocus &&
+                !sortPickerOpen &&
+                !filterPickerOpen
+
         val focused =
             requestTvFocusWithRetry(attempts = LIBRARY_DRAWER_ENTRY_FOCUS_ATTEMPTS) {
-                requestLibraryContentFocus(
-                    loadingFocusParkActive = currentLoadingFocusParkActive.value,
-                    hasItems = currentLibraryHasItems.value,
-                    loadingFocusRequester = loadingFocusRequester,
-                    requestGridFocus = currentRequestGridFocus.value,
-                    sortButtonRequester = sortButtonRequester,
-                    allowSortFallback = false,
-                )
+                when {
+                    !ownsRemoval() -> false
+                    state.items.isEmpty() -> sortButtonRequester.requestFocusSafely()
+                    else -> currentRequestGridFocus.value?.invoke() == true
+                }
             }
-        if (!focused) {
+        if (!focused && ownsRemoval()) {
             sortButtonRequester.requestFocusSafely()
         }
     }
 
     // Use Sort as the local focus fallback while the grid is unavailable.
     LaunchedEffect(state.items.isEmpty(), state.isLoading, state.error, sortPickerOpen, filterPickerOpen) {
-        if (requestInitialContentFocus && state.items.isEmpty() && !state.isLoading && !sortPickerOpen && !filterPickerOpen) {
+        if (requestInitialContentFocus && state.items.isEmpty() && !state.isLoading && !pickerOpen) {
             withFrameNanos { }
+            if (
+                coordinator.activeRouteEntryId != entryId ||
+                hostedRailController.railHasFocus ||
+                coordinator.activePath?.scopeKey == "library/header" ||
+                gridOwnerId.value != null
+            ) {
+                return@LaunchedEffect
+            }
             sortButtonRequester.requestFocusSafely()
         }
     }
@@ -693,7 +725,10 @@ internal fun TvLibraryContent(
                     onOpenSortPicker = { sortPickerOpen = true },
                     onOpenFilterPicker = { filterPickerOpen = true },
                     onShuffleAll = onShuffleAll,
-                    onChromeFocused = { onFocusRegionChanged(TvLibraryFocusRegion.Chrome) },
+                    onChromeFocused = {
+                        gridOwnerId.value = null
+                        onFocusRegionChanged(TvLibraryFocusRegion.Chrome)
+                    },
                     chromeVisible = chromeVisible,
                     innerTabs = innerTabs,
                     reserveLeadingSpaceForTabs = reserveLeadingSpaceForTabs,
@@ -718,7 +753,7 @@ internal fun TvLibraryContent(
                 isLoading = state.isLoading,
                 isLoadingMore = state.isLoadingMore,
                 error = state.error,
-                pickerOpen = sortPickerOpen || filterPickerOpen,
+                pickerOpen = pickerOpen,
                 constrainedByHero = heroVisible,
                 parkLoadingFocus = navigationVisible,
                 requestInitialFocus = requestInitialContentFocus,
@@ -733,10 +768,25 @@ internal fun TvLibraryContent(
                 onLoadMore = onLoadMore,
                 onItemSelected = onItemSelected,
                 onItemPlayDirect = onItemPlayDirect,
-                onItemFocused = { item, wide -> focusedCard = item to wide },
+                onItemFocused = { item, wide ->
+                    gridOwnerId.value = item.id
+                    focusedCard = item to wide
+                },
                 onFocusRegionChanged = onFocusRegionChanged,
                 onPosterLoaded = if (heroVisible) ambientState.onPosterLoaded else null,
-                modifier = Modifier.weight(1f),
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .onFocusChanged { focus ->
+                            // Detaching a removed tile can drop focus before the rescue effect runs.
+                            if (focus.hasFocus) return@onFocusChanged
+                            val id = gridOwnerId.value ?: return@onFocusChanged
+                            val index = coordinator.activePath?.fallbackIndex ?: -1
+                            val items = currentItems.value
+                            if (items.getOrNull(index)?.id == id || items.any { it.id == id }) {
+                                gridOwnerId.value = null
+                            }
+                        },
             )
         }
 
