@@ -97,6 +97,8 @@ internal fun TvHomeContent(
     onRetry: (HomeRow) -> Unit,
     onFocusedItem: (MediaCardUi, HomeRow, Boolean) -> Unit,
     onItemFocusLost: (HomeRow, String) -> Unit,
+    onNonCardFocused: () -> Unit,
+    rescue: HomeFocusRescue?,
     onPosterLoaded: ((String, TvAmbientArtworkSample) -> Unit)?,
     onItemSelected: (MediaCardUi) -> Unit,
     onItemPlayDirect: (MediaCardUi) -> Unit,
@@ -104,7 +106,6 @@ internal fun TvHomeContent(
     modifier: Modifier = Modifier,
     appsRow: (@Composable ((ImageBitmap?) -> Unit) -> Unit)? = null,
     onAmbientPresentationChanged: (TvHeroAmbientPresentation) -> Unit = {},
-    focusRescueTick: Int = 0,
     onHeroSizeChanged: (IntSize) -> Unit = {},
     showHero: Boolean = true,
 ) {
@@ -299,16 +300,13 @@ internal fun TvHomeContent(
             visibleRows.firstOrNull()?.row
         }
     val rescueRow =
-        if (appsRequester != null && lastFocusedRow == null) {
-            null
-        } else {
-            lastFocusedRow?.takeIf { row -> visibleRows.any { spec -> spec.row == row } } ?: firstVisibleRow
+        remember(rescue) {
+            rescue?.let { request ->
+                request.row.takeIf { state.rowState(it) != RowState.Empty } ?: firstVisibleRow
+            }
         }
-    if (appsRequester != null) {
-        // Bind each launcher rescue to its destination once. Down from Apps must not replay it.
-        LaunchedEffect(focusRescueTick) {
-            if (focusRescueTick > 0 && !appsFocused && !hostedRailController.railHasFocus) rescueRow?.let(::requestFirstSlot)
-        }
+    if (rescue != null && (rescueRow == null || state.rowState(rescueRow) == RowState.Empty)) {
+        SideEffect { rescue.consume() }
     }
 
     fun recordRowFocus(
@@ -381,6 +379,7 @@ internal fun TvHomeContent(
     LaunchedEffect(navigationVisible, railHasFocus) {
         if (navigationVisible && railHasFocus) {
             clearLoadingRowFocus()
+            onNonCardFocused()
         }
     }
 
@@ -549,6 +548,7 @@ internal fun TvHomeContent(
                                 .onFocusChanged {
                                     appsFocused = it.hasFocus
                                     if (it.hasFocus) {
+                                        onNonCardFocused()
                                         clearLoadingRowFocus()
                                         firstSlotTarget = null
                                         focusFirstRibbonTick = 0
@@ -579,8 +579,8 @@ internal fun TvHomeContent(
                                 focusTarget = focusTarget?.takeIf { target -> target.row == homeRow },
                                 focusFirstSlotTick =
                                     (if (homeRow == firstVisibleRow) focusFirstRibbonTick else 0) +
-                                        (if (appsRequester == null && homeRow == rescueRow) focusRescueTick else 0) +
                                         (if (firstSlotRequested) firstSlotTick else 0),
+                                rescue = rescue.takeIf { homeRow == rescueRow },
                                 loadingPlaceholderHadFocus = loadingPlaceholderHadFocus,
                                 launcherFocusAllowed =
                                     if (appsRequester == null) {
@@ -646,6 +646,7 @@ internal fun TvHomeContent(
                                     ) {
                                         restoreExpired.value = true
                                     }
+                                    onNonCardFocused()
                                     recordRowFocus(homeRow, loading = true)
                                 },
                                 onLoadingPlaceholderReplaced = {
@@ -653,8 +654,12 @@ internal fun TvHomeContent(
                                         focusedLoadingRow = null
                                     }
                                 },
-                                onRetryFocused = { recordRowFocus(homeRow) },
+                                onRetryFocused = {
+                                    onNonCardFocused()
+                                    recordRowFocus(homeRow)
+                                },
                                 onViewAllFocused = {
+                                    onNonCardFocused()
                                     val target = focusTarget
                                     val focusedTarget = TvHomeFocusTarget.ViewAll(homeRow)
                                     if (target == focusedTarget) {

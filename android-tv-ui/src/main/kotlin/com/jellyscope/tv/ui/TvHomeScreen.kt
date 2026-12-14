@@ -7,7 +7,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -22,6 +21,7 @@ import com.jellyscope.core.data.remote.ImageAuthHeaderProvider
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.tv.TvUiPreferencesStore
 import com.jellyscope.tv.tvRouteViewModel
+import com.jellyscope.tv.ui.focus.LocalTvFocusCoordinator
 import com.jellyscope.ui.component.ImageDecode
 import com.jellyscope.ui.component.LocalImageDecodeScale
 import com.jellyscope.ui.component.MeasuredImageRequestKey
@@ -88,8 +88,10 @@ internal fun TvHomeScreen(
     var heroSize by remember { mutableStateOf(IntSize.Zero) }
     val imageDecodeScale = LocalImageDecodeScale.current
 
-    // Keep the row identity for removal rescue even when detaching the card drops focus.
-    var focusRescueTick by remember(accountKey, viewModel) { mutableIntStateOf(0) }
+    val coordinator = requireNotNull(LocalTvFocusCoordinator.current)
+    val entry = remember(coordinator) { coordinator.activeRouteEntryId }
+    val rail = LocalTvHostedRailController.current
+    var rescue by remember(accountKey, viewModel) { mutableStateOf<HomeFocusRescue?>(null) }
     val currentCard by remember(accountKey, viewModel) {
         derivedStateOf {
             val focus = lastFocus ?: return@derivedStateOf null
@@ -97,11 +99,29 @@ internal fun TvHomeScreen(
             row?.items?.firstOrNull { it.id == focus.itemId }?.let { it to focus.wide }
         }
     }
-    LaunchedEffect(accountKey, viewModel) {
-        snapshotFlow {
-            lastFocus?.takeIf { currentCard == null && state.rowState(it.row) != RowState.Loading }
-        }.collect { missing ->
-            if (missing != null) focusRescueTick++
+
+    fun removedCard(): HomeCardFocus? = lastFocus?.takeIf { currentCard == null && state.rowState(it.row) != RowState.Loading }
+
+    LaunchedEffect(accountKey, viewModel, coordinator, rail) {
+        snapshotFlow { removedCard() }.collect { missing ->
+            rescue =
+                missing?.let { owner ->
+                    val generation = rail.inputGeneration
+                    HomeFocusRescue(
+                        row = owner.row,
+                        isCurrent = {
+                            removedCard() === owner &&
+                                coordinator.activeRouteEntryId == entry &&
+                                !coordinator.focusTrapActive &&
+                                generation == rail.inputGeneration &&
+                                !rail.railHasFocus &&
+                                !rail.contentAutofocusSuppressed
+                        },
+                        consume = {
+                            if (lastFocus === owner && (!cardHasFocus || currentCard == null)) lastFocus = null
+                        },
+                    )
+                }
         }
     }
 
@@ -177,19 +197,33 @@ internal fun TvHomeScreen(
             cardHasFocus = true
         },
         onItemFocusLost = { row, id ->
-            if (lastFocus?.row == row && lastFocus?.itemId == id) cardHasFocus = false
+            if (lastFocus?.row == row && lastFocus?.itemId == id) {
+                cardHasFocus = false
+                // Detaching a removed card can report focus loss before the removal observer runs.
+                if (removedCard() == null) lastFocus = null
+            }
+        },
+        onNonCardFocused = {
+            cardHasFocus = false
+            lastFocus = null
         },
         onPosterLoaded = if (showHero) ambientState.onPosterLoaded else null,
         onItemSelected = onItemSelected,
         onItemPlayDirect = onItemPlayDirect,
         onViewAllSelected = onViewAllSelected,
-        focusRescueTick = focusRescueTick,
+        rescue = rescue,
         onHeroSizeChanged = { heroSize = it },
         modifier = modifier,
     )
 }
 
-private data class HomeCardFocus(
+internal class HomeFocusRescue(
+    val row: HomeRow,
+    val isCurrent: () -> Boolean,
+    val consume: () -> Unit,
+)
+
+private class HomeCardFocus(
     val row: HomeRow,
     val itemId: String,
     val wide: Boolean,

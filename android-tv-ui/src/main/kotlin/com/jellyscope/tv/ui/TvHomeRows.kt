@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -24,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -60,6 +62,7 @@ internal fun TvHomeRow(
     parentFocusScope: TvFocusScopeNode,
     focusTarget: TvHomeFocusTarget?,
     focusFirstSlotTick: Int,
+    rescue: HomeFocusRescue?,
     loadingPlaceholderHadFocus: Boolean,
     launcherFocusAllowed: (() -> Boolean)?,
     contentStartPadding: Dp,
@@ -112,6 +115,7 @@ internal fun TvHomeRow(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val retryRequester = if (launcherFocusAllowed != null) rowFocusScope.entryRequester else remember { FocusRequester() }
+                    if (rescue != null) RescueHomeFocus(rescue, retryRequester)
                     LaunchedEffect(focusTarget, focusFirstSlotTick, loadingPlaceholderHadFocus) {
                         if (focusTarget != null || focusFirstSlotTick > 0 || loadingPlaceholderHadFocus) {
                             // In the launcher, keep ownership until Retry takes focus or Back returns to Apps.
@@ -180,6 +184,13 @@ internal fun TvHomeRow(
                         bridgeFinished = true
                         onLoadingPlaceholderReplaced()
                     }
+                }
+                if (rescue != null) {
+                    RescueHomeFocus(
+                        rescue = rescue,
+                        requester = if (isLoading) loadingRequester else firstCardRequester,
+                        listState = lazyRowState,
+                    )
                 }
                 // BACK rewinds and focuses the first ribbon.
                 LaunchedEffect(focusFirstSlotTick) {
@@ -321,6 +332,25 @@ internal fun TvHomeRow(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RescueHomeFocus(
+    rescue: HomeFocusRescue,
+    requester: FocusRequester,
+    listState: LazyListState? = null,
+) {
+    val currentRequester by rememberUpdatedState(requester)
+    LaunchedEffect(rescue) {
+        try {
+            if (!rescue.isCurrent()) return@LaunchedEffect
+            listState?.scrollToItem(0)
+            withFrameNanos { }
+            if (rescue.isCurrent()) currentRequester.requestFocusSafely()
+        } finally {
+            rescue.consume()
         }
     }
 }
