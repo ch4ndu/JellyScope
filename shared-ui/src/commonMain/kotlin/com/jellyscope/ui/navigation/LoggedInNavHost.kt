@@ -278,14 +278,15 @@ private fun LoggedInNavHostContent(
         SideEffect { seerrViewModel = resolved }
         resolved
     }
+    val activeRequestsViewModel = if (currentRoute == Routes.Requests) seerrViewModel else null
     val seerrDetailActive =
-        seerrViewModel?.let { vm ->
+        activeRequestsViewModel?.let { vm ->
             val detailFlow = remember(vm) { vm.state.map { it.detail != null }.distinctUntilChanged() }
             val active by detailFlow.collectAsStateWithLifecycle(initialValue = vm.state.value.detail != null)
             active
         } ?: false
     val showTopLevelChrome =
-        currentRoute != null && currentRoute in topLevelRoutes && !(currentRoute == Routes.Requests && seerrDetailActive)
+        currentRoute != null && currentRoute in topLevelRoutes && !seerrDetailActive
     val showBottomBar = showTopLevelChrome && windowWidthTier == WindowWidthTier.Compact
     val showAdaptiveRail = showTopLevelChrome && windowWidthTier != WindowWidthTier.Compact
     var adaptiveNavRailExpanded by rememberSaveable(session.serverId, session.userId, boundaryEpoch) {
