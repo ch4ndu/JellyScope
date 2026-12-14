@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -18,13 +20,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import coil3.compose.LocalPlatformContext
+import coil3.request.crossfade
 import com.jellyscope.core.domain.model.AccountIdentity
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.model.accountIdentity
 import com.jellyscope.hero.HeroBackdrop
 import com.jellyscope.hero.HeroContentCrossfade
+import com.jellyscope.hero.HomeHeroBackdrop
 import com.jellyscope.ui.component.AmbientImageSource
 import com.jellyscope.ui.component.ImageDecode
+import com.jellyscope.ui.component.LocalImageDecodeScale
 import com.jellyscope.ui.component.MediaCardUi
 import com.jellyscope.ui.component.PublicArtworkOwner
 import com.jellyscope.ui.component.TvHeroMetadata
@@ -32,11 +38,62 @@ import com.jellyscope.ui.component.authenticatedImageRequest
 import com.jellyscope.ui.component.mediaCardKindLabel
 import com.jellyscope.ui.component.publicArtworkRequest
 import com.jellyscope.ui.component.tvHeroMetadata
+import com.jellyscope.ui.image.LocalDemoPresentation
 import com.jellyscope.ui.image.mediaImageLoader
 import com.jellyscope.ui.screen.seerr.seerrImageLoader
 import com.jellyscope.ui.theme.LocalJellyfinPalette
 import com.jellyscope.ui.component.DetailText as TvText
 import com.jellyscope.ui.component.MeasuredAsyncImage as AsyncImage
+
+@Composable
+internal fun TvHomeHeroBackdrop(
+    session: Session,
+    item: MediaCardUi?,
+    reveal: () -> Float,
+    dismissing: Boolean,
+    modifier: Modifier = Modifier,
+    onSizeChanged: (IntSize) -> Unit = {},
+) {
+    val imageLoader = mediaImageLoader()
+    val guest = LocalDemoPresentation.current
+    key(
+        session.serverUrl,
+        session.deviceId,
+        session.accessToken,
+        guest?.visit,
+        imageLoader,
+        LocalPlatformContext.current,
+        LocalImageDecodeScale.current,
+    ) {
+        HomeHeroBackdrop(
+            target = item?.backdropUrl ?: item?.imageUrl,
+            navy = LocalJellyfinPalette.current.navy,
+            reveal = reveal,
+            dismissing = dismissing,
+            modifier = modifier.heroBounds(onSizeChanged),
+        ) { imageUrl, onLoaded ->
+            val request = authenticatedImageRequest(imageUrl, session, ImageDecode.Backdrop)
+            val model =
+                remember(request, guest) {
+                    if (guest == null) request.newBuilder().crossfade(false).build() else request
+                }
+            AsyncImage(
+                model = model,
+                imageLoader = imageLoader,
+                onSuccess = { onLoaded(true) },
+                onError = { onLoaded(false) },
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        }
+    }
+}
+
+private fun Modifier.heroBounds(onSizeChanged: (IntSize) -> Unit): Modifier =
+    fillMaxWidth(TvDimens.heroBackdropWidthFraction)
+        .height(TvDimens.heroBackdropHeight)
+        .onSizeChanged(onSizeChanged)
 
 @Composable
 internal fun TvHeroBackdrop(
@@ -53,11 +110,7 @@ internal fun TvHeroBackdrop(
         target = item?.backdropUrl ?: item?.imageUrl,
         assetKey = item?.backdropUrl ?: item?.imageUrl,
         navy = LocalJellyfinPalette.current.navy,
-        modifier =
-            modifier
-                .fillMaxWidth(TvDimens.heroBackdropWidthFraction)
-                .height(TvDimens.heroBackdropHeight)
-                .onSizeChanged(onSizeChanged),
+        modifier = modifier.heroBounds(onSizeChanged),
     ) { imageUrl ->
         if (imageUrl != null) {
             AsyncImage(

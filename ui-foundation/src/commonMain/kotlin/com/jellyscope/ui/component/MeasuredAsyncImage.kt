@@ -49,6 +49,7 @@ fun MeasuredAsyncImage(
     onSuccess: ((AsyncImagePainter.State.Success) -> Unit)? = null,
     filterQuality: FilterQuality = FilterQuality.Low,
     imageLoader: ImageLoader = mediaImageLoader(),
+    onError: ((AsyncImagePainter.State.Error) -> Unit)? = null,
 ) {
     val scale = LocalImageDecodeScale.current
     val context = LocalPlatformContext.current
@@ -84,6 +85,7 @@ fun MeasuredAsyncImage(
         alignment = alignment,
         contentScale = contentScale,
         onSuccess = onSuccess,
+        onError = onError,
         filterQuality = filterQuality,
     )
 }

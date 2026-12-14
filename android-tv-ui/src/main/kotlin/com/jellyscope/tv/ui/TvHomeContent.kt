@@ -453,13 +453,12 @@ internal fun TvHomeContent(
     ) {
         if (showHero) {
             key(session.serverId, session.userId) {
-                TvHeroBackdrop(
+                TvHomeHeroBackdrop(
                     session = session,
                     item = focusedItem,
-                    modifier =
-                        Modifier.align(Alignment.TopEnd).then(
-                            if (launcher) Modifier.graphicsLayer { alpha = heroFraction.value } else Modifier,
-                        ),
+                    reveal = { if (launcher) heroFraction.value else 1f },
+                    dismissing = inApps,
+                    modifier = Modifier.align(Alignment.TopEnd),
                     onSizeChanged = onHeroSizeChanged,
                 )
             }
