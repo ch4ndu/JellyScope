@@ -40,6 +40,7 @@ import com.jellyscope.core.domain.usecase.ResolveSeerrLibraryItemUseCase
 import com.jellyscope.core.domain.usecase.ValidateSeerrPublicationUseCase
 import com.jellyscope.ui.screen.person.PersonHeaderUi
 import com.jellyscope.ui.screen.person.PersonUiState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
@@ -50,6 +51,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SeerrViewModel(
     val owner: SeerrOwner,
@@ -905,25 +907,53 @@ class SeerrViewModel(
                     reduce(SeerrChange.Feed(section, feed))
                 }
 
-                fun complete(
-                    items: List<SeerrRow>,
-                    page: Int,
-                    totalPages: Int,
-                    nextSkip: Int = 0,
+                suspend fun <T> complete(
+                    result: SeerrResult<T>,
+                    project: SeerrUiState.(T) -> SeerrFeedUi,
                 ) {
-                    val feed = state.value.completeFeedPage(operation, items, page, totalPages, nextSkip)
-                    if (operation == SeerrFeedOperation.Refresh) reduce(SeerrChange.Focus(feed.rows.firstOrNull()?.id))
-                    reduce(SeerrChange.Feed(section, feed))
+                    val canPublish = { current() && (result is SeerrResult.Failure || token == captured) }
+                    var filterChanged: Boolean
+                    do {
+                        filterChanged = false
+                        val snapshot = state.value
+                        val prepared: SeerrResult<SeerrFeedUi> =
+                            when (result) {
+                                is SeerrResult.Failure -> result
+                                is SeerrResult.Success -> {
+                                    if (!canPublish() || !catalogAllowed()) return
+                                    val feed = withContext(Dispatchers.Default) { snapshot.project(result.value) }
+                                    SeerrResult.Success(feed, result.token)
+                                }
+                            }
+                        publish(prepared, true, canPublish, failed) { feed ->
+                            val live = state.value.feed
+                            // A Discover filter change resets the grid without cancelling the page request.
+                            if (live.resetRevision != snapshot.feed.resetRevision) {
+                                filterChanged = true
+                            } else if (operation == SeerrFeedOperation.Refresh) {
+                                reduce(SeerrChange.Focus(feed.rows.firstOrNull()?.id))
+                                reduce(SeerrChange.Feed(section, feed))
+                            } else {
+                                reduce(SeerrChange.Feed(section, feed.copy(scroll = live.scroll, selectedId = live.selectedId)))
+                            }
+                        }
+                    } while (filterChanged)
                 }
                 if (section == SeerrSection.Requests) {
                     val offset = (operation as? SeerrFeedOperation.AppendRequests)?.offset ?: 0
-                    publish(getRequests(captured, offset), true, current, failed) { value ->
-                        complete(value.items.map { SeerrRow(it.media, it.request) }, value.page, value.totalPages, value.nextSkip)
+                    complete(getRequests(captured, offset)) { value ->
+                        completeFeedPage(
+                            operation,
+                            value.items.map { SeerrRow(it.media, it.request) },
+                            value.page,
+                            value.totalPages,
+                            value.nextSkip,
+                        )
                     }
                 } else {
                     val page = (operation as? SeerrFeedOperation.AppendCatalog)?.page ?: 1
-                    publish(getCatalog(captured, catalog, page, query), true, current, failed) { value ->
-                        complete(value.items.map { SeerrRow(it) }, value.page, value.totalPages)
+                    complete(getCatalog(captured, catalog, page, query)) { value ->
+                        completeFeedPage(operation, value.items.map { SeerrRow(it) }, value.page, value.totalPages, 0)
                     }
                 }
             }

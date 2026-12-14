@@ -504,9 +504,10 @@ internal fun SeerrUiState.completeFeedPage(
         }
     val merged = (retained.rawRows + items).distinctBy { it.id }
     val visible = visibleRows(merged)
+    // Resolve unchanged lists here so StateFlow publication can reuse their references.
     return retained.copy(
-        rawRows = merged,
-        rows = visible,
+        rawRows = if (merged == feed.rawRows) feed.rawRows else merged,
+        rows = if (visible == feed.rows) feed.rows else visible,
         loading = false,
         loaded = true,
         page = page,

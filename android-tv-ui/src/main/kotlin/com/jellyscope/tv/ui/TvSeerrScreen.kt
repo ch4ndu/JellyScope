@@ -686,6 +686,14 @@ private fun TvSeerrContent(
                 val relatedScroll = rememberLazyListState(detail?.related?.scroll?.index ?: 0, detail?.related?.scroll?.offset ?: 0)
                 val restore = coordinator?.readyRestore?.takeIf { it.path.scopes == body.scopes }
                 val savedFocus = remember { state.detail?.focusedId ?: state.feed.selectedId ?: state.lastFocusedId }
+                val similarReturn =
+                    remember {
+                        if (detail?.loading == true && detail.detail != null) {
+                            detail.focusedId?.takeIf { it.startsWith("similar:") }
+                        } else {
+                            null
+                        }
+                    }
                 var identifier by remember(state.connection.credentialRevision, state.ownerValid) { mutableStateOf("") }
                 var password by remember(state.connection.credentialRevision, state.ownerValid) { mutableStateOf("") }
                 DisposableEffect(state.connection.credentialRevision, state.ownerValid) {
@@ -704,14 +712,22 @@ private fun TvSeerrContent(
                 val latestSlots by rememberUpdatedState(slots)
                 val workScope = rememberCoroutineScope()
                 var entered by remember { mutableStateOf(retryReturn != null) }
+                val waitingForSimilar =
+                    !entered &&
+                        similarReturn != null &&
+                        detail?.loading == true &&
+                        state.ownerValid &&
+                        state.connected &&
+                        !state.restricted
                 var bodyOwned by remember { mutableStateOf(false) }
                 var focusJob by remember { mutableStateOf<Job?>(null) }
                 var focusJobGeneration by remember { mutableStateOf(-1L) }
                 val availability = Triple(state.ownerValid, state.connected, state.restricted)
                 var focusJobAvailability by remember { mutableStateOf(availability) }
                 var focusedBodyId by remember { mutableStateOf<String?>(null) }
-                val bodyIntent: (SeerrIntent) -> Unit = { intent ->
+                val bodyIntent: (SeerrIntent) -> Unit = bodyIntent@{ intent ->
                     if (intent is SeerrIntent.Focused) {
+                        if (waitingForSimilar && intent.id == "loading") return@bodyIntent
                         focusedBodyId = intent.id
                         entered = true
                     }
@@ -847,8 +863,8 @@ private fun TvSeerrContent(
                         focusJob?.cancel()
                     }
                 }
-                DisposableEffect(body, slots) {
-                    requestBodyEntry = entryAction
+                DisposableEffect(body, slots, waitingForSimilar) {
+                    requestBodyEntry = if (waitingForSimilar) enterContent else entryAction
                     onDispose { requestBodyEntry = null }
                 }
                 LaunchedEffect(
@@ -860,6 +876,7 @@ private fun TvSeerrContent(
                     picker,
                     surface,
                     slots,
+                    waitingForSimilar,
                 ) {
                     if (!pendingEntry) return@LaunchedEffect
                     if (entryGeneration != rail.inputGeneration ||
@@ -870,6 +887,7 @@ private fun TvSeerrContent(
                         pendingEntry = false
                         return@LaunchedEffect
                     }
+                    if (waitingForSimilar) return@LaunchedEffect
                     lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                         val focused = revealTarget(currentState.detail?.focusedId ?: currentState.feed.selectedId ?: savedFocus)
                         pendingEntry = false
@@ -885,10 +903,12 @@ private fun TvSeerrContent(
                     state.detail?.loading,
                     state.feed.loading,
                     slots,
+                    waitingForSimilar,
                     rail.inputGeneration,
                     localInputGeneration,
                 ) {
                     if (entered ||
+                        waitingForSimilar ||
                         retryReturn != null ||
                         pendingEntry ||
                         picker != null ||
@@ -899,7 +919,7 @@ private fun TvSeerrContent(
                     ) {
                         return@LaunchedEffect
                     }
-                    val preferred = restore?.path?.targetKey ?: savedFocus
+                    val preferred = similarReturn ?: restore?.path?.targetKey ?: savedFocus
                     entered = revealTarget(preferred, restore?.path?.fallbackIndex ?: savedIndex)
                 }
                 LaunchedEffect(slots, state.detail?.loading, state.feed.loading, rail.inputGeneration, localInputGeneration) {
