@@ -6,10 +6,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
+import android.os.Build
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +29,7 @@ internal class LauncherAppsRepository(
     context: Context,
     private val json: Json,
 ) {
+    private val resources = context.resources
     private val packageManager = context.packageManager
     private val ownPackage = context.packageName
     private val preferences = context.getSharedPreferences("launcher-device-pins", Context.MODE_PRIVATE)
@@ -33,18 +38,41 @@ internal class LauncherAppsRepository(
     val state = _state.asStateFlow()
     private var committedOrder: List<String>? = null
 
+    private var catalogConfiguration: Configuration? = null
+    private var artworkRevisions = emptyMap<String, ArtworkRevision>()
+
+    private data class ArtworkRevision(
+        val updatedAt: Long,
+        val version: Long,
+        val source: String?,
+        val activityBanner: Int,
+        val applicationBanner: Int,
+        val resolvedIcon: Int,
+        val activityIcon: Int,
+        val applicationIcon: Int,
+    )
+
     @Suppress("DEPRECATION")
     suspend fun refresh() =
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val tv = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER), 0)
                 val normal = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                val configuration = Configuration(resources.configuration)
+                val previous =
+                    if (configuration == catalogConfiguration) {
+                        _state.value.catalog.associateBy { it.componentKey }
+                    } else {
+                        emptyMap()
+                    }
+                val revisions = mutableMapOf<String, ArtworkRevision>()
                 val catalog =
                     (tv + normal)
                         .map { it.activityInfo.packageName }
                         .distinct()
                         .mapNotNull { packageName ->
-                            preferredLaunchIntent(packageName)?.let { packageManager.resolveActivity(it, 0) }?.let(::app)
+                            val intent = preferredLaunchIntent(packageName) ?: return@mapNotNull null
+                            packageManager.resolveActivity(intent, 0)?.let { app(it, previous, revisions) }
                         }.sortedWith(compareBy<LauncherApp> { it.label.lowercase(Locale.getDefault()) }.thenBy { it.componentKey })
                 val available = catalog.associateBy { it.componentKey }
                 // Capture the durable source before Editor.commit can change the
@@ -53,6 +81,8 @@ internal class LauncherAppsRepository(
                 val surviving = source.distinct().filter { it in available }
                 val order = surviving + catalog.map { it.componentKey }.filter { it !in surviving }
                 val ordered = order.mapNotNull(available::get)
+                catalogConfiguration = configuration
+                artworkRevisions = revisions
                 try {
                     persist(order)
                     committedOrder = order
@@ -128,7 +158,11 @@ internal class LauncherAppsRepository(
         check(preferences.edit().putString("app-order-v1", json.encodeToString(order)).commit())
     }
 
-    private fun app(info: ResolveInfo): LauncherApp? {
+    private fun app(
+        info: ResolveInfo,
+        previous: Map<String, LauncherApp>,
+        revisions: MutableMap<String, ArtworkRevision>,
+    ): LauncherApp? {
         val activity = info.activityInfo
         if (!activity.isLaunchable()) return null
         val component = ComponentName(activity.packageName, activity.name).flattenToString()
@@ -144,46 +178,82 @@ internal class LauncherAppsRepository(
                 launcherFailure("app-label", failure)
                 activity.packageName
             }
-        val banner =
-            try {
-                if (activity.banner ==
-                    0
-                ) {
-                    null
-                } else {
-                    packageManager.getDrawable(activity.packageName, activity.banner, activity.applicationInfo)?.raster(320, 180)
-                }
-            } catch (failure: Exception) {
-                launcherFailure("app-banner", failure)
-                null
-            }
-                ?: try {
-                    val application = activity.applicationInfo
-                    if (application.banner ==
-                        0
-                    ) {
-                        null
-                    } else {
-                        packageManager.getDrawable(activity.packageName, application.banner, application)?.raster(320, 180)
-                    }
+        val revision = artworkRevision(info)
+        val existing = previous[component]
+        if (existing != null && revision != null && revision == artworkRevisions[component]) {
+            revisions[component] = revision
+            return if (existing.label == label) existing else existing.copy(label = label)
+        }
+
+        val application = activity.applicationInfo
+        var complete = true
+
+        fun loadBanner(
+            resource: Int,
+            stage: String,
+        ): ImageBitmap? {
+            if (resource == 0) return null
+            val image =
+                try {
+                    packageManager.getDrawable(activity.packageName, resource, application)?.raster(320, 180)
                 } catch (failure: Exception) {
-                    launcherFailure("application-banner", failure)
+                    launcherFailure(stage, failure)
                     null
                 }
+            // A lower-priority fallback must not hide a failed resource on the next refresh.
+            if (image == null) complete = false
+            return image
+        }
+
+        val banner = loadBanner(activity.banner, "app-banner") ?: loadBanner(application.banner, "application-banner")
         val icon =
-            try {
-                info.loadIcon(packageManager).raster(96, 96)
-            } catch (failure: Exception) {
-                launcherFailure("app-icon", failure)
+            if (banner == null) {
+                try {
+                    info.loadIcon(packageManager).raster(96, 96)
+                } catch (failure: Exception) {
+                    launcherFailure("app-icon", failure)
+                    null
+                }
+            } else {
                 null
             }
+        if (revision != null && complete && (banner != null || icon != null)) revisions[component] = revision
         return LauncherApp(component, label, icon, banner)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun artworkRevision(info: ResolveInfo): ArtworkRevision? {
+        val activity = info.activityInfo
+        val application = activity.applicationInfo
+        // A replacement can retain the version code and every drawable ID.
+        val pkg =
+            try {
+                packageManager.getPackageInfo(activity.packageName, 0)
+            } catch (failure: PackageManager.NameNotFoundException) {
+                launcherFailure("app-revision", failure)
+                return null
+            } catch (failure: SecurityException) {
+                launcherFailure("app-revision", failure)
+                return null
+            }
+        if (pkg.lastUpdateTime <= 0 || pkg.applicationInfo?.sourceDir != application.sourceDir) return null
+        if (info.resolvePackageName != null && info.resolvePackageName != activity.packageName) return null
+        return ArtworkRevision(
+            updatedAt = pkg.lastUpdateTime,
+            version = if (Build.VERSION.SDK_INT >= 28) pkg.longVersionCode else pkg.versionCode.toLong(),
+            source = application.sourceDir,
+            activityBanner = activity.banner,
+            applicationBanner = application.banner,
+            resolvedIcon = info.icon,
+            activityIcon = activity.icon,
+            applicationIcon = application.icon,
+        )
     }
 
     private fun Drawable.raster(
         width: Int,
         height: Int,
-    ): androidx.compose.ui.graphics.ImageBitmap {
+    ): ImageBitmap {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val scale = minOf(width.toFloat() / intrinsicWidth.coerceAtLeast(1), height.toFloat() / intrinsicHeight.coerceAtLeast(1))
         val drawWidth = if (intrinsicWidth > 0) (intrinsicWidth * scale).toInt().coerceAtLeast(1) else width

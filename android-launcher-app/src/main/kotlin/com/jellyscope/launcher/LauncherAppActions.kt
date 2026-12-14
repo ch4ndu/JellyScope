@@ -56,9 +56,10 @@ internal fun LauncherAppActions(
     val edit = menu ?: return
     val catalog by remember(launcher) { derivedStateOf(structuralEqualityPolicy()) { launcher.value.apps.catalog } }
     val saving by remember(launcher) { derivedStateOf(structuralEqualityPolicy()) { launcher.value.orderWriting } }
-    val label = remember(catalog, edit.target.componentKey) {
-        catalog.firstOrNull { it.componentKey == edit.target.componentKey }?.label
-    } ?: return
+    val label =
+        remember(catalog, edit.target.componentKey) {
+            catalog.firstOrNull { it.componentKey == edit.target.componentKey }?.label
+        } ?: return
     val focus = remember(edit) { LauncherFocus() }
     val actions = if (catalog.size > 1) listOf("open", "move") else listOf("open")
     val enabled = actions.filter { it == "open" || !saving }

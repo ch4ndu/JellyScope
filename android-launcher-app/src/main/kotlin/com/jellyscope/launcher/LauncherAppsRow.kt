@@ -186,9 +186,11 @@ private fun LauncherAppsRow(
             }
         }
         if (moving != null) {
-            val label = remember(state.apps.catalog, moving.componentKey) {
-                state.apps.catalog.firstOrNull { it.componentKey == moving.componentKey }?.label.orEmpty()
-            }
+            val catalog = state.apps.catalog
+            val label =
+                remember(catalog, moving.componentKey) {
+                    catalog.firstOrNull { it.componentKey == moving.componentKey }?.label.orEmpty()
+                }
             Text(
                 stringResource(R.string.moving_app, label),
                 Modifier.padding(horizontal = LauncherStyle.inset),

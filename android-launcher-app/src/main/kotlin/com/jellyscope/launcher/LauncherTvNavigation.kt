@@ -204,8 +204,8 @@ internal fun SignedOutLauncher(
                     )
                 TvRailTarget.Requests ->
                     if (!modal) {
-                        key(state.presentationGeneration) {
-                            val owner by koinInject<LauncherSeerrConnection>().standaloneOwner.collectAsStateWithLifecycle()
+                        val owner by koinInject<LauncherSeerrConnection>().standaloneOwner.collectAsStateWithLifecycle()
+                        key(state.presentationGeneration, owner) {
                             TvRouteScope(owner) {
                                 val visit = state.presentationGeneration
                                 val current: () -> Boolean = {
@@ -218,14 +218,16 @@ internal fun SignedOutLauncher(
                                         !latest.restoring
                                 }
                                 val requests = koinViewModel<SeerrViewModel>(parameters = { parametersOf(owner, current) })
-                                val ui by requests.state.collectAsStateWithLifecycle()
-                                val images =
-                                    rememberLauncherPublicImages(
-                                        ui.artworkScope(owner),
-                                    )
+                                val ui = requests.state.collectAsStateWithLifecycle()
+                                val artworkScope by remember(requests, owner) {
+                                    derivedStateOf(structuralEqualityPolicy()) {
+                                        val currentUi = ui.value
+                                        if (currentUi.ownerValid && !currentUi.restricted) currentUi.artworkScope(owner) else null
+                                    }
+                                }
                                 TvSeerrScreen(
                                     requests,
-                                    images,
+                                    rememberLauncherPublicImages(artworkScope),
                                     railRequester,
                                     railFocused,
                                     generation.toLong(),
