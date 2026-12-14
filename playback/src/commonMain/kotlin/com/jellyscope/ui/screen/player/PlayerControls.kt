@@ -71,6 +71,7 @@ import com.jellyscope.core.domain.playback.MAX_VOLUME_PERCENT
 import com.jellyscope.core.domain.playback.MIN_VOLUME_PERCENT
 import com.jellyscope.core.domain.playback.PlaybackState
 import com.jellyscope.core.domain.playback.PlaybackStatus
+import com.jellyscope.core.domain.playback.PlayerVolumeState
 import com.jellyscope.core.domain.playback.SubtitleStyle
 import com.jellyscope.ui.adaptive.LocalWindowWidthTier
 import com.jellyscope.ui.generated.resources.Res
@@ -429,13 +430,6 @@ private fun PlayerControlStrip(
         onKeepControlsAlive()
         onShowPicker(picker)
     }
-    val volumeControl = content.volumeControl
-    val volumeContentDescription = stringResource(Res.string.player_volume)
-    val muteContentDescription =
-        stringResource(
-            if (volumeControl?.muted == true) Res.string.player_volume_unmute else Res.string.player_volume_mute,
-        )
-
     val playPauseButton: @Composable () -> Unit = {
         PlayerControlIconButton(
             icon =
@@ -500,78 +494,13 @@ private fun PlayerControlStrip(
     }
 
     val rightButtons: @Composable () -> Unit = {
-        volumeControl?.let { volume ->
-            var sliderValue by
-                remember {
-                    mutableStateOf(
-                        if (volume.muted) MIN_VOLUME_PERCENT.toFloat() else volume.volumePercent.toFloat(),
-                    )
-                }
-            var sliderMuted by remember(volume.muted) { mutableStateOf(volume.muted) }
-            val volumeInteractionSource = remember { MutableInteractionSource() }
-            val volumeDragging by volumeInteractionSource.collectIsDraggedAsState()
-            // Ignore lagging published values during and immediately after a drag.
-            LaunchedEffect(volume) {
-                if (!volumeDragging) {
-                    sliderValue = if (volume.muted) MIN_VOLUME_PERCENT.toFloat() else volume.volumePercent.toFloat()
-                }
-            }
-            val volumeDragScope = rememberCoroutineScope()
-            val pendingVolumePublish = remember { PendingVolumePublish() }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Dimensions.inlineSpacing),
-            ) {
-                PlayerControlIconButton(
-                    icon = if (volume.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                    contentDescription = muteContentDescription,
-                    onClick = {
-                        onKeepControlsAlive()
-                        onToggleMute()
-                    },
-                )
-                val volumeState =
-                    remember { SliderState(trackRange = MIN_VOLUME_PERCENT.toFloat()..MAX_VOLUME_PERCENT.toFloat()) }
-                volumeState.value = sliderValue
-                Slider(
-                    state = volumeState,
-                    onValueChange = { value ->
-                        sliderValue = value
-                        if (sliderMuted) {
-                            sliderMuted = false
-                            onToggleMute()
-                        }
-                        onKeepControlsAlive()
-                        // Coalesce only continuous drag updates; key repeats publish directly.
-                        pendingVolumePublish.schedule(volumeDragScope) {
-                            onSetVolume(sliderValue.roundToInt())
-                        }
-                    },
-                    onValueChangeFinished = {
-                        // Always publish the settled value.
-                        pendingVolumePublish.cancel()
-                        onSetVolume(sliderValue.roundToInt())
-                    },
-                    interactionSource = volumeInteractionSource,
-                    modifier =
-                        Modifier
-                            .width(Dimensions.playerVolumeSliderWidth)
-                            .semantics { contentDescription = volumeContentDescription },
-                    thumb = {
-                        ThinSliderThumb(
-                            interactionSource = volumeInteractionSource,
-                            restingSize = Dimensions.playerSliderThumbSize,
-                            activeSize = Dimensions.playerSliderThumbActiveSize,
-                        )
-                    },
-                    track = { sliderState ->
-                        ThinSliderTrack(
-                            progressFraction = sliderState.value / MAX_VOLUME_PERCENT.toFloat(),
-                            bufferedFraction = null,
-                        )
-                    },
-                )
-            }
+        content.volumeControl?.let { volume ->
+            PlayerVolumeControls(
+                volume = volume,
+                onSetVolume = onSetVolume,
+                onToggleMute = onToggleMute,
+                onKeepControlsAlive = onKeepControlsAlive,
+            )
         }
         PlayerControlIconButton(
             icon = Icons.Filled.Speed,
@@ -689,6 +618,92 @@ private object DesktopPlayerControlArrangement : Arrangement.Horizontal {
                 outPositions[index] = totalSize - outPositions[index] - sizes[index]
             }
         }
+    }
+}
+
+@Composable
+private fun PlayerVolumeControls(
+    volume: PlayerVolumeState,
+    onSetVolume: (Int) -> Unit,
+    onToggleMute: () -> Unit,
+    onKeepControlsAlive: () -> Unit,
+) {
+    val volumeContentDescription = stringResource(Res.string.player_volume)
+    val muteContentDescription =
+        stringResource(
+            if (volume.muted) Res.string.player_volume_unmute else Res.string.player_volume_mute,
+        )
+
+    var sliderValue by
+        remember {
+            mutableStateOf(
+                if (volume.muted) MIN_VOLUME_PERCENT.toFloat() else volume.volumePercent.toFloat(),
+            )
+        }
+    var sliderMuted by remember(volume.muted) { mutableStateOf(volume.muted) }
+    val volumeInteractionSource = remember { MutableInteractionSource() }
+    val volumeDragging by volumeInteractionSource.collectIsDraggedAsState()
+    // Ignore lagging published values during and immediately after a drag.
+    LaunchedEffect(volume) {
+        if (!volumeDragging) {
+            sliderValue = if (volume.muted) MIN_VOLUME_PERCENT.toFloat() else volume.volumePercent.toFloat()
+        }
+    }
+    val volumeDragScope = rememberCoroutineScope()
+    val pendingVolumePublish = remember { PendingVolumePublish() }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Dimensions.inlineSpacing),
+    ) {
+        PlayerControlIconButton(
+            icon = if (volume.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+            contentDescription = muteContentDescription,
+            onClick = {
+                onKeepControlsAlive()
+                onToggleMute()
+            },
+        )
+        val volumeState =
+            remember { SliderState(trackRange = MIN_VOLUME_PERCENT.toFloat()..MAX_VOLUME_PERCENT.toFloat()) }
+        volumeState.value = sliderValue
+        Slider(
+            state = volumeState,
+            onValueChange = { value ->
+                sliderValue = value
+                if (sliderMuted) {
+                    sliderMuted = false
+                    onToggleMute()
+                }
+                onKeepControlsAlive()
+                // Coalesce only continuous drag updates; key repeats publish directly.
+                pendingVolumePublish.schedule(volumeDragScope) {
+                    onSetVolume(sliderValue.roundToInt())
+                }
+            },
+            onValueChangeFinished = {
+                // Always publish the settled value.
+                pendingVolumePublish.cancel()
+                onSetVolume(sliderValue.roundToInt())
+            },
+            interactionSource = volumeInteractionSource,
+            modifier =
+                Modifier
+                    .width(Dimensions.playerVolumeSliderWidth)
+                    .semantics { contentDescription = volumeContentDescription },
+            thumb = {
+                ThinSliderThumb(
+                    interactionSource = volumeInteractionSource,
+                    restingSize = Dimensions.playerSliderThumbSize,
+                    activeSize = Dimensions.playerSliderThumbActiveSize,
+                )
+            },
+            track = { sliderState ->
+                ThinSliderTrack(
+                    progressFraction = sliderState.value / MAX_VOLUME_PERCENT.toFloat(),
+                    bufferedFraction = null,
+                )
+            },
+        )
     }
 }
 

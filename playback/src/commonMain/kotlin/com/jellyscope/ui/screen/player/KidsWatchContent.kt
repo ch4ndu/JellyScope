@@ -146,7 +146,7 @@ import kotlin.math.roundToInt
 @Composable
 internal fun KidsWatchContent(
     state: PlayerUiState,
-    kidsState: KidsWatchUiState,
+    kidsStateFlow: StateFlow<KidsWatchUiState>,
     session: Session,
     controller: PlayerController,
     playbackStateFlow: StateFlow<PlaybackState>,
@@ -707,6 +707,7 @@ internal fun KidsWatchContent(
                 CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         recommendationScrollState.SaveableStateProvider(if (landscape) "landscape" else "portrait") {
+                            val kidsState by kidsStateFlow.collectAsStateWithLifecycle()
                             KidsRecommendations(
                                 playingTitle = if (landscape) "" else content?.metadata?.title.orEmpty(),
                                 landscape = landscape,

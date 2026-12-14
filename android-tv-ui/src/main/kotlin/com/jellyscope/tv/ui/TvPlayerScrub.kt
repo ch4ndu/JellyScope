@@ -156,8 +156,8 @@ internal fun ColumnScope.TvPlayerScrubSection(
         )
     }
     TvPlayerTimeRow(
-        playbackState = playbackState,
-        displayPositionMs = displayPositionMs,
+        elapsedSeconds = displayPositionMs.coerceAtLeast(0L) / MILLIS_PER_SECOND,
+        remainingSeconds = playbackState.durationMs?.let { (it - displayPositionMs).coerceAtLeast(0L) / MILLIS_PER_SECOND },
     )
 }
 
@@ -276,9 +276,9 @@ internal fun TvPlayerSeekBar(
 }
 
 @Composable
-internal fun TvPlayerTimeRow(
-    playbackState: PlaybackState,
-    displayPositionMs: Long = playbackState.positionMs,
+private fun TvPlayerTimeRow(
+    elapsedSeconds: Long,
+    remainingSeconds: Long?,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -286,15 +286,12 @@ internal fun TvPlayerTimeRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TvText(
-            text = formatDuration(displayPositionMs),
+            text = formatDuration(elapsedSeconds * MILLIS_PER_SECOND),
             style = TvSecondaryStyle,
             maxLines = 1,
         )
         TvText(
-            text =
-                "-${formatDuration(
-                    playbackState.durationMs?.let { duration -> (duration - displayPositionMs).coerceAtLeast(0L) },
-                )}",
+            text = "-${formatDuration(remainingSeconds?.times(MILLIS_PER_SECOND))}",
             style = TvSecondaryStyle,
             maxLines = 1,
         )

@@ -84,13 +84,6 @@ fun PlayerScreen(
         } else {
             null
         }
-    val kidsState =
-        if (kidsWatchViewModel != null) {
-            val state by kidsWatchViewModel.state.collectAsStateWithLifecycle()
-            state
-        } else {
-            null
-        }
     var isInPictureInPicture by remember { mutableStateOf(false) }
     var kidsFullscreen by remember(viewModel) { mutableStateOf(false) }
     var kidsMinimized by remember(viewModel) { mutableStateOf(false) }
@@ -145,7 +138,7 @@ fun PlayerScreen(
     }
 
     val onPlaybackItemId = remember(viewModel) { { (viewModel.state.value as? PlayerUiState.Content)?.playbackItemId } }
-    val onBackAction = remember { { stopAndBack() } }
+    val onBackAction = remember(viewModel) { { stopAndBack() } }
     val onPlaybackActionCallback =
         remember(viewModel) {
             { action: PlaybackAction ->
@@ -228,7 +221,7 @@ fun PlayerScreen(
         }
     }
 
-    if (kidsWatchViewModel != null && kidsState != null) {
+    if (kidsWatchViewModel != null) {
         val kidsCapabilities =
             platformCapabilities.copy(
                 playerFullscreenControl = true,
@@ -244,7 +237,7 @@ fun PlayerScreen(
         ) {
             KidsWatchContent(
                 state = presentationState,
-                kidsState = kidsState,
+                kidsStateFlow = kidsWatchViewModel.state,
                 session = session,
                 controller = viewModel.currentPlayerController,
                 playbackStateFlow = viewModel.playbackState,

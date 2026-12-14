@@ -99,6 +99,7 @@ import com.jellyscope.core.domain.playback.PlayerControllerCandidate
 import com.jellyscope.core.domain.playback.PlayerStillWatchingAutomaticAdvance
 import com.jellyscope.core.domain.playback.PlayerStillWatchingState
 import com.jellyscope.core.domain.playback.PlayerVolumeController
+import com.jellyscope.core.domain.playback.QualityOption
 import com.jellyscope.core.domain.playback.SeekReplacementState
 import com.jellyscope.core.domain.playback.SegmentAutoSkip
 import com.jellyscope.core.domain.playback.SoftwarePlaybackProgress
@@ -313,6 +314,7 @@ class PlayerViewModel(
     private var mediaStreams: List<PlaybackMediaStream> = emptyList()
 
     private val projections = PlayerProjectionCache()
+    private var cachedQualityOptions: QualityOptions? = null
     private val queueProjection =
         PlayerQueueProjection(
             getItemDetailUseCase = getItemDetailUseCase,
@@ -6015,12 +6017,7 @@ class PlayerViewModel(
                         .orEmpty(),
                 localSubtitleOptions = localSubtitleAssets.takeUnless { plan?.streamMode == StreamMode.Offline }.orEmpty(),
                 offlineSidecarOption = offlineSidecarOption,
-                qualityOptions =
-                    if (plan?.streamMode == StreamMode.Offline) {
-                        emptyList()
-                    } else {
-                        playerQualityOptions(currentSourceBitrate(), qualitySession.policy)
-                    },
+                qualityOptions = currentQualityOptions(),
                 selectedAudioStreamIndex = installedAudioStreamIndex,
                 selectedSubtitleStreamIndex = subtitleRenderInfo.activeStreamIndex,
                 selectedSubtitleAssetId = requestedLocalSubtitleAsset?.id,
@@ -6191,6 +6188,24 @@ class PlayerViewModel(
             playbackSpeed = playbackSpeed,
             subtitleStyle = subtitleStyle,
         )
+
+    private class QualityOptions(
+        val sourceBitrate: Long?,
+        val policy: PlaybackQualityPolicy,
+    ) {
+        val options = playerQualityOptions(sourceBitrate, policy)
+    }
+
+    private fun currentQualityOptions(): List<QualityOption> {
+        if (plan?.streamMode == StreamMode.Offline) return emptyList()
+        val bitrate = currentSourceBitrate()
+        val policy = qualitySession.policy
+        val cached = cachedQualityOptions
+        if (cached != null && cached.sourceBitrate == bitrate && cached.policy == policy) return cached.options
+        val updated = QualityOptions(bitrate, policy)
+        cachedQualityOptions = updated
+        return updated.options
+    }
 
     private fun currentSourceBitrate(): Long? =
         plan?.sourceBitrateBps
