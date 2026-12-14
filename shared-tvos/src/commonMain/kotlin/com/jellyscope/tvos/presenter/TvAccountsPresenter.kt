@@ -40,6 +40,7 @@ class TvAccountsPresenter(
     private val issueDownloadRemovalAuthorization: DownloadRemovalAuthorizationIssuer? = null,
     private val releaseDownloadRemovalPreview: DownloadRemovalPreviewReleaser? = null,
 ) : TvPresenter(dispatchers) {
+    private val liveAccounts = observeAccounts()
     private val switchAccountAction = switchAccount
     private val signOutAccountAction = signOutAccount
     private val _state = MutableStateFlow(TvAccountsState())
@@ -52,7 +53,7 @@ class TvAccountsPresenter(
 
     init {
         scope.launch {
-            observeAccounts().collect { accounts ->
+            liveAccounts.collect { accounts ->
                 val projection =
                     withContext(workDispatcher) {
                         val accountSnapshot = accounts.toList()
@@ -72,6 +73,11 @@ class TvAccountsPresenter(
                             activeAccountId = summaries.firstOrNull(TvAccountSummary::isActive)?.id,
                         )
                     }
+                if (closed || accounts != liveAccounts.value) return@collect
+                val pending = removal
+                if (pending?.phase is TvAccountRemovalPhase.AwaitingConfirmation && !pending.command.matches(accounts)) {
+                    dismissPendingRemoval()
+                }
                 accountsById = projection.accountsById
                 reduce(TvAccountsChange.AccountsObserved(projection.summaries, projection.activeAccountId))
             }
@@ -83,6 +89,7 @@ class TvAccountsPresenter(
     }
 
     fun accept(intent: TvAccountsIntent) {
+        if (closed) return
         when (intent) {
             is TvAccountsIntent.SwitchAccount -> switchAccount(intent.accountId)
             is TvAccountsIntent.SignOutAccount -> signOutAccount(intent.accountId)
@@ -93,19 +100,31 @@ class TvAccountsPresenter(
 
     fun watchState(onChange: (TvAccountsState) -> Unit): WatchHandle = state.watchIn(scope, onChange)
 
+    private fun currentCommand(accountId: String): AccountCommand? {
+        val owner = state.value.activeAccountId?.let(accountsById::get) ?: return null
+        val target = accountsById[accountId]
+        if (target == null) {
+            publishError(TvAccountError.AccountNotFound)
+            return null
+        }
+        return AccountCommand(owner, target).takeIf { it.matches(liveAccounts.value) }
+    }
+
     private fun switchAccount(accountId: String) {
         if (state.value.operationInFlight || state.value.activeAccountId == accountId) return
-        runSimpleOperation(accountId, "switch-failed") { switchAccountAction(accountId) }
+        val command = currentCommand(accountId) ?: return
+        runSimpleOperation(command, "switch-failed") { switchAccountAction(accountId) }
     }
 
     private fun signOutAccount(accountId: String) {
         if (state.value.operationInFlight) return
-        val account = accountsById[accountId] ?: return publishError(TvAccountError.AccountNotFound)
+        val command = currentCommand(accountId) ?: return
+        val account = command.target
         val reader = getDownloadRemovalPreview
         val issuer = issueDownloadRemovalAuthorization
         val releaser = releaseDownloadRemovalPreview
         if (reader == null && issuer == null && releaser == null) {
-            runSimpleOperation(accountId, "sign-out-failed", DiagnosticOperation.AuthSignOut) { signOutAccountAction(accountId) }
+            runSimpleOperation(command, "sign-out-failed", DiagnosticOperation.AuthSignOut) { signOutAccountAction(accountId) }
             return
         }
         if (reader == null || issuer == null || releaser == null) {
@@ -114,10 +133,14 @@ class TvAccountsPresenter(
         }
 
         val scopeSnapshot = SessionRemovalScope.Account(account.identity())
-        removal = TvAccountRemoval(account, scopeSnapshot, TvAccountRemovalPhase.ReadingPreview)
+        removal = TvAccountRemoval(command, scopeSnapshot, TvAccountRemovalPhase.ReadingPreview)
         removalCancelRequested = false
         reduce(TvAccountsChange.RemovalStarted(accountId))
         scope.launch {
+            if (!command.matches(liveAccounts.value)) {
+                finishRemoval()
+                return@launch
+            }
             val preview = readPreview(scopeSnapshot, reader, releaser)
             if (preview == null) {
                 val wasCancelled = closed || removalCancelRequested || removal?.scope != scopeSnapshot
@@ -135,19 +158,22 @@ class TvAccountsPresenter(
     }
 
     private fun confirmPendingRemoval() {
-        val account = removal?.account ?: return
-        val scopeSnapshot = removal?.scope ?: return
-        val preview = removal?.phase?.preview ?: return
+        val pending = removal ?: return
+        val account = pending.command.target
+        val scopeSnapshot = pending.scope
+        val preview = pending.phase.preview ?: return
         val issuer = issueDownloadRemovalAuthorization ?: return
         if (state.value.removalConfirmation?.accountId != account.accountId) return
+        if (!pending.command.matches(liveAccounts.value)) return dismissPendingRemoval()
         removal = removal?.copy(phase = TvAccountRemovalPhase.Authorizing(preview))
         reduce(TvAccountsChange.RemovalConfirmed)
         scope.launch {
             if (!ownsPreview(scopeSnapshot, preview)) return@launch
-            val authorization = issueAuthorization(scopeSnapshot, preview, issuer)
+            val authorization = issueAuthorization(pending.command, scopeSnapshot, preview, issuer)
             if (!ownsPreview(scopeSnapshot, preview)) return@launch
             when {
-                authorization != null -> signOutAuthorized(account.accountId, scopeSnapshot, preview, authorization)
+                !pending.command.matches(liveAccounts.value) -> finishRemovalReleasing(scopeSnapshot, preview, null)
+                authorization != null -> signOutAuthorized(pending.command, scopeSnapshot, preview, authorization)
                 state.value.error == TvAccountError.RemovalConfirmationStale -> refreshStalePreview(account, scopeSnapshot, preview)
                 else ->
                     finishRemovalReleasing(
@@ -167,7 +193,7 @@ class TvAccountsPresenter(
         reduce(TvAccountsChange.RemovalDismissed(preview == null))
         if (scopeSnapshot == null || preview == null || releaser == null) return
         removal = removal?.copy(phase = TvAccountRemovalPhase.ReadingPreview)
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             releasePreview(scopeSnapshot, preview, releaser)
             finishRemoval()
         }
@@ -195,6 +221,10 @@ class TvAccountsPresenter(
         preview: DownloadRemovalPreview,
         refreshedAfterStale: Boolean,
     ) {
+        if (removal?.command?.matches(liveAccounts.value) != true) {
+            finishRemovalReleasing(scopeSnapshot, preview, null)
+            return
+        }
         val confirmation = preview.confirmations.firstOrNull { item -> item.accountIdentity == scopeSnapshot.accountIdentity }
         if (confirmation == null) {
             finishRemovalReleasing(scopeSnapshot, preview, TvAccountError.Server)
@@ -224,7 +254,13 @@ class TvAccountsPresenter(
             if (removal?.phase?.preview === stalePreview) removal = removal?.copy(phase = TvAccountRemovalPhase.ReadingPreview)
             releasePreview(scopeSnapshot, stalePreview, releaser)
         }
-        if (closed || removalCancelRequested || removal?.scope != scopeSnapshot) {
+        val pending = removal
+        if (closed ||
+            removalCancelRequested ||
+            pending == null ||
+            pending.scope != scopeSnapshot ||
+            !pending.command.matches(liveAccounts.value)
+        ) {
             finishRemoval()
             return
         }
@@ -244,7 +280,7 @@ class TvAccountsPresenter(
     }
 
     private suspend fun signOutAuthorized(
-        accountId: String,
+        command: AccountCommand,
         scopeSnapshot: SessionRemovalScope.Account,
         preview: DownloadRemovalPreview,
         authorization: SessionRemovalAuthorization,
@@ -255,8 +291,9 @@ class TvAccountsPresenter(
         val result =
             try {
                 withContext(workDispatcher) {
+                    if (!command.matches(liveAccounts.value)) return@withContext null
                     actionStarted = true
-                    signOutAccountAction(accountId, authorization)
+                    signOutAccountAction(command.target.accountId, authorization)
                 }
             } catch (error: CancellationException) {
                 if (!actionStarted) {
@@ -267,8 +304,12 @@ class TvAccountsPresenter(
                 if (!actionStarted) {
                     releaseDownloadRemovalPreview?.let { releaser -> releasePreview(scopeSnapshot, preview, releaser) }
                 }
-                Result.failure(error)
+                Result.failure<Unit>(error)
             }
+        if (result == null) {
+            finishRemovalReleasing(scopeSnapshot, preview, null)
+            return
+        }
         if (closed || removalCancelRequested || removal?.scope != scopeSnapshot) {
             finishRemoval()
             return
@@ -277,12 +318,7 @@ class TvAccountsPresenter(
         when (failure) {
             SessionRemovalError.ConfirmationStale -> {
                 publishError(TvAccountError.RemovalConfirmationStale, keepOperation = true)
-                val account = removal?.account
-                if (account == null) {
-                    finishRemoval(error = TvAccountError.Server)
-                } else {
-                    refreshStalePreview(account, scopeSnapshot, stalePreview = null)
-                }
+                refreshStalePreview(command.target, scopeSnapshot, stalePreview = null)
             }
             SessionRemovalError.ArtifactInUse -> finishRemoval(error = TvAccountError.ArtifactInUse)
             null -> finishRemoval()
@@ -320,12 +356,15 @@ class TvAccountsPresenter(
     }
 
     private suspend fun issueAuthorization(
+        command: AccountCommand,
         scopeSnapshot: SessionRemovalScope.Account,
         preview: DownloadRemovalPreview,
         issuer: DownloadRemovalAuthorizationIssuer,
     ): SessionRemovalAuthorization? =
         try {
-            withContext(workDispatcher) { issuer(scopeSnapshot, preview) }
+            withContext(workDispatcher) {
+                if (command.matches(liveAccounts.value)) issuer(scopeSnapshot, preview) else null
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (_: SessionRemovalError.ConfirmationStale) {
@@ -373,22 +412,24 @@ class TvAccountsPresenter(
             removal?.phase?.preview === preview
 
     private fun runSimpleOperation(
-        accountId: String,
+        command: AccountCommand,
         failureEvent: String,
         operationKind: DiagnosticOperation? = null,
         operation: suspend () -> Result<*>,
     ) {
-        reduce(TvAccountsChange.OperationStarted(accountId))
+        reduce(TvAccountsChange.OperationStarted(command.target.accountId))
         scope.launch {
             val result =
                 try {
-                    withContext(workDispatcher) { operation() }
+                    withContext(workDispatcher) {
+                        if (command.matches(liveAccounts.value)) operation() else null
+                    }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Throwable) {
                     Result.failure<Any?>(error)
                 }
-            val failure = result.exceptionOrNull()
+            val failure = result?.exceptionOrNull()
             if (failure != null) logAccountFailure(failureEvent, operationKind, failure)
             finishRemoval(error = failure?.toTvAccountError())
         }
@@ -446,8 +487,20 @@ private fun logAccountFailure(
 
 private val tvAccountsLogger = diagnosticLogger(DiagnosticTag.TvSettingsPresenter)
 
+private class AccountCommand(
+    private val owner: AccountSession,
+    val target: AccountSession,
+) {
+    fun matches(accounts: List<AccountSession>): Boolean {
+        val active = accounts.firstOrNull(AccountSession::isActive) ?: return false
+        return active.accountId == owner.accountId &&
+            active.identity() == owner.identity() &&
+            accounts.any { it.accountId == target.accountId && it.identity() == target.identity() }
+    }
+}
+
 private data class TvAccountRemoval(
-    val account: AccountSession,
+    val command: AccountCommand,
     val scope: SessionRemovalScope.Account,
     val phase: TvAccountRemovalPhase,
 )

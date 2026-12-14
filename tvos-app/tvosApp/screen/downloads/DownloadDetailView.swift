@@ -57,6 +57,7 @@ struct DownloadDetailView: View {
                     launchedOfflinePlayback = true
                     onPlay(row.id, restart)
                 }
+                .id("\(row.id)|\(row.attemptGeneration)")
                 .padding(.horizontal, TvDimensions.screenInset)
 
                 if let error = model.state.error {
