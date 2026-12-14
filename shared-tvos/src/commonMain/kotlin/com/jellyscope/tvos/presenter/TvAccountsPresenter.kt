@@ -41,6 +41,7 @@ class TvAccountsPresenter(
     private val releaseDownloadRemovalPreview: DownloadRemovalPreviewReleaser? = null,
 ) : TvPresenter(dispatchers) {
     private val liveAccounts = observeAccounts()
+    private var visitOwner = liveAccounts.value.singleOrNull(AccountSession::isActive)?.identity()
     private val switchAccountAction = switchAccount
     private val signOutAccountAction = signOutAccount
     private val _state = MutableStateFlow(TvAccountsState())
@@ -54,6 +55,17 @@ class TvAccountsPresenter(
     init {
         scope.launch {
             liveAccounts.collect { accounts ->
+                val active = accounts.singleOrNull(AccountSession::isActive)?.identity()
+                if (visitOwner == null) visitOwner = active
+                val pending = removal
+                if (pending?.phase is TvAccountRemovalPhase.AwaitingConfirmation && !pending.command.matches(accounts)) {
+                    dismissPendingRemoval()
+                }
+                if (active == null || active != visitOwner) {
+                    accountsById = emptyMap()
+                    reduce(TvAccountsChange.AccountsObserved(emptyList(), null))
+                    return@collect
+                }
                 val projection =
                     withContext(workDispatcher) {
                         val accountSnapshot = accounts.toList()
@@ -74,10 +86,6 @@ class TvAccountsPresenter(
                         )
                     }
                 if (closed || accounts != liveAccounts.value) return@collect
-                val pending = removal
-                if (pending?.phase is TvAccountRemovalPhase.AwaitingConfirmation && !pending.command.matches(accounts)) {
-                    dismissPendingRemoval()
-                }
                 accountsById = projection.accountsById
                 reduce(TvAccountsChange.AccountsObserved(projection.summaries, projection.activeAccountId))
             }
@@ -102,6 +110,7 @@ class TvAccountsPresenter(
 
     private fun currentCommand(accountId: String): AccountCommand? {
         val owner = state.value.activeAccountId?.let(accountsById::get) ?: return null
+        if (owner.identity() != visitOwner) return null
         val target = accountsById[accountId]
         if (target == null) {
             publishError(TvAccountError.AccountNotFound)
@@ -492,7 +501,7 @@ private class AccountCommand(
     val target: AccountSession,
 ) {
     fun matches(accounts: List<AccountSession>): Boolean {
-        val active = accounts.firstOrNull(AccountSession::isActive) ?: return false
+        val active = accounts.singleOrNull(AccountSession::isActive) ?: return false
         return active.accountId == owner.accountId &&
             active.identity() == owner.identity() &&
             accounts.any { it.accountId == target.accountId && it.identity() == target.identity() }
