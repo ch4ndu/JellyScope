@@ -13,6 +13,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Process
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
@@ -205,11 +206,33 @@ internal class LauncherAppsRepository(
             return image
         }
 
+        fun loadIcon(): Drawable {
+            val preferred = info.iconResource
+            if (preferred == 0 || revision == null || !complete) {
+                complete = false
+                return info.loadIcon(packageManager)
+            }
+            // ResolveInfo.loadIcon can silently substitute a lower-priority icon.
+            for (resource in listOf(preferred, activity.icon, application.icon).distinct()) {
+                if (resource == 0) continue
+                val drawable =
+                    try {
+                        packageManager.getDrawable(activity.packageName, resource, application)
+                    } catch (failure: Exception) {
+                        launcherFailure("app-icon", failure)
+                        null
+                    }
+                if (drawable != null) return packageManager.getUserBadgedIcon(drawable, Process.myUserHandle())
+                complete = false
+            }
+            return packageManager.getUserBadgedIcon(packageManager.defaultActivityIcon, Process.myUserHandle())
+        }
+
         val banner = loadBanner(activity.banner, "app-banner") ?: loadBanner(application.banner, "application-banner")
         val icon =
             if (banner == null) {
                 try {
-                    info.loadIcon(packageManager).raster(96, 96)
+                    loadIcon().raster(96, 96)
                 } catch (failure: Exception) {
                     launcherFailure("app-icon", failure)
                     null
@@ -244,7 +267,7 @@ internal class LauncherAppsRepository(
             source = application.sourceDir,
             activityBanner = activity.banner,
             applicationBanner = application.banner,
-            resolvedIcon = info.icon,
+            resolvedIcon = info.iconResource,
             activityIcon = activity.icon,
             applicationIcon = application.icon,
         )
