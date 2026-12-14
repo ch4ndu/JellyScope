@@ -35,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -145,7 +146,6 @@ fun DownloadDetailScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val detail = state.detailUi(downloadId)
-    var removal by remember(downloadId) { mutableStateOf<DownloadDetailRemoval?>(null) }
 
     OnResumeEffect {
         viewModel.accept(DownloadsIntent.Refresh)
@@ -167,11 +167,15 @@ fun DownloadDetailScreen(
         return
     }
 
+    val record = detail.record
+    var removal by remember(viewModel, downloadId, record.attemptGeneration, record.state == DownloadState.Completed) {
+        mutableStateOf<DownloadDetailRemoval?>(null)
+    }
     DownloadDetailContent(
         session = session,
         detail = detail,
-        busy = state.isBulkResumeInFlight || state.inFlightDownloadId == detail.record.downloadId.value,
-        artifactLeased = detail.record.downloadId.value in state.leasedDownloadIds,
+        busy = state.isBulkResumeInFlight || state.inFlightDownloadId == record.downloadId.value,
+        artifactLeased = record.downloadId.value in state.leasedDownloadIds,
         commandError = state.error,
         viewModel = viewModel,
         onBack = onBack,
@@ -183,14 +187,14 @@ fun DownloadDetailScreen(
     )
     removal?.let { pending ->
         DownloadDetailRemovalDialog(
-            record = detail.record,
+            record = record,
             removal = pending,
             onDismiss = { removal = null },
             onConfirm = {
                 removal = null
                 when (pending) {
-                    DownloadDetailRemoval.Cancel -> viewModel.accept(DownloadsIntent.Cancel(detail.record.downloadId.value))
-                    DownloadDetailRemoval.Delete -> viewModel.accept(DownloadsIntent.Delete(detail.record.downloadId.value))
+                    DownloadDetailRemoval.Cancel -> viewModel.accept(DownloadsIntent.Cancel(record.downloadId.value))
+                    DownloadDetailRemoval.Delete -> viewModel.accept(DownloadsIntent.Delete(record.downloadId.value))
                 }
             },
         )
@@ -694,20 +698,23 @@ internal fun DownloadArtworkImage(
     contentScale: ContentScale = ContentScale.Crop,
     emptyContent: (@Composable () -> Unit)? = null,
 ) {
-    val bytes by produceState<ByteArray?>(
-        initialValue = null,
-        session.serverId,
-        session.userId,
-        record.downloadId,
-        record.attemptGeneration,
-        record.state,
-        record.presentationBytes,
-        role,
-    ) {
-        value = null
-        value = viewModel.readArtwork(record.downloadId, role)
-    }
-    val imageBytes = bytes
+    val cacheKey =
+        remember(
+            session.serverId,
+            session.userId,
+            record.downloadId,
+            record.attemptGeneration,
+            record.presentationBytes,
+            role,
+        ) {
+            downloadArtworkCacheKey(session, record, role)
+        }
+    val imageBytes =
+        key(viewModel, cacheKey, record.state) {
+            produceState<ByteArray?>(initialValue = null) {
+                value = viewModel.readArtwork(record.downloadId, role)
+            }.value
+        }
     if (imageBytes == null) {
         if (role != OfflineArtworkRole.Poster) {
             emptyContent?.invoke()
@@ -723,17 +730,6 @@ internal fun DownloadArtworkImage(
         }
     } else {
         val platformContext = LocalPlatformContext.current
-        val cacheKey =
-            remember(
-                session.serverId,
-                session.userId,
-                record.downloadId,
-                record.attemptGeneration,
-                record.presentationBytes,
-                role,
-            ) {
-                downloadArtworkCacheKey(session, record, role)
-            }
         val request =
             remember(platformContext, imageBytes, cacheKey) {
                 ImageRequest

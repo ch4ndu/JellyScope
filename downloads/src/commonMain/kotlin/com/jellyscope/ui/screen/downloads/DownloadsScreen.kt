@@ -172,11 +172,10 @@ internal fun DownloadsContent(
     val gridState =
         androidx.compose.foundation.lazy.grid
             .rememberLazyGridState()
-    LaunchedEffect(restoreDownloadId, restoreSemanticIndex, state.sections) {
-        val downloadId = restoreDownloadId ?: return@LaunchedEffect
-        state.downloadGridRestoreSlot(downloadId, restoreSemanticIndex)?.let { slot ->
-            gridState.scrollToItem(slot)
-        }
+    val restoreSlot = restoreDownloadId?.let { state.downloadGridRestoreSlot(it, restoreSemanticIndex) }
+    LaunchedEffect(restoreDownloadId, restoreSlot, state.recordsStatus) {
+        if (restoreDownloadId == null || state.recordsStatus != DownloadRecordsStatus.Ready) return@LaunchedEffect
+        if (restoreSlot != null) gridState.scrollToItem(restoreSlot)
         onRestoreConsumed()
     }
     Box(modifier = modifier.fillMaxSize()) {

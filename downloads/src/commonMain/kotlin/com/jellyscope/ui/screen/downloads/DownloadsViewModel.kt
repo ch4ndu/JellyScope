@@ -19,6 +19,7 @@ import com.jellyscope.core.domain.model.DownloadDeletionResult
 import com.jellyscope.core.domain.model.DownloadId
 import com.jellyscope.core.domain.model.DownloadRecord
 import com.jellyscope.core.domain.model.DownloadState
+import com.jellyscope.core.domain.model.MediaKind
 import com.jellyscope.core.domain.model.OfflineArtworkRole
 import com.jellyscope.core.domain.model.OfflinePersonCreditType
 import com.jellyscope.core.domain.model.OfflinePersonSnapshot
@@ -66,35 +67,32 @@ data class DownloadsSection(
     val records: List<DownloadRecord>,
 )
 
-fun downloadSections(records: List<DownloadRecord>): List<DownloadsSection> =
-    listOf(
-        DownloadsSection(
-            kind = DownloadsSectionKind.Completed,
-            records = records.filter { record -> record.state == DownloadState.Completed },
-        ),
-        DownloadsSection(
-            kind = DownloadsSectionKind.Active,
-            records =
-                records.filter { record ->
-                    record.state == DownloadState.Downloading || record.state == DownloadState.Finalizing
-                },
-        ),
-        DownloadsSection(
-            kind = DownloadsSectionKind.Queued,
-            records = records.filter { record -> record.state == DownloadState.Queued },
-        ),
-        DownloadsSection(
-            kind = DownloadsSectionKind.Paused,
-            records =
-                records.filter { record ->
-                    record.state == DownloadState.Paused || record.state == DownloadState.BlockedByQuota
-                },
-        ),
-        DownloadsSection(
-            kind = DownloadsSectionKind.Failed,
-            records = records.filter { record -> record.state == DownloadState.Failed },
-        ),
-    ).filter { section -> section.records.isNotEmpty() }
+fun downloadSections(records: List<DownloadRecord>): List<DownloadsSection> = downloadSections(records, emptyList())
+
+private fun downloadSections(
+    records: List<DownloadRecord>,
+    previous: List<DownloadsSection>,
+): List<DownloadsSection> {
+    val grouped =
+        records.groupBy { record ->
+            when (record.state) {
+                DownloadState.Completed -> DownloadsSectionKind.Completed
+                DownloadState.Downloading,
+                DownloadState.Finalizing,
+                -> DownloadsSectionKind.Active
+                DownloadState.Queued -> DownloadsSectionKind.Queued
+                DownloadState.Paused,
+                DownloadState.BlockedByQuota,
+                -> DownloadsSectionKind.Paused
+                DownloadState.Failed -> DownloadsSectionKind.Failed
+                DownloadState.NotDownloaded -> null
+            }
+        }
+    return DownloadsSectionKind.entries.mapNotNull { kind ->
+        val rows = grouped[kind] ?: return@mapNotNull null
+        previous.firstOrNull { it.kind == kind && it.records == rows } ?: DownloadsSection(kind, rows)
+    }
+}
 
 /** Presentation-ready local facts; the source row remains the only durable authority. */
 data class DownloadDetailUi(
@@ -128,33 +126,37 @@ data class OfflineBackendUi(
 
 fun DownloadsUiState.detailUi(downloadId: DownloadId): DownloadDetailUi? = detailsByDownloadId[downloadId]
 
-fun DownloadsUiState.downloadGridSemanticIndex(downloadId: DownloadId): Int? =
-    sections
-        .flatMap(DownloadsSection::records)
-        .indexOfFirst { record -> record.downloadId == downloadId }
-        .takeIf { index -> index >= 0 }
+fun DownloadsUiState.downloadGridSemanticIndex(downloadId: DownloadId): Int? {
+    var offset = 0
+    for (section in sections) {
+        val index = section.records.indexOfFirst { it.downloadId == downloadId }
+        if (index >= 0) return offset + index
+        offset += section.records.size
+    }
+    return null
+}
 
 fun DownloadsUiState.downloadGridRestoreSlot(
     downloadId: DownloadId,
     fallbackSemanticIndex: Int?,
 ): Int? {
-    val slots = mutableListOf<Pair<DownloadId, Int>>()
+    var index = downloadGridSemanticIndex(downloadId) ?: fallbackSemanticIndex?.coerceAtLeast(0) ?: return null
     var slot = 1 // Storage card.
     if (records.any { record -> record.state == DownloadState.Paused }) slot += 1
-    sections.forEach { section ->
+    for (section in sections) {
         slot += 1 // Section heading.
-        section.records.forEach { record ->
-            slots += record.downloadId to slot
-            slot += 1
-        }
+        if (index < section.records.size) return slot + index
+        index -= section.records.size
+        slot += section.records.size
     }
-    return slots.firstOrNull { (id, _) -> id == downloadId }?.second
-        ?: fallbackSemanticIndex
-            ?.takeIf { slots.isNotEmpty() }
-            ?.let { index -> slots[index.coerceIn(0, slots.lastIndex)].second }
+    return if (sections.isEmpty()) null else slot - 1
 }
 
-private fun downloadDetailUi(record: DownloadRecord): DownloadDetailUi {
+private fun downloadDetailUi(
+    record: DownloadRecord,
+    previous: DownloadDetailUi?,
+): DownloadDetailUi {
+    if (previous != null && previous.record == record) return previous
     val expectedBytes =
         maxOf(
             record.request.expectedSourceBytes ?: 0L,
@@ -163,6 +165,26 @@ private fun downloadDetailUi(record: DownloadRecord): DownloadDetailUi {
             record.physicalBytes,
         )
     val snapshot = record.request.snapshot
+    val progress = expectedBytes.takeIf { it > 0L }?.let { (record.physicalBytes.toFloat() / it).coerceIn(0f, 1f) }
+    val cardProgress =
+        if (record.state == DownloadState.Completed) {
+            snapshot.durationMs?.takeIf { record.localResumePositionMs > 0L }?.let { duration ->
+                (record.localResumePositionMs.toFloat() / duration).coerceIn(0f, 1f)
+            }
+        } else {
+            progress
+        }
+    if (previous != null &&
+        previous.record.attemptGeneration == record.attemptGeneration &&
+        previous.record.request.snapshot == snapshot
+    ) {
+        return previous.copy(
+            record = record,
+            card = previous.card.copy(progressFraction = cardProgress, watched = record.localWatched),
+            expectedBytes = expectedBytes,
+            progressFraction = progress,
+        )
+    }
     return DownloadDetailUi(
         record = record,
         card =
@@ -170,31 +192,14 @@ private fun downloadDetailUi(record: DownloadRecord): DownloadDetailUi {
                 id = record.downloadId.value,
                 title = snapshot.title,
                 subtitle = snapshot.seriesName ?: snapshot.detail?.productionYear?.toString(),
-                progressFraction =
-                    if (record.state == DownloadState.Completed) {
-                        snapshot.durationMs?.takeIf { record.localResumePositionMs > 0L }?.let { duration ->
-                            (record.localResumePositionMs.toFloat() / duration).coerceIn(0f, 1f)
-                        }
-                    } else {
-                        expectedBytes.takeIf { it > 0L }?.let { (record.physicalBytes.toFloat() / it).coerceIn(0f, 1f) }
-                    },
+                progressFraction = cardProgress,
                 watched = record.localWatched,
                 unplayedCount = null,
                 imageUrl = null,
-                kind =
-                    if (snapshot.itemKind ==
-                        com.jellyscope.core.domain.model.MediaKind.Episode
-                    ) {
-                        MediaCardKind.Episode
-                    } else {
-                        MediaCardKind.Movie
-                    },
+                kind = if (snapshot.itemKind == MediaKind.Episode) MediaCardKind.Episode else MediaCardKind.Movie,
             ),
         expectedBytes = expectedBytes,
-        progressFraction =
-            expectedBytes
-                .takeIf { bytes -> bytes > 0L }
-                ?.let { bytes -> (record.physicalBytes.toFloat() / bytes.toFloat()).coerceIn(0f, 1f) },
+        progressFraction = progress,
         chapters =
             snapshot.chapters.map { chapter ->
                 OfflineChapterUi(
@@ -329,13 +334,14 @@ class DownloadsViewModel(
                     }
                     reduce(DownloadsChange.RecordsFailed)
                 }.collect { records ->
+                    val previous = _state.value
                     val projection =
                         withContext(workDispatcher) {
                             DownloadRecordsProjection(
-                                sections = downloadSections(records),
+                                sections = downloadSections(records, previous.sections),
                                 detailsByDownloadId =
-                                    records.associate { record ->
-                                        record.downloadId to downloadDetailUi(record)
+                                    records.associateBy(DownloadRecord::downloadId) { record ->
+                                        downloadDetailUi(record, previous.detailUi(record.downloadId))
                                     },
                             )
                         }
@@ -578,7 +584,11 @@ class DownloadsViewModel(
         leaseRefreshJob?.cancel()
         leaseRefreshJob =
             viewModelScope.launch {
-                val completed = _state.value.records.filter { record -> record.state == DownloadState.Completed }
+                val completed =
+                    _state.value.sections
+                        .firstOrNull { it.kind == DownloadsSectionKind.Completed }
+                        ?.records
+                        .orEmpty()
                 val leased =
                     completed
                         .mapNotNull { record ->

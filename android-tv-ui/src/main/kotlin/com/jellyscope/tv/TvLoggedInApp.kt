@@ -37,7 +37,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.DrawerValue
 import androidx.tv.material3.rememberDrawerState
 import com.jellyscope.core.domain.model.DownloadId
-import com.jellyscope.core.domain.model.DownloadState
 import com.jellyscope.core.domain.model.Library
 import com.jellyscope.core.domain.model.LibraryCollectionType
 import com.jellyscope.core.domain.model.LibraryFilterSelection
@@ -89,6 +88,7 @@ import com.jellyscope.ui.screen.detail.LocalDetailInteractionMode
 import com.jellyscope.ui.screen.detail.requestFocusSafely
 import com.jellyscope.ui.screen.discover.DiscoverViewModel
 import com.jellyscope.ui.screen.downloads.DownloadRecordsStatus
+import com.jellyscope.ui.screen.downloads.DownloadsSectionKind
 import com.jellyscope.ui.screen.downloads.DownloadsViewModel
 import com.jellyscope.ui.screen.find.FindViewModel
 import com.jellyscope.ui.screen.grid.GridViewModel
@@ -155,7 +155,7 @@ fun TvLoggedInApp(
             account == null -> false
             localState == null -> isTvDownloadsVisible(session)
             localState.recordsStatus != DownloadRecordsStatus.Ready -> true
-            else -> localState.records.any { it.state == DownloadState.Completed }
+            else -> localState.sections.any { it.kind == DownloadsSectionKind.Completed }
         }
     val accountIdentity = session.accountIdentity()
     val detailEntryStore = remember(accountIdentity, boundaryEpoch, online) { TvDetailEntryStore() }

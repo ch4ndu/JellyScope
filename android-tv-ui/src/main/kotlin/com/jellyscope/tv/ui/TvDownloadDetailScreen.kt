@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -108,19 +109,14 @@ internal fun TvDownloadDetailScreen(
     viewModel: DownloadsViewModel,
     completedOnly: Boolean = false,
 ) {
-    val downloads by viewModel.state.collectAsStateWithLifecycle()
-    val state =
-        remember(downloads, completedOnly) {
-            if (completedOnly) downloads.completedCopies() else downloads
-        }
-    val detail = state.detailUi(downloadId)
-    var removal by remember(downloadId) { mutableStateOf<TvDetailRemoval?>(null) }
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val detail = state.detailUi(downloadId)?.takeIf { !completedOnly || it.record.state == DownloadState.Completed }
 
     OnResumeEffect {
         viewModel.accept(DownloadsIntent.Refresh)
         if (!completedOnly) viewModel.accept(DownloadsIntent.WakeQueueOnScreenResume)
     }
-    val confirmedAbsent = state.confirmsAbsenceOf(downloadId)
+    val confirmedAbsent = state.recordsStatus == DownloadRecordsStatus.Ready && detail == null
     LaunchedEffect(downloadId, confirmedAbsent) {
         if (confirmedAbsent) onBack()
     }
@@ -152,6 +148,9 @@ internal fun TvDownloadDetailScreen(
     }
 
     val record = detail.record
+    var removal by remember(viewModel, downloadId, record.attemptGeneration, record.state == DownloadState.Completed) {
+        mutableStateOf<TvDetailRemoval?>(null)
+    }
     TvDownloadDetailContent(
         session = session,
         detail = detail,
@@ -736,20 +735,25 @@ internal fun TvDownloadArtworkImage(
     contentScale: ContentScale = ContentScale.Crop,
     emptyContent: (@Composable () -> Unit)? = null,
 ) {
-    val bytes by produceState<ByteArray?>(
-        initialValue = null,
-        session.serverId,
-        session.userId,
-        record.downloadId,
-        record.attemptGeneration,
-        record.state,
-        record.presentationBytes,
-        role,
-    ) {
-        value = null
-        value = viewModel.readArtwork(record.downloadId, role)
-    }
-    val imageBytes = bytes
+    val cacheKey =
+        remember(
+            session.serverId,
+            session.userId,
+            record.downloadId,
+            record.attemptGeneration,
+            record.presentationBytes,
+            role,
+        ) {
+            val account = session.accountIdentity()
+            "tv-download-artwork:${account.serverId.length}:${account.serverId}:${account.userId.length}:${account.userId}:" +
+                "${record.downloadId.value}:${record.attemptGeneration}:${record.presentationBytes}:${role.name}"
+        }
+    val imageBytes =
+        key(viewModel, cacheKey, record.state) {
+            produceState<ByteArray?>(initialValue = null) {
+                value = viewModel.readArtwork(record.downloadId, role)
+            }.value
+        }
     if (imageBytes == null) {
         if (role != OfflineArtworkRole.Poster) {
             emptyContent?.invoke()
@@ -768,19 +772,6 @@ internal fun TvDownloadArtworkImage(
         }
     } else {
         val context = LocalPlatformContext.current
-        val cacheKey =
-            remember(
-                session.serverId,
-                session.userId,
-                record.downloadId,
-                record.attemptGeneration,
-                record.presentationBytes,
-                role,
-            ) {
-                val account = session.accountIdentity()
-                "tv-download-artwork:${account.serverId.length}:${account.serverId}:${account.userId.length}:${account.userId}:" +
-                    "${record.downloadId.value}:${record.attemptGeneration}:${record.presentationBytes}:${role.name}"
-            }
         val request =
             remember(context, imageBytes, cacheKey) {
                 ImageRequest

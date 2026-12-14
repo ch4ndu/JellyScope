@@ -75,13 +75,6 @@ import com.jellyscope.ui.component.FocusableBox as TvFocusableBox
 internal const val TV_DOWNLOADS_MANAGE_FOCUS_KEY = "downloads:manage"
 internal const val TV_DOWNLOADS_RESUME_ALL_FOCUS_KEY = "downloads:resume-all"
 
-internal fun DownloadsUiState.completedCopies(): DownloadsUiState =
-    copy(
-        records = records.filter { it.state == DownloadState.Completed },
-        sections = sections.filter { it.kind == DownloadsSectionKind.Completed },
-        detailsByDownloadId = detailsByDownloadId.filterValues { it.record.state == DownloadState.Completed },
-    )
-
 internal fun tvDownloadFocusKey(downloadId: DownloadId): String = "download:${downloadId.value}"
 
 internal fun tvDownloadSemanticFocusKeys(
@@ -153,10 +146,13 @@ internal fun TvDownloadsScreen(
     viewModel: DownloadsViewModel,
     completedOnly: Boolean = false,
 ) {
-    val downloads by viewModel.state.collectAsStateWithLifecycle()
-    val state =
-        remember(downloads, completedOnly) {
-            if (completedOnly) downloads.completedCopies() else downloads
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val sections =
+        if (completedOnly) {
+            val completed = state.sections.firstOrNull { it.kind == DownloadsSectionKind.Completed }
+            remember(completed) { listOfNotNull(completed) }
+        } else {
+            state.sections
         }
     var quotaDialogVisible by rememberSaveable(session.serverId, session.userId) { mutableStateOf(false) }
     var returnFocusKey by rememberSaveable(session.serverId, session.userId) { mutableStateOf<String?>(null) }
@@ -169,6 +165,7 @@ internal fun TvDownloadsScreen(
     TvDownloadsContent(
         session = session,
         state = state,
+        sections = sections,
         modalVisible = quotaDialogVisible,
         returnFocusKey = returnFocusKey,
         onReturnFocusConsumed = { returnFocusKey = null },
@@ -200,6 +197,7 @@ internal fun TvDownloadsScreen(
 private fun TvDownloadsContent(
     session: Session,
     state: DownloadsUiState,
+    sections: List<DownloadsSection>,
     modalVisible: Boolean,
     returnFocusKey: String?,
     onReturnFocusConsumed: () -> Unit,
@@ -214,29 +212,25 @@ private fun TvDownloadsContent(
     val loadingFocusRequester = remember { FocusRequester() }
     val focusScope = rememberTvFocusScopeNode(listOf("downloads", "list"))
     val manageFocusRequester = focusScope.rememberChildRequester(TV_DOWNLOADS_MANAGE_FOCUS_KEY)
-    val sections = state.sections
-    val hasPausedDownloads = state.records.any { record -> record.state == DownloadState.Paused }
+    val hasPausedDownloads =
+        sections.firstOrNull { it.kind == DownloadsSectionKind.Paused }?.records?.any { it.state == DownloadState.Paused } == true
     val resumeAllFocusRequester = focusScope.rememberChildRequester(TV_DOWNLOADS_RESUME_ALL_FOCUS_KEY)
     val sectionSizes = remember(sections) { sections.map { section -> section.records.size } }
     val semanticKeys = remember(sections, hasPausedDownloads) { tvDownloadSemanticFocusKeys(sections, hasPausedDownloads) }
-    val recordFocusKeys =
-        remember(sections) {
-            sections.flatMap { section -> section.records.map { record -> tvDownloadFocusKey(record.downloadId) } }
-        }
     val semanticIndexByFocusKey =
-        remember(semanticKeys, recordFocusKeys) {
-            recordFocusKeys.associateWith(semanticKeys::indexOf)
+        remember(semanticKeys) {
+            buildMap<String, Int> {
+                semanticKeys.forEachIndexed { index, key -> getOrPut(key) { index } }
+            }
         }
-    val loading = state.recordsStatus == DownloadRecordsStatus.Loading && state.records.isEmpty() && state.usage == null
+    val loading = state.recordsStatus == DownloadRecordsStatus.Loading && sections.isEmpty() && state.usage == null
     val allocationNeedsAttention = state.settings?.quotaBytes == null || state.usage?.overAllocation == true
     val defaultFocusKeys =
-        remember(recordFocusKeys, allocationNeedsAttention, hasPausedDownloads) {
-            when {
-                hasPausedDownloads ->
-                    listOf(TV_DOWNLOADS_RESUME_ALL_FOCUS_KEY) + recordFocusKeys + TV_DOWNLOADS_MANAGE_FOCUS_KEY
-                allocationNeedsAttention -> listOf(TV_DOWNLOADS_MANAGE_FOCUS_KEY) + recordFocusKeys
-                recordFocusKeys.isNotEmpty() -> recordFocusKeys + TV_DOWNLOADS_MANAGE_FOCUS_KEY
-                else -> listOf(TV_DOWNLOADS_MANAGE_FOCUS_KEY)
+        remember(semanticKeys, allocationNeedsAttention, hasPausedDownloads) {
+            if (allocationNeedsAttention && !hasPausedDownloads) {
+                semanticKeys
+            } else {
+                semanticKeys.drop(1) + TV_DOWNLOADS_MANAGE_FOCUS_KEY
             }
         }
     val restoreRequest = focusScope.restoreRequest()
@@ -273,6 +267,7 @@ private fun TvDownloadsContent(
         restoreRequest,
         loading,
         semanticKeys,
+        sectionSizes,
         requestInitialContentFocus,
         initialContentFocusCompleted,
         pendingLoadingEntry,
