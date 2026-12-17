@@ -26,10 +26,7 @@ Read the current implementation and only the guides relevant to the task.
 
 ## Required Gates
 
-Use the installed upstream [TRIP Explorer Workflow](.agents/skills/trip-explorer-workflow/SKILL.md)
-for TRIP planning and implementation. The legacy `TRIP-*` suite and its
-`codex-*` helpers are retired. [Release actions](docs/RELEASE.md) require
-explicit authorization.
+[Release actions](docs/RELEASE.md) require explicit authorization.
 
 Follow the [development workflow](docs/engineering/workflow.md) for scope-expansion
 evidence, delegation approval, integration ownership, selective tests, Git

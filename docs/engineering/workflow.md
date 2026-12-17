@@ -39,6 +39,12 @@ also follow the [test expansion gate](#test-expansion-decision-gate).
 
 ### Coordination
 
+When explicitly requested, use the global TRIP Explorer workflow at
+`~/.codex/skills/trip-explorer-workflow/SKILL.md`. Keep the legacy
+`TRIP-*` suite and `codex-*` helpers retired. Check any existing
+`.local/trip-explorer/standing-data-authorization.md` before sharing project
+data and honor its scope and any later restrictions.
+
 Keep one implementation owner for bounded work. Obtain explicit approval before
 delegating edits. For parallel edits, define independent outcomes, owned and
 protected paths, acceptance checks, dependencies and integration order.
