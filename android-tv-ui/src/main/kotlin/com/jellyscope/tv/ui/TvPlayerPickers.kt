@@ -35,9 +35,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.jellyscope.core.domain.playback.AndroidTvMpvVideoOutput
 import com.jellyscope.core.domain.playback.PlaybackQualityPolicy
 import com.jellyscope.core.domain.playback.PlaybackState
-import com.jellyscope.core.domain.playback.PlayerBackend
 import com.jellyscope.core.domain.playback.SubtitleRenderStatus
 import com.jellyscope.core.domain.playback.SubtitleStyle
 import com.jellyscope.core.domain.playback.currentChapterIndex
@@ -61,7 +61,7 @@ import com.jellyscope.ui.component.DetailText as TvText
 internal fun TvPickerOverlay(
     content: PlayerUiState.Content,
     onHidePicker: () -> Unit,
-    onSelectBackend: (PlayerBackend) -> Unit = {},
+    onSelectBackend: (PlayerBackendSwitchChoice) -> Unit = {},
     onSelectAudio: (Int) -> Unit,
     onAdjustAudioTiming: (Long) -> Unit = {},
     onResetAudioTiming: () -> Unit = {},
@@ -140,7 +140,6 @@ internal fun TvPickerOverlay(
                 PlayerPicker.Backend ->
                     BackendPickerRows(
                         choices = content.backendChoices,
-                        activeBackend = content.activeBackend,
                         switchInProgress = content.backendSwitchInProgress,
                         firstRowRequester = firstRowRequester,
                         onHidePicker = onHidePicker,
@@ -219,15 +218,14 @@ internal fun TvPickerOverlay(
 @Composable
 private fun BackendPickerRows(
     choices: List<PlayerBackendSwitchChoice>,
-    activeBackend: PlayerBackend,
     switchInProgress: Boolean,
     firstRowRequester: FocusRequester,
     onHidePicker: () -> Unit,
-    onSelectBackend: (PlayerBackend) -> Unit,
+    onSelectBackend: (PlayerBackendSwitchChoice) -> Unit,
 ) {
     val firstSelectableIndex =
         choices.indexOfFirst { choice ->
-            choice.available && choice.backend != activeBackend && !switchInProgress
+            choice.available && !choice.current && !switchInProgress
         }
     LazyColumn(
         modifier = Modifier.heightIn(max = TvDimens.playerMenuMaxHeight),
@@ -235,7 +233,7 @@ private fun BackendPickerRows(
     ) {
         if (firstSelectableIndex < 0) {
             item(key = "backend-dismiss") {
-                TvPickerRow(
+                TvPlayerPickerRow(
                     title = stringResource(R.string.tv_player_action_close),
                     selected = false,
                     focusRequester = firstRowRequester,
@@ -245,18 +243,27 @@ private fun BackendPickerRows(
         }
         itemsIndexed(
             items = choices,
-            key = { _, choice -> "backend-${choice.backend.name}" },
+            key = { _, choice -> "backend-${choice.backend.name}-${choice.mpvVideoOutput}" },
             contentType = { _, _ -> "backend-row" },
         ) { index, choice ->
-            val current = choice.backend == activeBackend
+            val current = choice.current
+            val title =
+                when (choice.mpvVideoOutput) {
+                    AndroidTvMpvVideoOutput.Gpu -> stringResource(R.string.tv_player_mpv_gpu)
+                    AndroidTvMpvVideoOutput.DirectMediaCodec -> stringResource(R.string.tv_player_mpv_direct)
+                    null -> playerBackendLabel(choice.backend)
+                }
+            val description = choice.mpvVideoOutput?.let { mpvVideoOutputDescription(it) }
             val selectable = choice.available && !current && !switchInProgress
             if (selectable) {
-                TvPickerRow(
-                    title = playerBackendLabel(choice.backend),
+                TvPlayerPickerRow(
+                    title = title,
+                    secondary = description,
+                    secondaryMaxLines = 3,
                     selected = false,
                     focusRequester =
                         firstRowRequester.takeIf { index == firstSelectableIndex },
-                    onClick = { onSelectBackend(choice.backend) },
+                    onClick = { onSelectBackend(choice) },
                 )
             } else {
                 Column(
@@ -270,11 +277,19 @@ private fun BackendPickerRows(
                     verticalArrangement = Arrangement.spacedBy(TvDimens.playerBadgeVerticalPadding),
                 ) {
                     TvText(
-                        text = playerBackendLabel(choice.backend),
+                        text = title,
                         style = TvBodyStyle,
                         color = LocalJellyfinPalette.current.textSecondary,
                         maxLines = 1,
                     )
+                    description?.let {
+                        TvText(
+                            text = it,
+                            style = TvSecondaryStyle,
+                            color = LocalJellyfinPalette.current.textSecondary,
+                            maxLines = 3,
+                        )
+                    }
                     TvText(
                         text =
                             stringResource(
@@ -284,6 +299,7 @@ private fun BackendPickerRows(
                                     R.string.tv_settings_player_backend_unavailable
                                 },
                             ),
+                        color = if (current) LocalJellyfinPalette.current.cyan else TvSecondaryStyle.color,
                         style = TvSecondaryStyle,
                         maxLines = 1,
                     )
@@ -403,7 +419,7 @@ internal fun TvPlayerLocalMenuOverlay(
                     TvPlayerLocalMenu.Chapters -> {
                         if (content.chapters.isEmpty()) {
                             item {
-                                TvPickerRow(
+                                TvPlayerPickerRow(
                                     title = stringResource(R.string.tv_chapters_none),
                                     selected = false,
                                     focusRequester = firstRowRequester,
@@ -416,7 +432,7 @@ internal fun TvPlayerLocalMenuOverlay(
                                 key = { index, chapter -> "${chapter.startMs}-$index" },
                                 contentType = { _, _ -> "chapter-row" },
                             ) { index, chapter ->
-                                TvPickerRow(
+                                TvPlayerPickerRow(
                                     title = chapter.displayTitle(index),
                                     secondary = formatDuration(chapter.startMs),
                                     selected = index == currentChapterIndex,
@@ -438,7 +454,7 @@ internal fun TvPlayerLocalMenuOverlay(
                             key = { index, speed -> "speed-$speed-$index" },
                             contentType = { _, _ -> "speed-row" },
                         ) { index, speed ->
-                            TvPickerRow(
+                            TvPlayerPickerRow(
                                 title = speed.speedLabel(),
                                 selected = content.playbackSpeed == speed,
                                 focusRequester =
@@ -455,7 +471,7 @@ internal fun TvPlayerLocalMenuOverlay(
                         item { TvMenuSectionTitle(text = stringResource(R.string.tv_subtitle_style_size)) }
                         subtitleSizeChoices().forEachIndexed { index, choice ->
                             item(key = "size-${choice.scale}") {
-                                TvPickerRow(
+                                TvPlayerPickerRow(
                                     title = stringResource(choice.labelRes),
                                     selected = content.subtitleStyle.fontScale == choice.scale,
                                     focusRequester =
@@ -473,7 +489,7 @@ internal fun TvPlayerLocalMenuOverlay(
                         item { TvMenuSectionTitle(text = stringResource(R.string.tv_subtitle_style_color)) }
                         subtitleColorChoices().forEach { choice ->
                             item(key = "foreground-${choice.value}") {
-                                TvPickerRow(
+                                TvPlayerPickerRow(
                                     title = stringResource(choice.labelRes),
                                     selected = content.subtitleStyle.foregroundColor == choice.value,
                                     onClick = {
@@ -485,7 +501,7 @@ internal fun TvPlayerLocalMenuOverlay(
                         item { TvMenuSectionTitle(text = stringResource(R.string.tv_subtitle_style_background)) }
                         subtitleBackgroundChoices().forEach { choice ->
                             item(key = "background-${choice.value}") {
-                                TvPickerRow(
+                                TvPlayerPickerRow(
                                     title = stringResource(choice.labelRes),
                                     selected = content.subtitleStyle.backgroundColor == choice.value,
                                     onClick = {
@@ -497,7 +513,7 @@ internal fun TvPlayerLocalMenuOverlay(
                         item { TvMenuSectionTitle(text = stringResource(R.string.tv_subtitle_style_edge)) }
                         subtitleEdgeChoices().forEach { choice ->
                             item(key = "edge-${choice.edgeStyle}") {
-                                TvPickerRow(
+                                TvPlayerPickerRow(
                                     title = stringResource(choice.labelRes),
                                     selected = content.subtitleStyle.edgeStyle == choice.edgeStyle,
                                     onClick = {
@@ -517,7 +533,7 @@ internal fun TvPlayerLocalMenuOverlay(
                                 )
                             }
                             item {
-                                TvPickerRow(
+                                TvPlayerPickerRow(
                                     title = stringResource(R.string.tv_close),
                                     selected = false,
                                     focusRequester = firstRowRequester,
@@ -530,7 +546,7 @@ internal fun TvPlayerLocalMenuOverlay(
                                 key = { _, mode -> "resize-$mode" },
                                 contentType = { _, _ -> "resize-row" },
                             ) { index, mode ->
-                                TvPickerRow(
+                                TvPlayerPickerRow(
                                     title = mode.label(),
                                     selected = content.resizeMode == mode,
                                     focusRequester =

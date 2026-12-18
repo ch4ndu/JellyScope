@@ -33,6 +33,49 @@ import kotlin.time.Duration.Companion.seconds
 
 class PlayerViewModelQueueTimelineTest {
     @Test
+    fun queueRemapsSelectedTracksByNameAndFallsBackWhenAnIndexIsReused() =
+        runPlayerViewModelTest {
+            val reordered =
+                playbackStreams.map { stream ->
+                    when (stream.index) {
+                        3 -> stream.copy(index = 7)
+                        4 -> stream.copy(index = 8)
+                        else -> stream
+                    }
+                }
+            val renamed = reordered.map { if (it.index == 7) it.copy(displayTitle = "Commentary") else it }
+            val fixture =
+                playerFixture(
+                    queue = listOf("item-1", "item-2", "item-3"),
+                    initialAudioStreamIndex = 3,
+                    initialSubtitleStreamIndex = 4,
+                    detailItems =
+                        mapOf("item-2" to reordered, "item-3" to renamed).mapValues { (id, streams) ->
+                            MediaItem(
+                                id = id,
+                                name = id,
+                                kind = MediaKind.Movie,
+                                versions = listOf(MediaVersion(id = "source-1", name = "1080p", mediaStreams = streams)),
+                            )
+                        },
+                    playbackInfoResults =
+                        ArrayDeque(listOf(playbackStreams, reordered, renamed).map { Result.success(playbackInfoWithStreams(it)) }),
+                )
+            runCurrent()
+            fixture.viewModel.accept(PlayerIntent.PlayQueueItem(1))
+            runCurrent()
+            val secondRequest = fixture.repository.requests.last()
+            assertEquals(7, secondRequest.audioStreamIndex)
+            assertEquals(8, secondRequest.subtitleStreamIndex)
+            fixture.viewModel.accept(PlayerIntent.PlayNext())
+            runCurrent()
+            val thirdRequest = fixture.repository.requests.last()
+            assertEquals(1, thirdRequest.audioStreamIndex)
+            assertEquals(8, thirdRequest.subtitleStreamIndex)
+            fixture.viewModel.dispose()
+        }
+
+    @Test
     fun autoAdvanceWithStaleGenerationIsIgnored() =
         runPlayerViewModelTest {
             try {

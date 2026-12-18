@@ -132,10 +132,11 @@ audio-track selection. See [shared recovery](playback-runtime.md#error-and-audio
   `audio-spdif` callback rebuilds the audio chain without a refresh seek;
   receiver reacquisition and continuity still require the Shield comparison.
 - Android TV exposes **Settings → Advanced playback → mpv video output** as a
-  device-local preference, defaulting to **GPU**. The controller factory snapshots
-  it at construction; changes apply to the next playback session. **Direct
-  MediaCodec** selects `vo=mediacodec_embed` with the existing hardware-decoding
-  policy. Mobile and emulator output policies are unchanged. Selection is explicit;
+  device-local preference, defaulting to **GPU**. Streaming sessions can override
+  it from **Player backend**. Changing output replaces the mpv controller through
+  the [backend switch](playback-runtime.md#replace-a-backend-in-the-player)
+  without changing Settings. **Direct MediaCodec** selects `vo=mediacodec_embed`
+  with the existing hardware-decoding policy. Mobile and emulator output policies are unchanged. Selection is explicit;
   subtitle or sizing requests do not silently change renderers.
   Direct output requires hardware decoding and bypasses mpv subtitle/OSD and
   Fit/Fill/Zoom rendering. Embedded or external local subtitle activation reports

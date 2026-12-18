@@ -150,8 +150,10 @@ See the [documentation map](../README.md) and [user guides](../USAGE.md).
   language, Jellyfin default, Off. Delete invalid stored tracks and ignore
   invalid route choices without writing them. Detail sends Off/Track explicitly
   and selects local assets through a separate action keyed by asset ID.
-  Shuffle, autoplay and queue transitions resolve omitted intent
-  per item/source.
+  On queue changes, including autoplay, match the outgoing audio and subtitle
+  choices independently by exact, nonblank display name. A unique match on the
+  new source takes priority for this session without updating saved choices.
+  Otherwise resolve per item/source. Off and local assets have no track name.
 - Persist explicit launch and player choices through serialized Room
   selection writes. Additive version-2-to-3-to-4 migration preserves rows.
   Logout clears Jellyfin Off/Track on that server. LocalAsset selections

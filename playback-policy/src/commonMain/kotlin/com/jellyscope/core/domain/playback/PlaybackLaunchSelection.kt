@@ -34,6 +34,34 @@ fun List<SubtitleTrackOption>.fallbackSubtitleSelection(preferredLanguage: Strin
         ?.let(SubtitleSelectionIntent::Track)
         ?: SubtitleSelectionIntent.Off
 
+/** Carry names across queue items. Stream indices and local assets belong to one source. */
+@OptIn(ExperimentalObjCRefinement::class)
+@HiddenFromObjC
+class QueueTrackNames(
+    streams: List<PlaybackMediaStream>,
+    audioStreamIndex: Int?,
+    explicitAudioStreamIndex: Int?,
+    subtitleSelection: SubtitleSelectionIntent,
+) {
+    private val audio = audioOptions(streams).firstOrNull { it.streamIndex == audioStreamIndex }?.displayName
+    private val audioWasExplicit = audioStreamIndex != null && audioStreamIndex == explicitAudioStreamIndex
+    private val subtitle = subtitleOptions(streams).firstOrNull { it.streamIndex == subtitleSelection.selectedIndexOrNull() }?.displayName
+
+    internal fun matchingAudio(options: List<AudioTrackOption>): PlaybackLaunchAudio? {
+        val name = audio ?: return null
+        val match = options.singleOrNull { it.displayName == name } ?: return null
+        // Keep the session choice without saving it or pinning an automatic track during a backend switch.
+        return PlaybackLaunchAudio(
+            explicitLaunchAudioStreamIndex = null,
+            explicitAudioStreamIndex = match.streamIndex.takeIf { audioWasExplicit },
+            requestedAudioStreamIndex = match.streamIndex,
+        )
+    }
+
+    fun matchingSubtitle(options: List<SubtitleTrackOption>): SubtitleSelectionIntent.Track? =
+        subtitle?.let { name -> options.singleOrNull { it.displayName == name }?.streamIndex?.let(SubtitleSelectionIntent::Track) }
+}
+
 /** Only Compose applies embedded audio to Offline plans. Initial selection ignores switch eligibility. */
 @OptIn(ExperimentalObjCRefinement::class)
 @HiddenFromObjC

@@ -200,7 +200,6 @@ private fun TvFindResultRow(
     contentStartPadding: Dp,
     onItemSelected: (MediaCardUi) -> Unit,
     onItemPlayDirect: (MediaCardUi) -> Unit,
-    onMediaFocused: (MediaCardUi) -> Unit,
 ) {
     val items = ribbon.items
     val rowScope = ribbon.scope
@@ -248,7 +247,6 @@ private fun TvFindResultRow(
                         focusRequester = itemRequester,
                         onFocused = {
                             onCardFocused(rowScope.path(itemKey, TvFocusTargetKind.Item, index))
-                            onMediaFocused(item)
                         },
                         onClick = onItemClick,
                         onPlayDirect = onItemPlay,
@@ -348,7 +346,6 @@ internal fun TvFindResultsPane(
     onItemSelected: (MediaCardUi) -> Unit,
     onItemPlayDirect: (MediaCardUi) -> Unit,
     onCardFocused: (TvFocusPath) -> Unit,
-    onMediaFocused: (MediaCardUi) -> Unit,
 ) {
     val inset = Modifier.padding(start = contentStartPadding, end = TvDimens.overscanHorizontal)
     LazyColumn(
@@ -409,7 +406,6 @@ internal fun TvFindResultsPane(
                         contentStartPadding = contentStartPadding,
                         onItemSelected = onItemSelected,
                         onItemPlayDirect = onItemPlayDirect,
-                        onMediaFocused = onMediaFocused,
                     )
                 }
             }

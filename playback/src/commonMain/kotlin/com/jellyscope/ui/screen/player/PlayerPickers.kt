@@ -71,7 +71,6 @@ import org.jetbrains.compose.resources.stringResource
 internal fun PlayerPickerSheet(
     pickerVisible: PlayerPicker,
     backendChoices: List<PlayerBackendSwitchChoice>,
-    activeBackend: PlayerBackend,
     backendSwitchInProgress: Boolean,
     chapters: List<Chapter>,
     audioOptions: List<AudioTrackOption>,
@@ -191,7 +190,6 @@ internal fun PlayerPickerSheet(
                     PlayerPicker.Backend ->
                         BackendPicker(
                             choices = backendChoices,
-                            activeBackend = activeBackend,
                             switchInProgress = backendSwitchInProgress,
                             onSelectBackend = { backend ->
                                 onKeepControlsAlive()
@@ -342,7 +340,6 @@ internal fun PlayerPickerSheet(
 @Composable
 private fun BackendPicker(
     choices: List<PlayerBackendSwitchChoice>,
-    activeBackend: PlayerBackend,
     switchInProgress: Boolean,
     onSelectBackend: (PlayerBackend) -> Unit,
 ) {
@@ -354,7 +351,7 @@ private fun BackendPicker(
             items = choices,
             key = { _, choice -> "backend-${choice.backend.name}" },
         ) { _, choice ->
-            val current = choice.backend == activeBackend
+            val current = choice.current
             val selectable = choice.available && !current && !switchInProgress
             if (selectable) {
                 PickerRow(
@@ -367,12 +364,12 @@ private fun BackendPicker(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .alpha(0.55f)
                             .padding(Dimensions.contentSpacing),
                     verticalArrangement = Arrangement.spacedBy(Dimensions.badgeVerticalPadding),
                 ) {
                     Text(
                         text = playerBackendLabel(choice.backend),
+                        modifier = Modifier.alpha(0.55f),
                         color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.bodyLarge,
                     )
@@ -385,7 +382,12 @@ private fun BackendPicker(
                                     Res.string.settings_player_backend_unavailable
                                 },
                             ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color =
+                            if (current) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                            },
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

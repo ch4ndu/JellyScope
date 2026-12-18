@@ -4,6 +4,7 @@ package com.jellyscope.ui.screen.player
 
 import com.jellyscope.core.domain.model.DownloadId
 import com.jellyscope.core.domain.model.LocalSubtitleAsset
+import com.jellyscope.core.domain.playback.AndroidTvMpvVideoOutput
 import com.jellyscope.core.domain.playback.AudioTrackOption
 import com.jellyscope.core.domain.playback.Chapter
 import com.jellyscope.core.domain.playback.DEFAULT_PLAYBACK_SPEED
@@ -134,6 +135,8 @@ data class PlayerBackendNotice(
 data class PlayerBackendSwitchChoice(
     val backend: PlayerBackend,
     val available: Boolean,
+    val current: Boolean,
+    val mpvVideoOutput: AndroidTvMpvVideoOutput? = null,
 )
 
 enum class PlayerPlaybackChangeOperation {
@@ -308,6 +311,7 @@ data class PlayerLaunchOptions(
     val offlineDownloadId: DownloadId? = null,
     val offlineRestartFromBeginning: Boolean = false,
     val launchPolicy: PlayerLaunchPolicy = PlayerLaunchPolicy.Normal,
+    val androidTvControls: Boolean = false,
 )
 
 enum class PlayerLaunchPolicy {

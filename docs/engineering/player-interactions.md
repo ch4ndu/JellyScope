@@ -95,7 +95,8 @@ See [Android TV player input](tv-screen-behavior.md#player), the
 - Show the shared backend picker for eligible remote playback when policy
   contains a non-current concrete target, even if all targets are unavailable.
   Use policy order and resource labels, omit Auto, disable current/unavailable
-  rows and disable the picker during switching. Offline has no picker.
+  rows and disable the picker during switching. Use the check mark's theme
+  accent for **Current backend**. Offline has no picker.
   Close after replacement or pre-teardown refusal. On preflight failure, show
   the persistent, dismissible rejection reason and confirm playback was kept
   only if the same controller and plan were active when requested and remain
@@ -162,8 +163,8 @@ Keep approximate constant-bitrate seeking disabled without a demonstrated need.
   width and bends from the clamped thumbnail toward the exact seek position.
   Its base narrows near a hard endpoint so the edge-facing side remains compact
   instead of curling into a broad hook, without materially increasing the scrub
-  section's height. When recovery releases the target, the loaded preview fades
-  out while the lane collapses toward the scrubber over a short transition.
+  section's height. When recovery releases the target, the thumbnail and
+  pointer fade out in place before the preview space disappears.
   Non-null target changes share one animation identity so held D-pad steps move
   immediately; an item identity change disposes the old animation immediately.
 

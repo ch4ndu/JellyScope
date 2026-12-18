@@ -1369,13 +1369,7 @@ private fun TvSettingsTileDialog(
                             TvSettingsDialogOption(
                                 value = output,
                                 label = tvMpvVideoOutputLabel(output),
-                                description =
-                                    stringResource(
-                                        when (output) {
-                                            AndroidTvMpvVideoOutput.Gpu -> R.string.tv_settings_mpv_output_gpu_description
-                                            AndroidTvMpvVideoOutput.DirectMediaCodec -> R.string.tv_settings_mpv_output_direct_description
-                                        },
-                                    ),
+                                description = mpvVideoOutputDescription(output),
                             )
                         },
                     onSelected = { output ->

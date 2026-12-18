@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,7 +33,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -48,13 +51,13 @@ import com.jellyscope.core.domain.playback.PlaybackAction
 import com.jellyscope.core.domain.playback.PlaybackRuntimeDiagnostics
 import com.jellyscope.core.domain.playback.PlaybackState
 import com.jellyscope.core.domain.playback.PlaybackStatus
-import com.jellyscope.core.domain.playback.PlayerBackend
 import com.jellyscope.core.domain.playback.SubtitleRenderStatus
 import com.jellyscope.core.domain.playback.SubtitleStyle
 import com.jellyscope.ui.screen.detail.requestFocusSafely
 import com.jellyscope.ui.screen.player.BACKEND_FALLBACK_NOTICE_MS
 import com.jellyscope.ui.screen.player.HoldSeekController
 import com.jellyscope.ui.screen.player.HoldSeekDirection
+import com.jellyscope.ui.screen.player.PlayerBackendSwitchChoice
 import com.jellyscope.ui.screen.player.PlayerOverlayLayer
 import com.jellyscope.ui.screen.player.PlayerPicker
 import com.jellyscope.ui.screen.player.PlayerResizeMode
@@ -138,7 +141,7 @@ internal fun TvPlayerContent(
     onStop: () -> Unit = {},
     onShowPicker: (PlayerPicker) -> Unit,
     onHidePicker: () -> Unit,
-    onSelectBackend: (PlayerBackend) -> Unit = {},
+    onSelectBackend: (PlayerBackendSwitchChoice) -> Unit = {},
     onSelectAudio: (Int) -> Unit,
     onAdjustAudioTiming: (Long) -> Unit = {},
     onResetAudioTiming: () -> Unit = {},
@@ -168,6 +171,7 @@ internal fun TvPlayerContent(
     modifier: Modifier = Modifier,
 ) {
     var controlsVisible by remember { mutableStateOf(true) }
+    var controlsHaveFocus by remember { mutableStateOf(false) }
     var lastPickerOpened by remember { mutableStateOf<PlayerPicker?>(null) }
     var localMenuVisible by remember { mutableStateOf(TvPlayerLocalMenu.None) }
     var lastLocalMenuOpened by remember { mutableStateOf<TvPlayerLocalMenu?>(null) }
@@ -243,6 +247,16 @@ internal fun TvPlayerContent(
         upNextIdentity?.let { identity -> dismissedUpNextIdentity = identity }
     }
 
+    fun hideControls() {
+        // Hand off before the slide ends without taking focus from a notice or Up Next.
+        if (controlsHaveFocus) playerRequester.requestFocusSafely()
+        controlsVisible = false
+        queueOpen = false
+        lastPickerOpened = null
+        lastLocalMenuOpened = null
+        revealedBySeek = false
+    }
+
     fun restartAutoHideTimer() {
         autoHideJob.job?.cancel()
         autoHideJob.job = null
@@ -254,8 +268,7 @@ internal fun TvPlayerContent(
             autoHideJob.job =
                 autoHideScope.launch {
                     delay(PLAYER_OVERLAY_HIDE_MS)
-                    controlsVisible = false
-                    queueOpen = false
+                    hideControls()
                 }
         }
     }
@@ -306,10 +319,7 @@ internal fun TvPlayerContent(
                 if (parent != PlayerPicker.None) onShowPicker(parent) else onHidePicker()
             }
             TvPlayerBackAction.DismissUpNext -> dismissFocusedUpNextCard()
-            TvPlayerBackAction.HideOverlay -> {
-                controlsVisible = false
-                queueOpen = false
-            }
+            TvPlayerBackAction.HideOverlay -> hideControls()
             TvPlayerBackAction.ExitPlayer -> onBack()
         }
     }
@@ -521,6 +531,8 @@ internal fun TvPlayerContent(
                         revealedBySeek = false
                         queueOpen = false
                         when (event.key) {
+                            // The reveal key must not navigate the controls still sliding out.
+                            Key.DirectionUp, Key.DirectionDown -> true
                             Key.DirectionCenter,
                             Key.Enter,
                             Key.Spacebar,
@@ -744,8 +756,7 @@ internal fun TvPlayerContent(
                                 val accepted = onPlayNext(auto, generation)
                                 if (accepted) {
                                     playNextRequested = true
-                                    controlsVisible = false
-                                    queueOpen = false
+                                    hideControls()
                                 }
                                 accepted
                             },
@@ -766,7 +777,11 @@ internal fun TvPlayerContent(
                         )
                     }
                     // Pickers replace the overlay; Up Next retains eligible focus.
-                    if (overlayShown) {
+                    AnimatedVisibility(
+                        visible = overlayShown,
+                        enter = slideInVertically { height -> height } + fadeIn(),
+                        exit = slideOutVertically { height -> height } + fadeOut(),
+                    ) {
                         val onQueueOpenChangedCallback = remember { { open: Boolean -> queueOpen = open } }
                         val onInitialFocusConsumedCallback =
                             remember {
@@ -807,6 +822,7 @@ internal fun TvPlayerContent(
                             playbackStateFlow = playbackStateFlow,
                             initialFocusPicker = lastPickerOpened,
                             initialFocusSeek = revealedBySeek,
+                            visible = overlayShown,
                             requestInitialFocus = !upNextCardVisible,
                             queueOpen = queueOpen,
                             onQueueOpenChanged = onQueueOpenChangedCallback,
@@ -823,6 +839,10 @@ internal fun TvPlayerContent(
                             onPlayQueueItem = onPlayQueueItem,
                             modifier =
                                 Modifier
+                                    .onFocusChanged { controlsHaveFocus = it.hasFocus }
+                                    .focusProperties {
+                                        if (!overlayShown) onEnter = { cancelFocusChange() }
+                                    }.focusGroup()
                                     .fillMaxWidth()
                                     .background(
                                         Brush.verticalGradient(
@@ -837,24 +857,36 @@ internal fun TvPlayerContent(
                         )
                     }
                 }
-                if (overlayShown) {
+                AnimatedVisibility(
+                    visible = overlayShown,
+                    enter = slideInVertically { height -> -height } + fadeIn(),
+                    exit = slideOutVertically { height -> -height } + fadeOut(),
+                    modifier = Modifier.align(Alignment.TopStart).zIndex(PlayerOverlayLayer.CHROME),
+                ) {
                     OverlayMetadataRow(
                         metadata = state.metadata,
                         showClock = playerClockEnabled,
                         modifier =
                             Modifier
-                                .align(Alignment.TopStart)
                                 .fillMaxWidth()
                                 .onSizeChanged { size -> metadataRowHeightPx = size.height }
-                                .zIndex(PlayerOverlayLayer.CHROME)
                                 .background(
                                     Brush.verticalGradient(
                                         0f to Color.Black.copy(alpha = 0.6f),
                                         1f to Color.Transparent,
                                     ),
                                 ).padding(
-                                    horizontal = TvDimens.playerOverlayHorizontalPadding,
-                                    vertical = TvDimens.playerOverlayVerticalPadding,
+                                    start = TvDimens.playerOverlayHorizontalPadding,
+                                    end =
+                                        if (state.audioUnavailable) {
+                                            TvDimens.playerOverlayHorizontalPadding +
+                                                TvDimens.playerOptionButtonSize +
+                                                TvDimens.playerOverlayGap
+                                        } else {
+                                            TvDimens.playerOverlayHorizontalPadding
+                                        },
+                                    top = TvDimens.playerOverlayVerticalPadding,
+                                    bottom = TvDimens.playerOverlayVerticalPadding,
                                 ),
                     )
                 }
@@ -869,7 +901,8 @@ internal fun TvPlayerContent(
                                 .zIndex(PlayerOverlayLayer.CHROME)
                                 // Offset instead of reparenting keeps the focused skip button's node stable.
                                 .offset {
-                                    IntOffset(0, if (overlayShown && playerClockEnabled) metadataRowHeightPx else 0)
+                                    val hasMetadata = playerClockEnabled || state.metadata.qualityBadge != null
+                                    IntOffset(0, if (overlayShown && hasMetadata) metadataRowHeightPx else 0)
                                 }.padding(
                                     end = TvDimens.playerOverlayHorizontalPadding,
                                     top = TvDimens.playerOverlayVerticalPadding,

@@ -66,6 +66,10 @@ next playback.
   select a card to play; the ribbon has no **Shuffle queue**. Apple TV's native
   **Queue** offers selection, previous/next, and shuffle; next-up offers **Play
   Now** and **Dismiss**. Apple TV has no library **Shuffle All**.
+- When you change queue items or autoplay advances, audio and subtitle tracks
+  carry over independently if exactly one track has the same display name.
+  Otherwise the new item uses its usual choices. Off and local subtitle files
+  stay with their title.
 - The chapter picker follows server-provided chapters and is hidden when none
   exist.
 - Intro, credits, recap, preview, and commercial segments can be set to

@@ -59,6 +59,7 @@ internal fun TvPlayerScreen(
                         queue = queue,
                         offlineDownloadId = offlineDownloadId,
                         offlineRestartFromBeginning = offlineRestartFromBeginning,
+                        androidTvControls = true,
                     ),
                 )
             },
@@ -188,7 +189,7 @@ internal fun TvPlayerScreen(
         onStop = onStopAction,
         onShowPicker = { value -> viewModel.accept(PlayerIntent.ShowPicker(value)) },
         onHidePicker = { viewModel.accept(PlayerIntent.HidePicker) },
-        onSelectBackend = { value -> viewModel.accept(PlayerIntent.SelectBackend(value)) },
+        onSelectBackend = { choice -> viewModel.accept(PlayerIntent.SelectBackend(choice.backend, choice.mpvVideoOutput)) },
         onSelectAudio = { value -> viewModel.accept(PlayerIntent.SelectAudio(value)) },
         onAdjustAudioTiming = { value -> viewModel.accept(PlayerIntent.AdjustAudioTiming(value)) },
         onResetAudioTiming = { viewModel.accept(PlayerIntent.ResetAudioTiming) },

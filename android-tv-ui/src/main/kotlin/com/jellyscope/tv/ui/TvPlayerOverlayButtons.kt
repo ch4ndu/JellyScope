@@ -129,32 +129,37 @@ internal fun OverlayMetadataRow(
                 maxLines = 1,
             )
         }
-        metadata.qualityBadge?.let { badge ->
-            TvText(
-                text = badge,
-                modifier =
-                    Modifier
-                        .clip(RoundedCornerShape(TvDimens.panelRadius))
-                        .background(LocalJellyfinPalette.current.surfaceRaised)
-                        .padding(
-                            horizontal = TvDimens.playerBadgeHorizontalPadding,
-                            vertical = TvDimens.playerBadgeVerticalPadding,
-                        ),
-                style = TvSecondaryStyle.copy(fontWeight = FontWeight.SemiBold),
-                maxLines = 1,
-            )
-        }
-        if (showClock) {
-            TvPlayerClock(modifier = Modifier.align(Alignment.Top))
+        if (showClock || metadata.qualityBadge != null) {
+            Column(
+                modifier = Modifier.align(Alignment.Top),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(TvDimens.playerBadgeVerticalPadding),
+            ) {
+                if (showClock) TvPlayerClock()
+                metadata.qualityBadge?.let { badge ->
+                    TvText(
+                        text = badge,
+                        modifier =
+                            Modifier
+                                .clip(RoundedCornerShape(TvDimens.panelRadius))
+                                .background(LocalJellyfinPalette.current.surfaceRaised)
+                                .padding(
+                                    horizontal = TvDimens.playerBadgeHorizontalPadding,
+                                    vertical = TvDimens.playerBadgeVerticalPadding,
+                                ),
+                        style = TvSecondaryStyle.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun TvPlayerClock(modifier: Modifier = Modifier) {
+private fun TvPlayerClock() {
     TvText(
         text = rememberPlayerClockText(),
-        modifier = modifier,
         style = TvPlayerNowPlayingTitleStyle,
         maxLines = 1,
     )

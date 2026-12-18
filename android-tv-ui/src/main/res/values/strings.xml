@@ -404,6 +404,8 @@
     <string name="tv_player_subtitle_unavailable">Subtitle unavailable — this track could not be displayed.</string>
     <string name="tv_player_backend_fallback">%1$s is unavailable; using %2$s for this playback.</string>
     <string name="tv_player_backend">Player backend</string>
+    <string name="tv_player_mpv_gpu">mpv · GPU</string>
+    <string name="tv_player_mpv_direct">mpv · Direct MediaCodec</string>
     <string name="tv_player_backend_current">Current backend</string>
     <string name="tv_player_change_quality_rejected">Couldn\'t change quality. %1$s Current playback was kept.</string>
     <string name="tv_player_change_backend_rejected">Couldn\'t change player. %1$s Current playback was kept.</string>
@@ -566,7 +568,7 @@
     <string name="tv_settings_mpv_output_direct">Direct MediaCodec</string>
     <string name="tv_settings_mpv_output_gpu_description">Supports subtitles and Fit, Fill, and Zoom controls with hardware or software decoding.</string>
     <string name="tv_settings_mpv_output_direct_description">Sends hardware-decoded video directly to the display. Separate subtitle tracks and video sizing controls are unavailable.</string>
-    <string name="tv_mpv_direct_sizing_unavailable">Video sizing is unavailable with Direct MediaCodec. Select GPU in Settings → Advanced playback → mpv video output, then restart playback.</string>
+    <string name="tv_mpv_direct_sizing_unavailable">Video sizing is unavailable with Direct MediaCodec. For streaming, choose mpv · GPU in Player backend. For downloads, select GPU in Settings → Advanced playback → mpv video output and restart playback.</string>
     <string name="tv_settings_image_quality">Image quality</string>
     <string name="tv_settings_image_quality_description">Choose artwork sharpness and memory use. Video quality is unchanged.</string>
     <string name="tv_image_quality_low">Low</string>

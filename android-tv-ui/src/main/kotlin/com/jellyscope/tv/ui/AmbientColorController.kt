@@ -56,7 +56,6 @@ internal enum class TvHeroAmbientSurface(
     Collection("collection"),
     ViewAll("view-all"),
     Discover("discover"),
-    Find("find"),
     Requests("requests"),
 }
 

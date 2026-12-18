@@ -4,6 +4,9 @@
 
 On Android TV, **Settings → Advanced playback → mpv video output** selects
 **GPU (default)** or **Direct MediaCodec** for the next mpv playback session.
+While streaming, open **Player backend** and choose **mpv · GPU** or
+**mpv · Direct MediaCodec** to switch for this session only.
+
 GPU supports subtitles and Fit/Fill/Zoom controls. Direct MediaCodec requires
 hardware decoding and sends video directly to the display; separate subtitle
 tracks and sizing controls are unavailable. Server-rendered subtitles, when

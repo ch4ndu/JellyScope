@@ -69,7 +69,8 @@ and [UI layout](ui.md#related-shelves).
 
 - Controls auto-hide after five seconds of idle playback; every key press resets
   the timer. Reveal focus is Play/Pause, except Left/Right seek reveals the scrub
-  bar and picker return restores its opener.
+  bar and picker return restores its opener. Hiding clears that return target.
+  Up or Down reveals controls without navigating the exiting overlay.
 - Consume dedicated media keys at the root in every player state, including
   pickers and loading/error. Rewind/Fast-forward seek. Play and Pause set
   playback, Play/Pause toggles, and Next advances. Previous seeks to zero at or
@@ -104,17 +105,16 @@ and [UI layout](ui.md#related-shelves).
 - TV follows the shared
   [player overlay-layer order](ui.md#player-overlay-layers); each TV surface
   selects the layer assigned by that UI contract.
-- <a id="player-trickplay-preview"></a>The seek bar shows buffering, thickens with a thumb when focused, and routes
-  Down to Play/Pause. Trickplay starts only for a pending seek, not focus/current
-  position. Show a frame only after the current sprite tile loads. Draw the full
+- <a id="player-trickplay-preview"></a>The seek bar shows buffering and a gray thumb at 75% size.
+  Focus thickens the bar and shows a full-size white thumb. Down returns to Play/Pause.
+  Trickplay starts only for a pending seek. Show a frame only after the current sprite tile loads. Draw the full
   sheet with uniform aspect-fit scaling, centered and clipped to the selected
-  frame. Keep that frame through seek loading/buffering, then fade/collapse it. Clamp horizontal tracking and use
+  frame. Keep that frame through seek loading/buffering, then fade it in place. Clamp horizontal tracking and use
   a shallow pointer that narrows near edges. Item changes dispose old preview.
 - Play/Pause and overlay controls use translucent dark circles at rest and white
   with dark glyphs when focused.
-- With the player clock on, the overlay title row ends with the wall-clock time.
-  While that row shows, segment Skip is offset below it rather than reparented,
-  so a focused Skip keeps its focus node.
+- Align the video badge below the clock at the top right, or at the top when
+  the clock is off. Offset Skip below either without reparenting its focus node.
 - Debug toggles a persistent, non-modal, non-focusable top band. It has no scrim,
   close row, or Back behavior and stays above transport controls. It renders only
   shared [debug rows](ui.md#debug-rows) in two columns. Keep refresh matching
@@ -225,9 +225,9 @@ and [UI layout](ui.md#related-shelves).
   content autofocus never overrides a tab/control. Sort/Filter use opaque focus
   traps and retain opener focus throughout reload.
 - **Show library grid hero** controls media previews in Home, Recommended,
-  Library/Favorites, Collections, View All, Discover media, Find media and Requests
-  feeds. Facets, query chips, person suggestions and connection/setup screens do
-  not select a preview. Detail and person headers remain independent.
+  Library/Favorites, Collections, View All, Discover media and Requests feeds.
+  Find, facets and connection/setup screens have no preview. Detail and person
+  headers remain independent.
   Preview selection starts with actual card focus, not the first loaded asset;
   subsequent changes settle before updating artwork. An unselected title stays
   empty. Artwork and ambient tint extend behind foreground content without

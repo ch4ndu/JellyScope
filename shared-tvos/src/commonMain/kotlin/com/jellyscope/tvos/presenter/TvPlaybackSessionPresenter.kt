@@ -65,6 +65,7 @@ import com.jellyscope.core.domain.playback.PlayerControllerCandidate
 import com.jellyscope.core.domain.playback.PlayerOperation
 import com.jellyscope.core.domain.playback.PlayerStillWatchingAutomaticAdvance
 import com.jellyscope.core.domain.playback.PlayerStillWatchingState
+import com.jellyscope.core.domain.playback.QueueTrackNames
 import com.jellyscope.core.domain.playback.SeekReplacementState
 import com.jellyscope.core.domain.playback.SegmentAutoSkip
 import com.jellyscope.core.domain.playback.StreamMode
@@ -214,6 +215,7 @@ class TvPlaybackSessionPresenter(
     private var selectedMediaSourceId: String? = null
     private var selectedSourceContainer: String? = null
     private var mediaStreams: List<PlaybackMediaStream> = emptyList()
+    private var queueTrackNames: QueueTrackNames? = null
     private var title: String? = null
     private var seriesName: String? = null
     private var episodeLabel: String? = null
@@ -808,6 +810,15 @@ class TvPlaybackSessionPresenter(
         itemSwitchJob?.cancel()
         replanJob?.cancel()
         invalidateSubtitleFallback()
+        if (!advanceInFlight && plan != null) {
+            queueTrackNames =
+                QueueTrackNames(
+                    streams = mediaStreams,
+                    audioStreamIndex = requestedAudioStreamIndex,
+                    explicitAudioStreamIndex = explicitAudioStreamIndex,
+                    subtitleSelection = requestedSubtitleSelection,
+                )
+        }
         val outgoingAlreadySettled = advanceInFlight || lastStatus == PlaybackStatus.Completed
         advanceInFlight = true
         val outgoingPositionMs = controller.playbackState.value.positionMs
@@ -2023,6 +2034,7 @@ class TvPlaybackSessionPresenter(
                 (requestedMediaSourceId.isNullOrBlank() || requestedMediaSourceId == version.id) &&
                 (start.mediaSourceId.isNullOrBlank() || start.mediaSourceId == version.id)
         val durableAudioStreamIndex = launchContext.playbackSelection?.audioStreamIndex
+        val retainedNames = queueTrackNames
         val launchAudio =
             resolveLaunchAudioSelection(
                 explicitLaunchAudioStreamIndex = initialAudioStreamIndex.takeIf { initialRouteIntentApplies },
@@ -2030,6 +2042,7 @@ class TvPlaybackSessionPresenter(
                 rememberedAudioStreamIndex = durableAudioStreamIndex,
                 audioTrackOptions = audioTrackOptions,
                 preferredAudioStreamIndex = audioTrackOptions.preferredAudioStreamIndex(preferences.preferredAudioLanguage),
+                queueTrackNames = retainedNames,
             )
         explicitAudioStreamIndex = launchAudio.explicitAudioStreamIndex
         requestedAudioStreamIndex = launchAudio.requestedAudioStreamIndex
@@ -2097,7 +2110,7 @@ class TvPlaybackSessionPresenter(
         val subtitleResolution =
             withContext(dispatchers.work) {
                 resolveSubtitleSelection(
-                    explicit = explicitInitialSubtitle,
+                    explicit = retainedNames?.matchingSubtitle(subtitleOptions) ?: explicitInitialSubtitle,
                     stored = launchContext.subtitleSelection,
                     key = subtitleSelectionKey(itemId, version.id),
                     options = subtitleOptions,

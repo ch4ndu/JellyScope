@@ -8,6 +8,7 @@ import com.jellyscope.core.domain.model.MediaKind
 import com.jellyscope.core.domain.model.MediaVersion
 import com.jellyscope.core.domain.model.PlaybackPreferences
 import com.jellyscope.core.domain.model.PlaybackSelectionKey
+import com.jellyscope.core.domain.playback.AndroidTvMpvVideoOutput
 import com.jellyscope.core.domain.playback.AudioActivationState
 import com.jellyscope.core.domain.playback.BackendSourceDescriptor
 import com.jellyscope.core.domain.playback.Chapter
@@ -52,6 +53,62 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 class PlayerViewModelBackendLifecycleTest {
+    @Test
+    fun switchingMpvOutputAfterAutomaticQueueAudioSubstitutionKeepsTheDeviceDefault() =
+        runPlayerViewModelTest {
+            val settings = FakePlayerDeviceSettingsStore()
+            val outputs = mutableListOf<AndroidTvMpvVideoOutput>()
+            val substituted =
+                directPlayPlaybackInfo.copy(
+                    mediaSources = directPlayPlaybackInfo.mediaSources.map { it.copy(defaultAudioStreamIndex = 3) },
+                )
+            val responses = listOf(directPlayPlaybackInfo, directPlayPlaybackInfo, substituted)
+            val fixture =
+                playerFixture(
+                    queue = listOf("item-1", "item-2"),
+                    playbackInfoResults = ArrayDeque(responses.map { Result.success(it) }),
+                    androidTvControls = true,
+                    activeBackend = PlayerBackend.Mpv,
+                    playerDeviceSettingsStore = settings,
+                    playbackPreferencesStore = FakePlaybackPreferencesStore(PlaybackPreferences(defaultPlayerBackend = PlayerBackend.Mpv)),
+                    deviceProfileProvider =
+                        object : DeviceProfileProvider {
+                            override val backendPolicy = androidPlayerBackendPolicy()
+
+                            override fun capabilities(backend: PlayerBackend) =
+                                DeviceDecodingCapabilities(
+                                    videoCodecs = listOf("h264"),
+                                    audioCodecs = listOf("aac"),
+                                    supportsDolbyVision = false,
+                                )
+                        },
+                    playerControllerFactoryWithOptions = { backend, options ->
+                        outputs += options.mpvVideoOutput
+                        FakePlayerController(confirmInitialAudio = true).apply { activeBackend = backend }
+                    },
+                )
+            runCurrent()
+            val player = fixture.viewModel
+            player.accept(PlayerIntent.PlayNext())
+            runCurrent()
+            val nextRequest = fixture.repository.requests.last()
+            assertEquals("item-2", nextRequest.itemId)
+            assertEquals(1, nextRequest.audioStreamIndex)
+            fixture.controller.playbackStateFlow.value = playbackState(PlaybackStatus.Playing, positionMs = 12_000L)
+            runCurrent()
+            val direct = AndroidTvMpvVideoOutput.DirectMediaCodec
+            val choice = assertIs<PlayerUiState.Content>(player.state.value).backendChoices.single { it.mpvVideoOutput == direct }
+            player.accept(PlayerIntent.SelectBackend(choice.backend, choice.mpvVideoOutput))
+            runCurrent()
+
+            val content = assertIs<PlayerUiState.Content>(player.state.value)
+            player.dispose()
+            runCurrent()
+            assertEquals(listOf(direct), outputs)
+            assertEquals(direct, content.backendChoices.single { it.current }.mpvVideoOutput)
+            assertEquals(AndroidTvMpvVideoOutput.Gpu, settings.settings.value.androidTvMpvVideoOutput)
+        }
+
     @Test
     fun desktopAutoKeepsTheConcreteBackendOwnedByTheActiveController() {
         assertTrue(

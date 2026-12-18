@@ -416,6 +416,8 @@ internal fun playerFixture(
     activeBackend: PlayerBackend = PlayerBackend.Auto,
     initialControllerIsPending: Boolean = false,
     playerControllerFactory: ((PlayerBackend) -> PlayerController)? = null,
+    playerControllerFactoryWithOptions: ((PlayerBackend, PlayerControllerConstructionOptions) -> PlayerController)? = null,
+    androidTvControls: Boolean = false,
     offlineDownloadId: DownloadId? = null,
     getOfflinePlaybackPlanUseCase: GetOfflinePlaybackPlanUseCase? = null,
     monotonicTimeMs: (() -> Long)? = null,
@@ -510,6 +512,8 @@ internal fun playerFixture(
                 },
             observePlayerDeviceSettingsUseCase = ObservePlayerDeviceSettingsUseCase(playerDeviceSettingsStore),
             playerControllerFactory = playerControllerFactory ?: { controller },
+            playerControllerFactoryWithOptions = playerControllerFactoryWithOptions,
+            androidTvControls = androidTvControls,
             deviceProfileProvider = deviceProfileProvider,
             playbackDiagnosticsContext = playbackDiagnosticsContext,
             getPlayerBackendOverrideUseCase =

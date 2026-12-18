@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
+import com.jellyscope.core.domain.playback.AndroidTvMpvVideoOutput
 import com.jellyscope.core.domain.playback.AudioTrackOption
 import com.jellyscope.core.domain.playback.PlaybackQualityMode
 import com.jellyscope.core.domain.playback.PlaybackQualityPolicy
@@ -38,6 +39,15 @@ internal fun pickerTitle(picker: PlayerPicker): String =
         PlayerPicker.Resize,
         -> ""
     }
+
+@Composable
+internal fun mpvVideoOutputDescription(output: AndroidTvMpvVideoOutput): String =
+    stringResource(
+        when (output) {
+            AndroidTvMpvVideoOutput.Gpu -> R.string.tv_settings_mpv_output_gpu_description
+            AndroidTvMpvVideoOutput.DirectMediaCodec -> R.string.tv_settings_mpv_output_direct_description
+        },
+    )
 
 @Composable
 internal fun playerBackendLabel(backend: PlayerBackend): String =

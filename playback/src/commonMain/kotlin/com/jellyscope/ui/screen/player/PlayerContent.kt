@@ -8,8 +8,6 @@
 package com.jellyscope.ui.screen.player
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateIntSizeAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -780,18 +778,8 @@ fun PlayerContent(
                     }
                     AnimatedVisibility(
                         visible = showPlayerControls,
-                        enter =
-                            if (platformCapabilities.desktopPlayerControls) {
-                                EnterTransition.None
-                            } else {
-                                slideInVertically { height -> -height } + fadeIn()
-                            },
-                        exit =
-                            if (platformCapabilities.desktopPlayerControls) {
-                                ExitTransition.None
-                            } else {
-                                slideOutVertically { height -> -height } + fadeOut()
-                            },
+                        enter = slideInVertically { height -> -height } + fadeIn(),
+                        exit = slideOutVertically { height -> -height } + fadeOut(),
                         modifier =
                             Modifier
                                 .align(Alignment.TopCenter)
@@ -877,18 +865,8 @@ fun PlayerContent(
                         }
                         AnimatedVisibility(
                             visible = showPlayerControls,
-                            enter =
-                                if (platformCapabilities.desktopPlayerControls) {
-                                    EnterTransition.None
-                                } else {
-                                    slideInVertically { height -> height } + fadeIn()
-                                },
-                            exit =
-                                if (platformCapabilities.desktopPlayerControls) {
-                                    ExitTransition.None
-                                } else {
-                                    slideOutVertically { height -> height } + fadeOut()
-                                },
+                            enter = slideInVertically { height -> height } + fadeIn(),
+                            exit = slideOutVertically { height -> height } + fadeOut(),
                         ) {
                             PlayerControls(
                                 content = playerContent,
@@ -941,7 +919,6 @@ fun PlayerContent(
                         PlayerPickerSheet(
                             pickerVisible = playerContent.pickerVisible,
                             backendChoices = playerContent.backendChoices,
-                            activeBackend = playerContent.activeBackend,
                             backendSwitchInProgress = playerContent.backendSwitchInProgress,
                             chapters = playerContent.chapters,
                             audioOptions = playerContent.audioOptions,

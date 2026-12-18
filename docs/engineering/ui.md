@@ -328,8 +328,10 @@ Shared Compose and TV use `PlayerOverlayLayer` from back to front.
 - Shared PlayerScreen hosts [mandatory mpv recovery](playback-runtime.md#mandatory-mpv-recovery)
   for normal and Kids playback. TV owns its
   [D-pad modal](tv-screen-behavior.md#mandatory-mpv-playback-recovery).
-- Show title, year, and series/episode metadata in the top bar. Leave codec
-  and version to debug. With device-wide player clock on (default), end the
+- Slide the top and bottom controls in from their respective edges and back
+  out on hide. Show title, year, and series/episode metadata in the top bar.
+  Android TV also shows the [video badge](tv-screen-behavior.md#player).
+  With device-wide player clock on (default), end the
   bar with `rememberPlayerClockText()` in platform short style at minute
   boundaries. Desktop follows JVM locale, which may miss macOS's 24-hour
   setting. Kids omits the clock.

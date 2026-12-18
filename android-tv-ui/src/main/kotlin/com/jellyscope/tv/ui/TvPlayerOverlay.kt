@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -60,6 +61,7 @@ internal fun TvPlayerOverlay(
     initialFocusPicker: PlayerPicker?,
     initialFocusMenu: TvPlayerLocalMenu?,
     initialFocusSeek: Boolean,
+    visible: Boolean,
     requestInitialFocus: Boolean,
     queueOpen: Boolean,
     onQueueOpenChanged: (Boolean) -> Unit,
@@ -97,7 +99,8 @@ internal fun TvPlayerOverlay(
     val showChaptersButton = content.chapters.isNotEmpty()
 
     // Initial focus depends on whether controls or scrub invoked the overlay.
-    LaunchedEffect(Unit) {
+    LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
         withFrameNanos { }
         if (requestInitialFocus) {
             val requester =
@@ -120,7 +123,11 @@ internal fun TvPlayerOverlay(
 
     // Hand off focus after the queue or controls page enters composition.
     var queueWasOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(queueOpen) {
+    LaunchedEffect(visible, queueOpen) {
+        if (!visible) {
+            queueWasOpen = false
+            return@LaunchedEffect
+        }
         if (queueOpen) {
             queueWasOpen = true
             withFrameNanos { }
@@ -133,7 +140,7 @@ internal fun TvPlayerOverlay(
     }
 
     Column(
-        modifier = modifier,
+        modifier = modifier.focusProperties { if (!visible) canFocus = false },
         verticalArrangement = Arrangement.spacedBy(TvDimens.playerOverlayGap),
     ) {
         // The scrub section alone collects per-tick playback state.

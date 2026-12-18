@@ -3,6 +3,7 @@
 package com.jellyscope.ui.screen.player
 
 import com.jellyscope.core.domain.model.DownloadId
+import com.jellyscope.core.domain.playback.AndroidTvMpvVideoOutput
 import com.jellyscope.core.domain.playback.PlaybackAction
 import com.jellyscope.core.domain.playback.PlaybackQualityPolicy
 import com.jellyscope.core.domain.playback.PlayerBackend
@@ -58,6 +59,7 @@ sealed interface PlayerIntent {
 
     data class SelectBackend(
         val backend: PlayerBackend,
+        val mpvVideoOutput: AndroidTvMpvVideoOutput? = null,
     ) : PlayerIntent
 
     data class SelectAudio(

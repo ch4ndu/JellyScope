@@ -24,7 +24,10 @@ fun resolveLaunchAudioSelection(
     audioTrackOptions: List<AudioTrackOption>,
     preferredAudioStreamIndex: Int?,
     retainedAudioStreamIndex: Int? = null,
+    queueTrackNames: QueueTrackNames? = null,
 ): PlaybackLaunchAudio {
+    queueTrackNames?.matchingAudio(audioTrackOptions)?.let { return it }
+
     fun validStreamIndex(streamIndex: Int?): Int? =
         streamIndex?.takeIf { candidate -> audioTrackOptions.any { option -> option.streamIndex == candidate } }
 

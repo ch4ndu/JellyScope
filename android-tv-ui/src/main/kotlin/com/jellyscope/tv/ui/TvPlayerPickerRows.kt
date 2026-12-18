@@ -75,7 +75,7 @@ internal fun SubtitlePickerRows(
     timing: PlayerTimingValue,
     onOpenOffset: () -> Unit,
 ) {
-    TvPickerRow(
+    TvPlayerPickerRow(
         title = stringResource(R.string.tv_subtitles_none),
         secondary = null,
         selected = subtitlesOff,
@@ -83,14 +83,14 @@ internal fun SubtitlePickerRows(
         onClick = { onSelectSubtitle(null) },
     )
     if (options.isEmpty() && localOptions.isEmpty() && offlineSidecarOption == null) {
-        TvPickerRow(
+        TvPlayerPickerRow(
             title = stringResource(R.string.tv_no_subtitle_tracks),
             selected = false,
             onClick = {},
         )
     }
     options.forEach { option ->
-        TvPickerRow(
+        TvPlayerPickerRow(
             title = subtitleTitle(option),
             secondary = subtitleSecondary(option),
             selected = selectedStreamIndex == option.streamIndex,
@@ -98,7 +98,7 @@ internal fun SubtitlePickerRows(
         )
     }
     localOptions.forEach { option ->
-        TvPickerRow(
+        TvPlayerPickerRow(
             title = option.label,
             secondary = option.language,
             selected = selectedAssetId == option.id,
@@ -106,7 +106,7 @@ internal fun SubtitlePickerRows(
         )
     }
     offlineSidecarOption?.let { option ->
-        TvPickerRow(
+        TvPlayerPickerRow(
             title = option.displayName ?: stringResource(R.string.tv_track_subtitle_fallback, options.size + 1),
             secondary = option.language,
             selected = offlineSidecarSelected,
@@ -126,7 +126,7 @@ internal fun AudioPickerRows(
     onOpenOffset: () -> Unit,
 ) {
     if (options.isEmpty()) {
-        TvPickerRow(
+        TvPlayerPickerRow(
             title = stringResource(R.string.tv_no_audio_tracks),
             selected = false,
             focusRequester = firstRowRequester,
@@ -134,7 +134,7 @@ internal fun AudioPickerRows(
         )
     }
     options.forEachIndexed { index, option ->
-        TvPickerRow(
+        TvPlayerPickerRow(
             title = audioTitle(option),
             secondary = option.language,
             selected = selectedStreamIndex == option.streamIndex,
@@ -155,7 +155,7 @@ private fun TvTimingOffsetRow(
 ) {
     if (!timing.isSupported) return
     val offsetMs = timing.offsetMs
-    TvPickerRow(
+    TvPlayerPickerRow(
         title = stringResource(R.string.tv_timing_offset_action),
         // Rendered from the existing localized step strings rather than a
         // Kotlin-built label, so the unit stays translatable.
@@ -181,21 +181,21 @@ internal fun TvTimingOffsetPanelRows(
     // Do not expose timing controls for an unavailable capability.
     if (!timing.isSupported) return
     val steps = playbackTimingSteps(timing.supportsNegative)
-    TvPickerRow(
+    TvPlayerPickerRow(
         title = stringResource(R.string.tv_timing_offset, timing.offsetMs),
         selected = false,
         focusRequester = firstRowRequester,
         onClick = {},
     )
     if (!timing.supportsNegative) {
-        TvPickerRow(
+        TvPlayerPickerRow(
             title = stringResource(R.string.tv_timing_positive_only),
             selected = false,
             onClick = {},
         )
     }
     steps.forEach { deltaMs ->
-        TvPickerRow(
+        TvPlayerPickerRow(
             title =
                 if (deltaMs < 0L) {
                     stringResource(R.string.tv_timing_step_minus, -deltaMs)
@@ -206,7 +206,7 @@ internal fun TvTimingOffsetPanelRows(
             onClick = { onAdjust(deltaMs) },
         )
     }
-    TvPickerRow(
+    TvPlayerPickerRow(
         title = stringResource(R.string.tv_timing_reset),
         selected = timing.offsetMs == 0L,
         onClick = onReset,
@@ -225,7 +225,7 @@ internal fun QualityPickerRows(
     onSelectQuality: (PlaybackQualityPolicy) -> Unit,
 ) {
     options.forEachIndexed { index, option ->
-        TvPickerRow(
+        TvPlayerPickerRow(
             title =
                 if (option.inheritsDefault) {
                     stringResource(R.string.tv_quality_use_default)
@@ -277,9 +277,10 @@ internal fun QualityPickerRows(
 }
 
 @Composable
-internal fun TvPickerRow(
+internal fun TvPlayerPickerRow(
     title: String,
     secondary: String? = null,
+    secondaryMaxLines: Int = 1,
     trailing: String? = null,
     selected: Boolean,
     focusRequester: FocusRequester? = null,
@@ -340,7 +341,7 @@ internal fun TvPickerRow(
                     text = it,
                     color = secondaryColor,
                     style = TvSecondaryStyle,
-                    maxLines = 1,
+                    maxLines = secondaryMaxLines,
                 )
             }
         }

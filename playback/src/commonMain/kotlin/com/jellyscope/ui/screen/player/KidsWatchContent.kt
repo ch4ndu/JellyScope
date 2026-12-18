@@ -595,7 +595,6 @@ internal fun KidsWatchContent(
                         PlayerPickerSheet(
                             pickerVisible = content.pickerVisible,
                             backendChoices = content.backendChoices,
-                            activeBackend = content.activeBackend,
                             backendSwitchInProgress = content.backendSwitchInProgress,
                             chapters = content.chapters,
                             audioOptions = content.audioOptions,

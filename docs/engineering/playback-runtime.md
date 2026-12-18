@@ -11,7 +11,8 @@ owners and the [user guides](../USAGE.md) for usage instructions.
   Auto/AVPlayer/VlcKit and defaults to AVPlayer. Desktop exposes mpv/LibVLC
   and maps foreign or legacy values to mpv. Android and Android TV default
   Auto, null and unknown to ExoPlayer. Mobile order is ExoPlayer, Mpv,
-  LibVlc; TV mpv is explicit opt-in with a plain label. Use `LibVLC (beta)`
+  LibVlc. TV offers [mpv outputs](android-playback.md#android-mpv-backend)
+  in the streaming player picker. Use `LibVLC (beta)`
   on Android/desktop and `VLCKit` on iOS. Desktop mpv and tvOS keep native
   defaults.
 - `GetAvailablePlayerBackendsUseCase` reads `DeviceProfileProvider.availableBackends`
@@ -330,7 +331,9 @@ suppresses interactive recovery until it is safe to show the consequence.
   item plus media source, and a source replacement or invalid selection clears
   that explicit provenance. A fresh launch resolves valid explicit route value,
   remembered explicit value, preferred language, Jellyfin default, then first
-  track. Durable writes contain only an explicit route value, remembered
+  track. A [queue match](subtitles.md) keeps the outgoing track's selection
+  mode. Backend switches may substitute automatic audio and must preserve a
+  user's explicit choice. Durable writes contain only an explicit route value, remembered
   explicit value, or an in-player audio action; response/native substitution is
   never persisted. The latest explicit/default request still drives PlaybackInfo
   and process-local memory, while picker selection and debug metadata use only a

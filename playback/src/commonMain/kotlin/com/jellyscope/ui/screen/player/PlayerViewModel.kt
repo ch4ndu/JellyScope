@@ -28,6 +28,7 @@ import com.jellyscope.core.domain.model.SegmentSkipPolicy
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.model.accountIdentity
 import com.jellyscope.core.domain.platform.DeviceInfoProvider
+import com.jellyscope.core.domain.playback.AndroidTvMpvVideoOutput
 import com.jellyscope.core.domain.playback.AudioActivationState
 import com.jellyscope.core.domain.playback.AudioActivationTarget
 import com.jellyscope.core.domain.playback.AutoPlaybackRecoveryCoordinator
@@ -100,6 +101,7 @@ import com.jellyscope.core.domain.playback.PlayerStillWatchingAutomaticAdvance
 import com.jellyscope.core.domain.playback.PlayerStillWatchingState
 import com.jellyscope.core.domain.playback.PlayerVolumeController
 import com.jellyscope.core.domain.playback.QualityOption
+import com.jellyscope.core.domain.playback.QueueTrackNames
 import com.jellyscope.core.domain.playback.SeekReplacementState
 import com.jellyscope.core.domain.playback.SegmentAutoSkip
 import com.jellyscope.core.domain.playback.SoftwarePlaybackProgress
@@ -230,7 +232,8 @@ class PlayerViewModel(
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
     backend: PlayerBackend = PlayerBackend.AVPlayer,
     private val playerControllerFactory: (PlayerBackend) -> PlayerController = { playerController },
-    private val playerControllerFactoryWithOptions: ((PlayerBackend, Boolean) -> PlayerController)? = null,
+    private val playerControllerFactoryWithOptions: ((PlayerBackend, PlayerControllerConstructionOptions) -> PlayerController)? = null,
+    private val androidTvControls: Boolean = false,
     private val deviceProfileProvider: DeviceProfileProvider? = null,
     private val playbackDiagnosticsContext: PlaybackDiagnosticsContext? = null,
     private val getPlayerBackendOverrideUseCase: GetPlayerBackendOverrideUseCase? = null,
@@ -253,6 +256,7 @@ class PlayerViewModel(
         playerController.activeBackend
             .takeUnless { candidate -> candidate == PlayerBackend.Auto }
             ?: backend
+    private var sessionMpvOutput = observePlayerDeviceSettingsUseCase().value.androidTvMpvVideoOutput
     private var playerControllerFieldOwned = true
     private var concreteControllerInstalled = !initialControllerIsPending
     private var disposed = false
@@ -318,6 +322,7 @@ class PlayerViewModel(
     private var selectedMediaSourceId: String? = null
     private var selectedSourceContainer: String? = null
     private var mediaStreams: List<PlaybackMediaStream> = emptyList()
+    private var queueTrackNames: QueueTrackNames? = null
 
     private val projections = PlayerProjectionCache()
     private var cachedQualityOptions: QualityOptions? = null
@@ -565,7 +570,7 @@ class PlayerViewModel(
             PlayerIntent.Stop -> stop()
             is PlayerIntent.ShowPicker -> showPicker(intent.picker)
             PlayerIntent.HidePicker -> hidePicker()
-            is PlayerIntent.SelectBackend -> selectBackend(intent.backend)
+            is PlayerIntent.SelectBackend -> selectBackend(intent)
             is PlayerIntent.SelectAudio -> selectAudio(intent.streamIndex)
             PlayerIntent.SelectOfflineSidecar -> selectOfflineSidecar()
             is PlayerIntent.SelectSubtitle -> selectSubtitle(intent.streamIndex)
@@ -1401,14 +1406,15 @@ class PlayerViewModel(
     }
 
     /** Starts a session-only remote backend replacement without touching preferences. */
-    private fun selectBackend(targetBackend: PlayerBackend) {
+    private fun selectBackend(intent: PlayerIntent.SelectBackend) {
         if (_softwarePlaybackRecovery.value != null) return
-        startBackendSwitch(targetBackend)
+        startBackendSwitch(intent.backend, mpvVideoOutput = intent.mpvVideoOutput)
     }
 
     private fun startBackendSwitch(
         targetBackend: PlayerBackend,
         recoveryToken: Long? = null,
+        mpvVideoOutput: AndroidTvMpvVideoOutput? = null,
     ): Boolean {
         val policy = deviceProfileProvider?.backendPolicy ?: return false
         val currentPlan = installedPlan ?: return false
@@ -1420,7 +1426,8 @@ class PlayerViewModel(
             currentPlan.streamMode == StreamMode.Offline ||
             playbackState.value.status in backendSwitchTerminalStatuses ||
             targetBackend == PlayerBackend.Auto ||
-            targetBackend == backend ||
+            (mpvVideoOutput != null && (!androidTvControls || targetBackend != PlayerBackend.Mpv)) ||
+            (targetBackend == backend && (mpvVideoOutput == null || mpvVideoOutput == sessionMpvOutput)) ||
             targetBackend !in policy.concreteBackends ||
             targetBackend !in availableBackendsForSession
         ) {
@@ -1468,6 +1475,7 @@ class PlayerViewModel(
                 resizeMode = resizeMode,
                 queueIdentity = queueState.identity,
                 targetBackend = targetBackend,
+                mpvVideoOutput = mpvVideoOutput ?: sessionMpvOutput,
                 defaultBackend = policy.concreteDefaultBackend,
                 planReportingAuthority = planReportingAuthority,
                 softwareRecoveryToken = recoveryToken,
@@ -2379,6 +2387,7 @@ class PlayerViewModel(
                 preferredAudioStreamIndex =
                     audioTrackOptions.preferredAudioStreamIndex(playbackPreferences.preferredAudioLanguage),
                 retainedAudioStreamIndex = retainedSelection?.audioStreamIndex,
+                queueTrackNames = queueTrackNames,
             )
         val backendResolved =
             try {
@@ -2464,7 +2473,10 @@ class PlayerViewModel(
                 key = subtitleSelectionKey,
                 options = subtitleTrackOptions,
                 playbackPreferences = playbackPreferences,
-                retained = retainedSelection?.subtitleSelection ?: SubtitleSelectionIntent.Unspecified,
+                retained =
+                    retainedSelection?.subtitleSelection
+                        ?: queueTrackNames?.matchingSubtitle(subtitleTrackOptions)
+                        ?: SubtitleSelectionIntent.Unspecified,
             )
         currentCoroutineContext().ensureActive()
         if (disposed || !isCurrentPlaybackLaunch(launchGeneration, itemId) || selectedMediaSourceId != selectedVersion.id) {
@@ -3245,7 +3257,7 @@ class PlayerViewModel(
         playbackPreferences: PlaybackPreferences,
         retained: SubtitleSelectionIntent = SubtitleSelectionIntent.Unspecified,
     ): SubtitleSelectionIntent {
-        // A retained Kids hint is tried first without deleting an invalid selection at this resolver.
+        // Retained Kids and queue choices apply to this request without replacing saved choices.
         // The explicit branch below already resolves an identical value once.
         if (retained != explicit) {
             resolveLocalSelection(retained, key, options, preferConfirmedServer = false, deleteInvalid = false)?.let { return it }
@@ -3776,12 +3788,16 @@ class PlayerViewModel(
         return true
     }
 
-    private fun constructPlayerController(resolvedBackend: PlayerBackend): PlayerController {
+    private fun constructPlayerController(
+        resolvedBackend: PlayerBackend,
+        mpvVideoOutput: AndroidTvMpvVideoOutput = sessionMpvOutput,
+    ): PlayerController {
         val options =
             PlayerControllerConstructionOptions(
                 allowInsecureDesktopTls = activePlaybackPreferences.allowInsecureDesktopTls,
+                mpvVideoOutput = mpvVideoOutput,
             )
-        return playerControllerFactoryWithOptions?.invoke(resolvedBackend, options.allowInsecureDesktopTls)
+        return playerControllerFactoryWithOptions?.invoke(resolvedBackend, options)
             ?: playerControllerFactory(resolvedBackend)
     }
 
@@ -3990,11 +4006,24 @@ class PlayerViewModel(
 
     private fun backendSwitchChoices(): List<PlayerBackendSwitchChoice> {
         val policy = deviceProfileProvider?.backendPolicy ?: return emptyList()
-        return policy.concreteBackends.map { candidate ->
-            PlayerBackendSwitchChoice(
-                backend = candidate,
-                available = candidate in availableBackendsForSession,
-            )
+        return buildList {
+            for (candidate in policy.concreteBackends) {
+                val available = candidate in availableBackendsForSession
+                if (androidTvControls && candidate == PlayerBackend.Mpv && available) {
+                    for (output in AndroidTvMpvVideoOutput.entries) {
+                        add(
+                            PlayerBackendSwitchChoice(
+                                backend = candidate,
+                                available = available,
+                                current = candidate == backend && output == sessionMpvOutput,
+                                mpvVideoOutput = output,
+                            ),
+                        )
+                    }
+                } else {
+                    add(PlayerBackendSwitchChoice(candidate, available, candidate == backend))
+                }
+            }
         }
     }
 
@@ -4260,7 +4289,7 @@ class PlayerViewModel(
                 val replacementController =
                     try {
                         withContext(workDispatcher) {
-                            candidateOwner.acquire(constructPlayerController(switch.targetBackend))
+                            candidateOwner.acquire(constructPlayerController(switch.targetBackend, switch.mpvVideoOutput))
                         }
                     } catch (exception: CancellationException) {
                         throw exception
@@ -4315,6 +4344,7 @@ class PlayerViewModel(
                                 playerControllerFieldOwned = true
                                 replacementControllerTransferred = true
                                 backend = actualBackend
+                                if (actualBackend == PlayerBackend.Mpv) sessionMpvOutput = switch.mpvVideoOutput
                                 concreteControllerInstalled = true
                                 backendResolvedForSession = true
                                 if (actualBackend != switch.targetBackend) {
@@ -6517,6 +6547,16 @@ class PlayerViewModel(
         queueShuffleJob?.cancel()
         invalidateBackendSwitch()
         autoplayGeneration += 1
+        // A superseding jump must not pair partially loaded streams with the outgoing indices.
+        if (!queueSwitchInFlight) {
+            queueTrackNames =
+                QueueTrackNames(
+                    streams = mediaStreams,
+                    audioStreamIndex = requestedAudioStreamIndex,
+                    explicitAudioStreamIndex = explicitAudioStreamIndex,
+                    subtitleSelection = requestedSubtitleSelection,
+                )
+        }
         // Invalidate identity before async planning so held seeks cancel now.
         queueSwitchInFlight = true
         installedPlan = null
@@ -6657,8 +6697,9 @@ private val playerMonotonicOrigin = TimeSource.Monotonic.markNow()
 
 private fun playerMonotonicTimeMs(): Long = playerMonotonicOrigin.elapsedNow().inWholeMilliseconds
 
-internal data class PlayerControllerConstructionOptions(
+data class PlayerControllerConstructionOptions(
     val allowInsecureDesktopTls: Boolean,
+    val mpvVideoOutput: AndroidTvMpvVideoOutput,
 )
 
 private data class PlaybackTerminalRecovery(
@@ -6687,6 +6728,7 @@ private data class BackendSwitchSnapshot(
     val resizeMode: PlayerResizeMode,
     val queueIdentity: String,
     val targetBackend: PlayerBackend,
+    val mpvVideoOutput: AndroidTvMpvVideoOutput,
     val defaultBackend: PlayerBackend,
     var planReportingAuthority: Long,
     var planningError: PlaybackError = PlaybackError.Unknown,

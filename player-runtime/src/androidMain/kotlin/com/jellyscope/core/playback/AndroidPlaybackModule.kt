@@ -10,6 +10,7 @@ import com.jellyscope.core.domain.playback.AndroidLibVlcAvailability
 import com.jellyscope.core.domain.playback.AndroidLibVlcRuntimeAvailability
 import com.jellyscope.core.domain.playback.AndroidMpvRuntimeAvailability
 import com.jellyscope.core.domain.playback.AndroidMpvUnavailableReason
+import com.jellyscope.core.domain.playback.AndroidTvMpvVideoOutput
 import com.jellyscope.core.domain.playback.PlaybackBackendAbi
 import com.jellyscope.core.domain.playback.PlaybackBackendAvailability
 import com.jellyscope.core.domain.playback.PlaybackBackendConstructionResult
@@ -29,8 +30,9 @@ import org.koin.dsl.module
 
 fun androidPlaybackModule(context: Context) =
     module {
-        factory<PlayerController> { (session: Session, _backend: PlayerBackend, _allowInsecureDesktopTls: Boolean) ->
-            val backend = _backend
+        factory<PlayerController> { parameters ->
+            val session = parameters.get<Session>()
+            val backend = parameters.get<PlayerBackend>()
             val libVlcAvailable =
                 backend == PlayerBackend.LibVlc &&
                     AndroidLibVlcAvailability.check(context.applicationContext) == AndroidLibVlcRuntimeAvailability.Available
@@ -73,7 +75,9 @@ fun androidPlaybackModule(context: Context) =
                             enginePolicy =
                                 androidMpvEnginePolicy(
                                     facts = androidMpvDeviceFacts(context.applicationContext),
-                                    tvVideoOutput = get<PlayerDeviceSettingsStore>().settings.value.androidTvMpvVideoOutput,
+                                    tvVideoOutput =
+                                        parameters.getOrNull<AndroidTvMpvVideoOutput>()
+                                            ?: get<PlayerDeviceSettingsStore>().settings.value.androidTvMpvVideoOutput,
                                 ),
                         )
                     }.onFailure { failure ->

@@ -3,6 +3,7 @@
 package com.jellyscope.tv.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +48,7 @@ import com.jellyscope.ui.screen.find.FindUiState
 import com.jellyscope.ui.screen.find.FindViewModel
 import com.jellyscope.ui.screen.find.PersonUi
 import com.jellyscope.ui.screen.find.hasActiveFindUi
+import com.jellyscope.ui.theme.LocalAppBackgroundBrush
 import org.koin.core.parameter.parametersOf
 
 @Composable
@@ -106,11 +108,6 @@ internal fun TvFindContent(
     onItemPlayDirect: (MediaCardUi) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val heroEntry = "find:${state.completedRequestToken}:${state.selectedResultTab}"
-    var focusedMedia by remember(session.serverId, session.userId, heroEntry, state.groupedResults) {
-        mutableStateOf<MediaCardUi?>(null)
-    }
-    val hero = rememberTvBrowseHero(session, focusedMedia, TvHeroAmbientSurface.Find, heroEntry)
     // Loading and failure keep the previous cards. Only a successful replacement resets their positions.
     var lastSuccess by rememberSaveable { mutableStateOf<Long?>(null) }
     val resultGeneration = state.completedRequestToken?.value?.takeUnless { state.error } ?: lastSuccess
@@ -119,7 +116,6 @@ internal fun TvFindContent(
     val resultScrollState = key(resultGeneration) { rememberLazyListState() }
     val ribbons = remember(sections) { sections.filterIsInstance<FindRibbon>() }
     val firstRibbon = ribbons.firstOrNull()
-    val heroVisible = hero.enabled && firstRibbon != null
     val searchFieldRequester = remember { FocusRequester() }
     val hostedRailController = LocalTvHostedRailController.current
     val navigationVisible = hostedRailController.visible
@@ -234,7 +230,7 @@ internal fun TvFindContent(
         modifier =
             modifier
                 .fillMaxSize()
-                .tvHomeAmbientBackground(hero.ambient.presentation, overlay = true, enabled = heroVisible)
+                .background(LocalAppBackgroundBrush.current)
                 .onPreviewKeyEvent { event ->
                     event.type == KeyEventType.KeyDown &&
                         event.key == Key.Back &&
@@ -252,14 +248,6 @@ internal fun TvFindContent(
                         }
                 },
     ) {
-        if (heroVisible) {
-            TvHeroBackdrop(
-                session,
-                hero.item,
-                Modifier.align(androidx.compose.ui.Alignment.TopEnd),
-                onArtworkLoaded = hero.ambient.onArtworkLoaded,
-            )
-        }
         Column(
             modifier =
                 Modifier
@@ -291,15 +279,6 @@ internal fun TvFindContent(
                         end = TvDimens.overscanHorizontal,
                     ),
             )
-            if (heroVisible) {
-                TvLibraryGridHero(
-                    session,
-                    hero.item,
-                    contentStartPadding = contentStartPadding,
-                    showBackdrop = false,
-                    reserveGridViewport = true,
-                )
-            }
             CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
                 TvFindResultsPane(
                     session = session,
@@ -336,7 +315,6 @@ internal fun TvFindContent(
                     },
                     onItemSelected = onItemSelected,
                     onItemPlayDirect = onItemPlayDirect,
-                    onMediaFocused = { focusedMedia = it },
                 )
             }
         }

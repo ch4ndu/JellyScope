@@ -3,7 +3,6 @@
 package com.jellyscope.tv.ui
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -104,16 +103,13 @@ internal fun ColumnScope.TvPlayerScrubSection(
         key(currentItemId) {
             AnimatedContent(
                 targetState = previewTargetMs,
+                modifier = Modifier.fillMaxWidth(),
                 transitionSpec = {
+                    // Shrinking the empty target would move the outgoing thumbnail and pointer.
                     (
                         fadeIn(tween(TRICKPLAY_PREVIEW_TRANSITION_MS)) togetherWith
                             fadeOut(tween(TRICKPLAY_PREVIEW_TRANSITION_MS))
-                    ).using(
-                        SizeTransform(
-                            clip = false,
-                            sizeAnimationSpec = { _, _ -> tween(TRICKPLAY_PREVIEW_TRANSITION_MS) },
-                        ),
-                    )
+                    ).using(null)
                 },
                 contentAlignment = Alignment.BottomCenter,
                 contentKey = { target -> target != null },
@@ -259,18 +255,12 @@ internal fun TvPlayerSeekBar(
                     },
             )
         }
-        if (seekFocused) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawCircle(
-                    color = Color.White,
-                    radius = TvDimens.playerSeekThumbRadius.toPx(),
-                    center =
-                        Offset(
-                            size.width * progress.coerceIn(0f, 1f),
-                            size.height / 2f,
-                        ),
-                )
-            }
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                color = if (seekFocused) Color.White else Color.Gray,
+                radius = TvDimens.playerSeekThumbRadius.toPx() * if (seekFocused) 1f else 0.75f,
+                center = Offset(size.width * progress.coerceIn(0f, 1f), size.height / 2f),
+            )
         }
     }
 }

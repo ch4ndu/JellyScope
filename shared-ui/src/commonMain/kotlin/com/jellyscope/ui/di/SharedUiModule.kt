@@ -361,8 +361,11 @@ val sharedUiModule =
                 launchPolicy = launchOptions.launchPolicy,
                 backend = backend,
                 playerController = PendingPlayerController,
-                playerControllerFactoryWithOptions = { resolvedBackend, allowInsecureDesktopTls ->
-                    get<PlayerController>(parameters = { parametersOf(session, resolvedBackend, allowInsecureDesktopTls) })
+                androidTvControls = launchOptions.androidTvControls,
+                playerControllerFactoryWithOptions = { resolvedBackend, options ->
+                    get<PlayerController> {
+                        parametersOf(session, resolvedBackend, options.allowInsecureDesktopTls, options.mpvVideoOutput)
+                    }
                 },
                 initialControllerIsPending = true,
                 deviceProfileProvider = get(),
