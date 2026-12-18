@@ -214,6 +214,10 @@ normal release operations. Both images are validated at their own packaged
 resource paths. DMG source artifacts and clean-source publication checks are
 owned by [the release runbook](RELEASE.md#manual-macos-stages).
 
+Keep the full JDK installed. Both macOS app images derive their executable UUID
+from the launcher in `jmods/jdk.jpackage.jmod` and the bundle ID before signing.
+Packaging verifies the UUID and signature to catch launcher changes on JDK upgrades.
+
 ### macOS Metal runtime
 
 Metal requires Apple Silicon and macOS 15 or newer. The normal Gradle commands

@@ -10,6 +10,7 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.Sync
 import org.gradle.process.JavaForkOptions
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
 import java.io.File
 import java.util.Properties
 
@@ -680,6 +681,8 @@ kotlin {
     sourceSets.getByName("main").kotlin.srcDir(generateDesktopDeveloperConfig)
 }
 
+val desktopBundleId = "com.jellyscope.desktop"
+
 compose.desktop {
     application {
         mainClass = "com.jellyscope.desktop.MainKt"
@@ -725,12 +728,14 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg)
             appResourcesRootDir.set(preparedDesktopAppResourcesDir)
             macOS {
-                bundleID = "com.jellyscope.desktop"
+                bundleID = desktopBundleId
                 minimumSystemVersion = "15.0"
                 iconFile.set(project.file("icons/jellyscope.icns"))
                 infoPlist {
                     extraKeysRawXml =
                         """
+                        <key>NSLocalNetworkUsageDescription</key>
+                        <string>JellyScope connects to media servers on your local network.</string>
                         <key>CFBundleURLTypes</key>
                         <array>
                             <dict>
@@ -764,6 +769,40 @@ compose.desktop {
             linux {
                 iconFile.set(project.file("icons/jellyscope.png"))
             }
+        }
+    }
+}
+
+val desktopJdkHome = compose.desktop.application.javaHome
+
+// Compose passes an @file, but jpackage needs JVM options on the command line.
+// Override just its launcher resource before either ad hoc or Developer ID signing.
+tasks.withType<AbstractJPackageTask>().configureEach {
+    if (isMacOsDesktopBuild && targetFormat == TargetFormat.AppImage) {
+        val wrapper = rootProject.file("scripts/macos-jpackage.py")
+        inputs.file(wrapper)
+        inputs.file(File(desktopJdkHome, "jmods/jdk.jpackage.jmod"))
+        doFirst {
+            val tool = temporaryDir.resolve("bin/jpackage")
+            wrapper.copyTo(tool, overwrite = true)
+            check(tool.setExecutable(true)) { "Cannot make $tool executable" }
+            temporaryDir.resolve("jdk-home").writeText(desktopJdkHome)
+            temporaryDir.resolve("bundle-id").writeText(desktopBundleId)
+            javaHome.set(temporaryDir.absolutePath)
+        }
+        doLast {
+            val app = destinationDir.get().asFile.resolve("${packageName.get()}.app")
+            val verify =
+                ProcessBuilder(temporaryDir.resolve("bin/jpackage").path, "--verify", app.path)
+                    .redirectErrorStream(true)
+                    .start()
+            val result =
+                verify.inputStream
+                    .bufferedReader()
+                    .use { it.readText() }
+                    .trim()
+            check(verify.waitFor() == 0) { "Invalid macOS launcher in $app\n$result" }
+            logger.lifecycle(result)
         }
     }
 }
