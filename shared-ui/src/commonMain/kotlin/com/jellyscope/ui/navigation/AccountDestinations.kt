@@ -17,12 +17,15 @@ import com.jellyscope.core.domain.model.isKidsPlaybackEligible
 import com.jellyscope.core.domain.playback.SubtitleSelectionIntent
 import com.jellyscope.ui.platform.LocalPlatformCapabilities
 import com.jellyscope.ui.screen.downloads.DownloadDetailScreen
+import com.jellyscope.ui.screen.downloads.DownloadUsageScope
 import com.jellyscope.ui.screen.downloads.DownloadsScreen
 import com.jellyscope.ui.screen.player.KidsPlaybackLaunchRequest
 import com.jellyscope.ui.screen.player.PlayerLaunchOptions
 import com.jellyscope.ui.screen.player.PlayerLaunchPolicy
 import com.jellyscope.ui.screen.player.PlayerScreen
 import com.jellyscope.ui.screen.settings.SettingsScreen
+import org.koin.compose.viewmodel.koinViewModel
+import org.koin.core.parameter.parametersOf
 
 internal class AccountPlaybackState {
     val kids = KidsPlaybackHostState()
@@ -45,17 +48,19 @@ internal fun NavGraphBuilder.accountDestinations(
     bottomBarContentPadding: Dp,
     playback: AccountPlaybackState,
 ) {
-    composable(Routes.Downloads) {
+    composable(Routes.Downloads) { entry ->
         LoggedInScreenFrame(
             contentWindowInsets = loggedInContentInsets,
             startSafeDrawingConsumed = startSafeDrawingConsumed,
         ) {
             DownloadsScreen(
                 session = session,
-                onBack = { navController.popBackStack() },
+                onBack = { if (navController.currentBackStackEntry === entry) navController.popBackStack() },
                 bottomContentPadding = bottomBarContentPadding,
                 onOpenDownloadDetail = { downloadId ->
-                    navController.navigate(Routes.downloadDetail(downloadId))
+                    if (navController.currentBackStackEntry === entry) {
+                        navController.navigate(Routes.downloadDetail(downloadId))
+                    }
                 },
             )
         }
@@ -66,8 +71,19 @@ internal fun NavGraphBuilder.accountDestinations(
                 ?.read { getStringOrNull(Routes.DownloadIdArgument) }
                 ?.let(Routes::offlineDownloadId)
         if (downloadId == null) {
-            LaunchedEffect(entry) { navController.popBackStack() }
+            LaunchedEffect(entry) {
+                if (navController.currentBackStackEntry === entry) navController.popBackStack()
+            }
         } else {
+            // Detail can also open directly from a title without a Downloads list on the stack.
+            val downloadsOwner =
+                remember(navController, entry) {
+                    try {
+                        navController.getBackStackEntry(Routes.Downloads)
+                    } catch (_: IllegalArgumentException) {
+                        entry
+                    }
+                }
             LoggedInScreenFrame(
                 contentWindowInsets = loggedInContentInsets,
                 startSafeDrawingConsumed = startSafeDrawingConsumed,
@@ -75,9 +91,15 @@ internal fun NavGraphBuilder.accountDestinations(
                 DownloadDetailScreen(
                     session = session,
                     downloadId = downloadId,
-                    onBack = { navController.popBackStack() },
+                    viewModel =
+                        koinViewModel(
+                            viewModelStoreOwner = downloadsOwner,
+                            parameters = { parametersOf(session, DownloadUsageScope.ResumedList) },
+                        ),
+                    onBack = { if (navController.currentBackStackEntry === entry) navController.popBackStack() },
                     bottomContentPadding = bottomBarContentPadding,
-                    onPlayOffline = { record, restart ->
+                    onPlayOffline = play@{ record, restart ->
+                        if (navController.currentBackStackEntry !== entry) return@play
                         navController.navigate(
                             Routes.player(
                                 itemId = record.businessKey.itemId,

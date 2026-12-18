@@ -40,6 +40,7 @@ import com.jellyscope.core.domain.playback.PlayerOperation
 import com.jellyscope.core.domain.playback.PlayerTimingController
 import com.jellyscope.core.domain.playback.PlayerVolumeController
 import com.jellyscope.core.domain.playback.PlayerVolumeState
+import com.jellyscope.core.domain.playback.StreamMode
 import com.jellyscope.core.domain.playback.SubtitleActivationFailureReason
 import com.jellyscope.core.domain.playback.SubtitleActivationTarget
 import com.jellyscope.core.domain.playback.SubtitleAsset
@@ -55,6 +56,7 @@ import com.sun.jna.Memory
 import com.sun.jna.NativeLong
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.PointerByReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -62,7 +64,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -368,7 +372,7 @@ class MpvPlayerController private constructor(
     @Volatile
     private var pendingPrepareAwaitingEngine = false
 
-    /** Exact generation leases whose native stop command failed; release only after engine destroy. */
+    /** Detached files without a confirmed stop stay leased until engine destruction. */
     private val pendingOfflineLeaseReleases = mutableListOf<OfflineArtifactLease>()
     private var pendingReplacedOfflineLease: OfflineArtifactLease? = null
 
@@ -381,6 +385,16 @@ class MpvPlayerController private constructor(
     private val completionReadiness = MpvCompletionReadiness()
     private var currentStartFilePlaylistEntryId: Long? = null
     private var pendingExternalSubtitleAttachment: PendingExternalSubtitleAttachment? = null
+
+    // Guarded by lifecycleLock. The poller itself may still be inside sub-add.
+    private var remoteSubAddInFlight = false
+    private var pendingCommandJob: Job? = null
+    private var pendingStop: PendingStop? = null
+
+    private class PendingStop(
+        val generation: Long,
+        val offlineLease: OfflineArtifactLease?,
+    )
 
     // Do not reset this gate in prepare(): withEngineLease does not serialize admissions, so an
     // in-flight admission can straddle prepare() and re-log an outcome already logged after a reset.
@@ -399,13 +413,6 @@ class MpvPlayerController private constructor(
         val plan: PlaybackPlan,
         val subtitleAsset: SubtitleAsset?,
         val replacedOfflineLease: OfflineArtifactLease?,
-        val audioSelection: EmbeddedAudioSelection?,
-        val subtitleSelection: EmbeddedSubtitleSelection?,
-        val subtitleSelectionWasSet: Boolean,
-        val seekPositionMs: Long?,
-        val requestedSpeed: Float,
-        val requestedStyle: SubtitleStyle,
-        val shouldPlay: Boolean,
     )
 
     private data class InitializationAdmission(
@@ -489,6 +496,7 @@ class MpvPlayerController private constructor(
         val target: SubtitleActivationTarget,
         val resource: String,
         val trackTitle: String,
+        val remote: Boolean,
     )
 
     private sealed interface MpvLifecycleEvent {
@@ -527,76 +535,31 @@ class MpvPlayerController private constructor(
         plan: PlaybackPlan,
         subtitleAsset: SubtitleAsset?,
     ) {
-        val generation = beginPrepareGeneration() ?: return
-        val replacedOfflineLease =
-            if (plan.streamMode != com.jellyscope.core.domain.playback.StreamMode.Offline) {
-                offlineLeaseHolder.detach()
-            } else {
-                null
-            }
-        if (plan.streamMode != com.jellyscope.core.domain.playback.StreamMode.Offline) {
-            offlinePath = null
-            offlineSidecarPath = null
-        } else if (offlinePath == null) {
-            synchronized(lifecycleLock) {
+        synchronized(lifecycleLock) {
+            if (released.get()) return
+            val generation = prepareGeneration.addAndFetch(1L)
+            completionReadiness.beginPrepare(generation)
+            clearPendingExternalSubtitleAttachmentLocked()
+            externalSubtitleCommandAccepted = false
+            externalSubtitleTrackTitle = null
+            lastRenderedPrepareGeneration = null
+            pendingPrepareGeneration = null
+            pendingSeekPositionMs = null
+
+            if (plan.streamMode == StreamMode.Offline && offlinePath == null) {
                 completionReadiness.invalidate(generation)
                 clearOutputColor()
+                _playbackState.update { current -> current.copy(status = PlaybackStatus.Failed) }
+                return
             }
-            _playbackState.update { current -> current.copy(status = PlaybackStatus.Failed) }
-            return
-        }
-        prepare(generation, plan, subtitleAsset, replacedOfflineLease)
-    }
-
-    override suspend fun prepareOffline(plan: PlaybackPlan): OfflinePrepareResult {
-        if (released.get()) {
-            return OfflinePrepareResult.Unavailable(
-                com.jellyscope.core.domain.playback.PlaybackError
-                    .OfflinePlayerUnavailable(PlayerBackend.Mpv),
-            )
-        }
-        val resolver =
-            offlineArtifactResolver
-                ?: return OfflinePrepareResult.Unavailable(com.jellyscope.core.domain.playback.PlaybackError.OfflineArtifactUnavailable)
-        stop()
-        val lease =
-            when (val resolution = resolver.acquireForOfflinePlan(plan, session.accountIdentity())) {
-                is OfflineArtifactResolution.Available -> resolution.lease
-                is OfflineArtifactResolution.Unavailable ->
-                    return OfflinePrepareResult.Unavailable(com.jellyscope.core.domain.playback.PlaybackError.OfflineArtifactUnavailable)
-            }
-        offlineLeaseHolder.replace(lease)
-        offlinePath = lease.mainPathForController
-        offlineSidecarPath = lease.sidecarPathsForController.firstOrNull()
-        return try {
-            prepare(plan)
-            OfflinePrepareResult.Started
-        } catch (_: Throwable) {
-            offlinePath = null
-            offlineSidecarPath = null
-            val failedLease = offlineLeaseHolder.detach()
-            stop()
-            // stop() has already submitted the native stop under the engine
-            // lease; release this detached generation only after that same
-            // serialized boundary, never while mpv may still be unwinding it.
-            releaseOfflineLeaseAfterNativeStop(failedLease)
-            OfflinePrepareResult.Unavailable(
-                com.jellyscope.core.domain.playback.PlaybackError
-                    .OfflinePlayerUnavailable(PlayerBackend.Mpv),
-            )
-        }
-    }
-
-    private fun prepare(
-        generation: Long,
-        plan: PlaybackPlan,
-        subtitleAsset: SubtitleAsset?,
-        replacedOfflineLease: OfflineArtifactLease? = null,
-    ): Boolean =
-        synchronized(lifecycleLock) {
-            if (generation != prepareGeneration.load() || released.get()) return@synchronized false
-
-            lastRenderedPrepareGeneration = null
+            val replacedOfflineLease =
+                if (plan.streamMode == StreamMode.Offline) {
+                    null
+                } else {
+                    offlinePath = null
+                    offlineSidecarPath = null
+                    detachOfflineLease()
+                }
             if (
                 currentActiveMpv() == null &&
                 (
@@ -604,21 +567,28 @@ class MpvPlayerController private constructor(
                         _presentationState.value == MpvPresentationState.Released
                 )
             ) {
-                replacedOfflineLease?.let {
-                    synchronized(engineLock) { pendingOfflineLeaseReleases += it }
-                }
-                return@synchronized true
+                completeOfflineLeaseTeardown(replacedOfflineLease, null)
+                return
             }
             _runtimeDiagnostics.value = PlaybackRuntimeDiagnostics.EMPTY.copy(prepareEpoch = generation)
             runtimeDiagnosticsPollTicks.store(0)
             resetDroppedFrameBaseline()
             presentationMetrics.reset()
             presentationMetrics.setInstalledFrameRate(plan.videoPresentation?.frameRate)
-            if (currentActiveMpv() == null && !released.get()) {
+            loaded.set(false)
+            if (pendingCommandJob != null) {
+                // A direct replacement can follow a seek without a preceding stop.
+                stopping.set(true)
+                if (replacedOfflineLease != null) pendingStop = PendingStop(generation, replacedOfflineLease)
+                pendingPrepareGeneration = generation
+                installPrepareState(plan, subtitleAsset)
+                return
+            }
+            if (currentActiveMpv() == null) {
                 stagePendingPrepare(generation, plan, subtitleAsset, replacedOfflineLease)
                 if (currentActiveMpv() != null) {
                     replayPendingInitializationIntent()
-                    return@synchronized true
+                    return
                 }
                 when (_presentationState.value) {
                     MpvPresentationState.WaitingForNativeSurface,
@@ -637,113 +607,137 @@ class MpvPlayerController private constructor(
                     is MpvPresentationState.NativeActive,
                     -> Unit
                 }
-                return@synchronized true
+                return
             }
             withEngineLease(PlayerOperation.Prepare) { active ->
                 stopping.set(false)
-                if (replacedOfflineLease != null) {
-                    val stopResult = runCatching { active.lib.mpv_command(active.ctx, arrayOf("stop", null)) }.getOrDefault(-1)
-                    if (stopResult == 0) {
-                        replacedOfflineLease.release()
-                    } else {
-                        // Keep a failed-stop generation leased until engine destruction; the
-                        // command did not prove that mpv released the old file.
-                        synchronized(engineLock) { pendingOfflineLeaseReleases += replacedOfflineLease }
-                    }
-                }
-                val streamUrl =
-                    if (plan.streamMode == com.jellyscope.core.domain.playback.StreamMode.Offline) {
-                        offlinePath
-                    } else {
-                        plan.streamUrl.takeIf { url -> url.isNotBlank() }
-                    } ?: return@withEngineLease failPlayback("mpv prepare failed")
                 synchronized(engineLock) {
                     pendingPrepareAwaitingEngine = false
-                    pendingPrepareGeneration = null
                     engineAcceptedItem = true
                 }
-                loaded.set(false)
                 installPrepareState(plan, subtitleAsset)
+                loadPreparedMedia(active, PendingPrepareIntent(generation, plan, subtitleAsset, replacedOfflineLease))
+            }
+        }
+    }
 
-                // Keep Jellyfin auth out of URLs. `http-header-fields` is comma-separated,
-                // so use the comma-free token-only MediaBrowser Authorization value instead of
-                // the full comma-bearing client/device form. `http-header-fields` is a global
-                // mpv option that persists across prepares on a reused context, so set it
-                // deterministically every prepare: install the token only for a same-origin main
-                // URL, and clear it otherwise so a server-supplied cross-origin (e.g. CDN) URL —
-                // including one that follows a trusted item — never receives the token.
-                val offline = plan.streamMode == com.jellyscope.core.domain.playback.StreamMode.Offline
-                if (!applyJellyfinAuthHeader(active, attachCredentials = !offline && streamUrl.isUnderServer(session.serverUrl))) {
-                    return@withEngineLease
+    override suspend fun prepareOffline(plan: PlaybackPlan): OfflinePrepareResult {
+        val unavailable = OfflinePrepareResult.Unavailable(PlaybackError.OfflinePlayerUnavailable(PlayerBackend.Mpv))
+        if (released.get()) return unavailable
+        val resolver =
+            offlineArtifactResolver
+                ?: return OfflinePrepareResult.Unavailable(PlaybackError.OfflineArtifactUnavailable)
+        val (generation, command) =
+            synchronized(lifecycleLock) {
+                if (released.get()) return unavailable
+                stop()
+                prepareGeneration.load() to pendingCommandJob
+            }
+        command?.join()
+        if (released.get() || prepareGeneration.load() != generation) return unavailable
+        val lease =
+            when (val resolution = resolver.acquireForOfflinePlan(plan, session.accountIdentity())) {
+                is OfflineArtifactResolution.Available -> resolution.lease
+                is OfflineArtifactResolution.Unavailable ->
+                    return OfflinePrepareResult.Unavailable(PlaybackError.OfflineArtifactUnavailable)
+            }
+        val caller = currentCoroutineContext()
+        return synchronized(lifecycleLock) {
+            if (!caller.isActive || released.get() || prepareGeneration.load() != generation) {
+                lease.release()
+                caller.ensureActive()
+                return@synchronized unavailable
+            }
+            offlineLeaseHolder.replace(lease)
+            offlinePath = lease.mainPathForController
+            offlineSidecarPath = lease.sidecarPathsForController.firstOrNull()
+            try {
+                prepare(plan)
+                OfflinePrepareResult.Started
+            } catch (failure: Throwable) {
+                stop()
+                if (failure is CancellationException) throw failure
+                unavailable
+            }
+        }
+    }
+
+    private fun loadPreparedMedia(
+        active: ActiveMpv,
+        intent: PendingPrepareIntent,
+    ) {
+        val (generation, plan, subtitleAsset, replacedOfflineLease) = intent
+        if (replacedOfflineLease != null) {
+            completeOfflineLeaseTeardown(replacedOfflineLease, stopNative(active))
+        }
+
+        fun failCurrentPrepare(message: String) {
+            synchronized(lifecycleLock) {
+                if (ownsPrepare(active, generation)) failPlayback(message)
+            }
+        }
+
+        val offline = plan.streamMode == StreamMode.Offline
+        val streamUrl = if (offline) offlinePath else plan.streamUrl.takeIf(String::isNotBlank)
+        if (streamUrl == null) return failCurrentPrepare("mpv prepare failed")
+        if (!applyJellyfinAuthHeader(active, attachCredentials = !offline && streamUrl.isUnderServer(session.serverUrl))) {
+            return failCurrentPrepare("mpv prepare failed while applying Jellyfin auth header")
+        }
+        val playbackUrl = if (offline) streamUrl else streamUrl.stripAuthQueryParams()
+        if (!applyMpvStartPosition(active, plan.startPositionMs)) {
+            return failCurrentPrepare("mpv prepare failed while applying start position")
+        }
+        applyTimingOffsets(active.lib, active.ctx)
+        active.lib.mpv_set_property_string(active.ctx, "sid", "no")
+        active.lib.mpv_set_property_string(active.ctx, "pause", "yes")
+        val externalAttachment =
+            synchronized(lifecycleLock) {
+                if (!ownsPrepare(active, generation)) return
+                if (!stopping.get()) {
+                    active.lib.mpv_set_property_string(active.ctx, "speed", plan.playbackSpeed.toString())
+                    applySubtitleStyle(active.lib, active.ctx, plan.subtitleStyle)
                 }
-                val playbackUrl =
-                    if (offline) {
-                        streamUrl
-                    } else {
-                        streamUrl.stripAuthQueryParams()
-                    }
+                prepareExternalSubtitleAttachment(
+                    target = plan.subtitleActivationTarget,
+                    subtitleAsset = subtitleAsset,
+                    offline = offline,
+                    trustedSidecarPath = offlineSidecarPath,
+                )
+            }
+        val loadResult = active.lib.mpv_command(active.ctx, arrayOf("loadfile", playbackUrl, "replace", null))
+        val playlistEntryId = if (loadResult == 0) currentPlaylistEntryId() else null
+        synchronized(lifecycleLock) {
+            if (!ownsPrepare(active, generation)) return
+            if (presentationPreference == MpvPresentationPreference.MacOsNativeMetal && playlistEntryId == null) {
+                failNativePresentation(
+                    activeNativeSurfaceGeneration,
+                    MpvNativeSurfaceUnavailableReason.OutputFailed,
+                    nativeCode = loadResult.takeIf { it != 0 }?.toLong(),
+                )
+                return
+            }
+            if (loadResult != 0) {
+                failPlayback(
+                    "mpv prepare failed while loading media",
+                    detail = readMpvErrorString(active.lib, loadResult),
+                    nativeCode = loadResult.toLong(),
+                )
+                return
+            }
 
-                if (!applyMpvStartPosition(active, plan.startPositionMs)) {
-                    failPlayback("mpv prepare failed while applying start position")
-                    return@withEngineLease
-                }
-
-                applyTimingOffsets(active.lib, active.ctx)
-                active.lib.mpv_set_property_string(active.ctx, "sid", "no")
-                active.lib.mpv_set_property_string(active.ctx, "pause", "yes")
-                active.lib.mpv_set_property_string(active.ctx, "speed", plan.playbackSpeed.toString())
-                applySubtitleStyle(active.lib, active.ctx, plan.subtitleStyle)
-
-                val externalAttachment =
-                    prepareExternalSubtitleAttachment(
-                        target = plan.subtitleActivationTarget,
-                        subtitleAsset = subtitleAsset,
-                        offline = offline,
-                        trustedSidecarPath = offlineSidecarPath,
-                    )
-                val loadResult =
-                    active.lib.mpv_command(active.ctx, arrayOf("loadfile", playbackUrl, "replace", null))
-                var playlistEntryId: Long? = null
-                if (loadResult == 0) {
-                    playlistEntryId = currentPlaylistEntryId()
-                    if (presentationPreference == MpvPresentationPreference.MacOsNativeMetal && playlistEntryId == null) {
-                        failNativePresentation(
-                            activeNativeSurfaceGeneration,
-                            MpvNativeSurfaceUnavailableReason.OutputFailed,
+            completionReadiness.bindPlaylistEntry(generation, playlistEntryId)
+            if (externalAttachment != null && expectedSubtitleTarget == externalAttachment.target) {
+                if (playlistEntryId != null) {
+                    pendingExternalSubtitleAttachment =
+                        PendingExternalSubtitleAttachment(
+                            generation = generation,
+                            playlistEntryId = playlistEntryId,
+                            target = externalAttachment.target,
+                            resource = externalAttachment.resource,
+                            trackTitle = externalAttachment.trackTitle,
+                            remote = !offline && subtitleAsset is SubtitleAsset.JellyfinRemote,
                         )
-                        return@withEngineLease
-                    }
-                    completionReadiness.bindPlaylistEntry(generation, playlistEntryId)
-                    if (externalAttachment != null) {
-                        playlistEntryId?.let { entryId ->
-                            pendingExternalSubtitleAttachment =
-                                PendingExternalSubtitleAttachment(
-                                    generation = generation,
-                                    playlistEntryId = entryId,
-                                    target = externalAttachment.target,
-                                    resource = externalAttachment.resource,
-                                    trackTitle = externalAttachment.trackTitle,
-                                )
-                        }
-                    }
-                }
-                if (loadResult != 0) {
-                    if (presentationPreference == MpvPresentationPreference.MacOsNativeMetal) {
-                        failNativePresentation(
-                            activeNativeSurfaceGeneration,
-                            MpvNativeSurfaceUnavailableReason.OutputFailed,
-                            nativeCode = loadResult.toLong(),
-                        )
-                        return@withEngineLease
-                    }
-                    val reason =
-                        runCatching { active.lib.mpv_error_string(loadResult)?.getString(0) }
-                            .getOrNull()
-                    failPlayback("mpv prepare failed while loading media", detail = reason, nativeCode = loadResult.toLong())
-                    return@withEngineLease
-                }
-
-                if (externalAttachment != null && playlistEntryId == null) {
+                } else {
                     logMpvDiagnostic(PlaybackDiagnosticStage.Mapping, PlaybackDiagnosticEvent.Rejected)
                     subtitleActivationConfirmation.fail(
                         externalAttachment.target,
@@ -751,43 +745,101 @@ class MpvPlayerController private constructor(
                     )
                 }
             }
-            true
+            if (pendingPrepareGeneration != generation) return
         }
+        replayPendingControls(active, generation)
+    }
+
+    private fun replayPendingControls(
+        active: ActiveMpv,
+        generation: Long,
+    ) {
+        while (true) {
+            val position =
+                synchronized(lifecycleLock) {
+                    if (!ownsPrepare(active, generation) || pendingPrepareGeneration != generation) return
+                    // A seek received during loadfile missed the start option. Apply it before unpausing.
+                    pendingSeekPositionMs?.let {
+                        pendingSeekPositionMs = null
+                        return@synchronized it
+                    }
+                    val state = _playbackState.value
+                    active.lib.mpv_set_property_string(active.ctx, "speed", state.playbackSpeed.toString())
+                    applySubtitleStyle(active.lib, active.ctx, state.subtitleStyle)
+                    if (pendingSubtitleSelectionWasSet && pendingEmbeddedSubtitleSelection == null) {
+                        active.lib.mpv_set_property_string(active.ctx, "sid", "no")
+                    }
+                    if (playIntent && !initialAudioGate) {
+                        active.lib.mpv_set_property_string(active.ctx, "pause", "no")
+                    }
+                    pendingPrepareGeneration = null
+                    stopping.set(false)
+                    return
+                }
+            seekNative(active, generation, position)
+        }
+    }
+
+    private fun ownsPrepare(
+        active: ActiveMpv,
+        generation: Long,
+    ): Boolean =
+        !released.get() &&
+            !openGlTeardownScheduled &&
+            active.ctx === ctx &&
+            pendingCommandJob?.isCancelled != true &&
+            completionReadiness.isCurrentGeneration(generation)
+
+    private fun acceptsPlaybackIntent(): Boolean = !released.get() && (!stopping.get() || pendingPrepareGeneration != null)
 
     override fun selectEmbeddedAudio(selection: EmbeddedAudioSelection) {
-        if (pendingEmbeddedAudioSelection?.target != selection.target) resolvedAudioSelector = null
-        pendingEmbeddedAudioSelection = selection
-        if ((_playbackState.value.audioActivation as? AudioActivationState.Pending)?.target != selection.target) {
-            audioActivationConfirmation.begin(selection.target)
+        synchronized(lifecycleLock) {
+            if (!acceptsPlaybackIntent()) return
+            if (pendingEmbeddedAudioSelection?.target != selection.target) resolvedAudioSelector = null
+            pendingEmbeddedAudioSelection = selection
+            if ((_playbackState.value.audioActivation as? AudioActivationState.Pending)?.target != selection.target) {
+                audioActivationConfirmation.begin(selection.target)
+            }
+            if (pendingPrepareGeneration != null) return
         }
         withEngineLease { active -> applyPendingEmbeddedAudioSelection(active) }
     }
 
     override fun selectEmbeddedSubtitle(selection: EmbeddedSubtitleSelection?) {
-        lastPlan?.let { plan ->
-            if (plan.subtitleActivationTarget != selection?.target || selection?.target?.kind != LocalSubtitleKind.ExternalText) {
-                lastSubtitleAsset = null
+        synchronized(lifecycleLock) {
+            if (!acceptsPlaybackIntent()) return
+            lastPlan?.let { plan ->
+                if (plan.subtitleActivationTarget != selection?.target || selection?.target?.kind != LocalSubtitleKind.ExternalText) {
+                    lastSubtitleAsset = null
+                }
+                lastPlan = plan.withLocalSubtitleTarget(selection?.target)
             }
-            lastPlan = plan.withLocalSubtitleTarget(selection?.target)
+            if (selection == null || pendingEmbeddedSubtitleSelection?.target != selection.target) resolvedSubtitleSelector = null
+            pendingEmbeddedSubtitleSelection = selection
+            pendingSubtitleSelectionWasSet = true
+            expectedSubtitleTarget = selection?.target
+            if (selection == null) {
+                subtitleActivationConfirmation.clear()
+            } else {
+                subtitleActivationConfirmation.begin(selection.target)
+            }
+            if (pendingPrepareGeneration != null) return
         }
-        if (selection == null || pendingEmbeddedSubtitleSelection?.target != selection.target) resolvedSubtitleSelector = null
-        pendingEmbeddedSubtitleSelection = selection
-        pendingSubtitleSelectionWasSet = true
-        if (selection == null) {
-            expectedSubtitleTarget = null
-            withEngineLease { active ->
+        withEngineLease { active ->
+            if (selection == null) {
                 active.lib.mpv_set_property_string(active.ctx, "sid", "no")
+            } else {
+                applyPendingEmbeddedSubtitleSelection(active)
             }
-            subtitleActivationConfirmation.clear()
-            return
         }
-        expectedSubtitleTarget = selection.target
-        subtitleActivationConfirmation.begin(selection.target)
-        withEngineLease { active -> applyPendingEmbeddedSubtitleSelection(active) }
     }
 
     override fun setPlaybackSpeed(speed: Float) {
-        _playbackState.update { current -> current.copy(playbackSpeed = speed) }
+        synchronized(lifecycleLock) {
+            if (!acceptsPlaybackIntent()) return
+            _playbackState.update { current -> current.copy(playbackSpeed = speed) }
+            if (pendingPrepareGeneration != null) return
+        }
         withEngineLease { active ->
             active.lib.mpv_set_property_string(active.ctx, "speed", speed.toString())
         }
@@ -815,53 +867,96 @@ class MpvPlayerController private constructor(
     }
 
     override fun setSubtitleStyle(style: SubtitleStyle) {
-        _playbackState.update { current -> current.copy(subtitleStyle = style) }
         synchronized(lifecycleLock) {
+            if (!acceptsPlaybackIntent()) return
+            _playbackState.update { current -> current.copy(subtitleStyle = style) }
+            if (pendingPrepareGeneration != null) return
             withEngineLease { active -> applySubtitleStyle(active.lib, active.ctx, style) }
         }
     }
 
     override fun play() {
-        playIntent = true
-        withEngineLease { active ->
-            if (initialAudioGate) {
-                pollState()
-                return@withEngineLease
+        val generation =
+            synchronized(lifecycleLock) {
+                if (!acceptsPlaybackIntent()) return
+                playIntent = true
+                if (pendingPrepareGeneration != null) return
+                prepareGeneration.load()
             }
-            active.lib.mpv_set_property_string(active.ctx, "pause", "no")
-            pollState()
+        withEngineLease { active ->
+            if (!initialAudioGate) active.lib.mpv_set_property_string(active.ctx, "pause", "no")
+            pollState(active, generation)
         }
     }
 
     override fun pause() {
-        playIntent = false
-        resetDroppedFrameBaseline()
-        presentationMetrics.resetPublicationCadence()
-        val paused =
-            withEngineLease { active ->
-                active.lib.mpv_set_property_string(active.ctx, "pause", "yes")
+        val generation =
+            synchronized(lifecycleLock) {
+                if (!acceptsPlaybackIntent()) return
+                playIntent = false
+                if (pendingPrepareGeneration != null) return
+                resetDroppedFrameBaseline()
+                presentationMetrics.resetPublicationCadence()
+                _playbackState.update { current -> current.copy(status = PlaybackStatus.Paused) }
+                prepareGeneration.load()
             }
-        _playbackState.update { current -> current.copy(status = PlaybackStatus.Paused) }
-        if (paused != null) pollState()
+        withEngineLease { active ->
+            active.lib.mpv_set_property_string(active.ctx, "pause", "yes")
+            pollState(active, generation)
+        }
     }
 
     override fun seekTo(positionMs: Long) {
-        val seekPosition = positionMs.coerceAtLeast(0L)
-        resetDroppedFrameBaseline()
-        pendingSeekPositionMs = seekPosition
-        withEngineLease { active ->
+        val position = positionMs.coerceAtLeast(0L)
+        val generation =
+            synchronized(lifecycleLock) {
+                if (!acceptsPlaybackIntent()) return
+                resetDroppedFrameBaseline()
+                if (pendingPrepareGeneration != null) {
+                    pendingSeekPositionMs = position
+                    _playbackState.update { current -> current.copy(positionMs = position) }
+                    return
+                }
+                if (remoteSubAddInFlight || pendingCommandJob != null) {
+                    pendingSeekPositionMs = position
+                    _playbackState.update { current -> current.copy(status = PlaybackStatus.Buffering) }
+                    startPendingCommands()
+                    return
+                }
+                prepareGeneration.load()
+            }
+        withEngineLease { active -> seekNative(active, generation, position) }
+    }
+
+    private fun seekNative(
+        active: ActiveMpv,
+        generation: Long,
+        positionMs: Long,
+    ) {
+        val result =
             active.lib.mpv_command(
                 active.ctx,
-                arrayOf("seek", (seekPosition / MILLISECONDS_PER_SECOND).toString(), "absolute", null),
+                arrayOf("seek", (positionMs / MILLISECONDS_PER_SECOND).toString(), "absolute", null),
             )
-        } ?: return
-        pendingSeekPositionMs = null
-        _playbackState.update { current -> current.copy(status = PlaybackStatus.Buffering) }
-        pollState()
+        synchronized(lifecycleLock) {
+            if (!ownsPrepare(active, generation) || pendingSeekPositionMs != null) return
+            if (result != 0) {
+                logMpvDiagnostic(
+                    PlaybackDiagnosticStage.NativePlayer,
+                    PlaybackDiagnosticEvent.Rejected,
+                    nativeCode = result.toLong(),
+                    operation = PlayerOperation.SeekTo,
+                )
+            }
+            if (stopping.get()) return
+            _playbackState.update { current -> current.copy(status = PlaybackStatus.Buffering) }
+        }
+        pollState(active, generation)
     }
 
     override fun stop() {
         synchronized(lifecycleLock) {
+            if (released.get()) return warnReleased(PlayerOperation.Stop)
             stopping.set(true)
             resetDroppedFrameBaseline()
             val fallbackJobToCancel =
@@ -876,10 +971,6 @@ class MpvPlayerController private constructor(
             invalidateExternalSubtitleAttachmentLocked()
             expectedSubtitleTarget = null
             subtitleActivationConfirmation.clear()
-            val nativeStopSucceeded =
-                withEngineLease(PlayerOperation.Stop) { active ->
-                    active.lib.mpv_command(active.ctx, arrayOf("stop", null)) == 0
-                }
             loaded.set(false)
             clearOutputColor()
             playIntent = false
@@ -890,6 +981,63 @@ class MpvPlayerController private constructor(
             resolvedAudioSelector = null
             resolvedSubtitleSelector = null
             audioActivationConfirmation.clear()
+            offlinePath = null
+            offlineSidecarPath = null
+            val generation = prepareGeneration.load()
+            val lease = detachOfflineLease()
+            if (remoteSubAddInFlight || pendingCommandJob != null) {
+                pendingStop = PendingStop(generation, lease ?: pendingStop?.offlineLease)
+                _playbackState.update { current -> current.copy(status = PlaybackStatus.Buffering, error = null) }
+                startPendingCommands()
+                return
+            }
+            val succeeded = withEngineLease(PlayerOperation.Stop, ::stopNative)
+            finishStop(generation, lease, succeeded)
+        }
+    }
+
+    private fun stopNative(active: ActiveMpv): Boolean {
+        val result =
+            runCatching { active.lib.mpv_command(active.ctx, arrayOf("stop", null)) }
+                .getOrElse { failure ->
+                    logMpvDiagnostic(
+                        PlaybackDiagnosticStage.NativePlayer,
+                        PlaybackDiagnosticEvent.Failed,
+                        failure,
+                        operation = PlayerOperation.Stop,
+                    )
+                    return false
+                }
+        if (result != 0) {
+            logMpvDiagnostic(
+                PlaybackDiagnosticStage.NativePlayer,
+                PlaybackDiagnosticEvent.Rejected,
+                nativeCode = result.toLong(),
+                operation = PlayerOperation.Stop,
+            )
+        }
+        return result == 0
+    }
+
+    private fun finishStop(
+        generation: Long,
+        lease: OfflineArtifactLease?,
+        succeeded: Boolean?,
+    ) {
+        val settled = completeOfflineLeaseTeardown(lease, succeeded)
+        synchronized(lifecycleLock) {
+            if (
+                released.get() ||
+                generation != prepareGeneration.load() ||
+                pendingPrepareGeneration != null ||
+                pendingCommandJob?.isCancelled == true
+            ) {
+                return
+            }
+            if (!settled) {
+                failPlayback("mpv stop failed")
+                return
+            }
             _playbackState.update { current ->
                 current.copy(
                     status = PlaybackStatus.Idle,
@@ -899,10 +1047,64 @@ class MpvPlayerController private constructor(
                     error = null,
                 )
             }
-            offlinePath = null
-            offlineSidecarPath = null
-            val detachedOfflineLease = offlineLeaseHolder.detach()
-            completeOfflineLeaseTeardown(detachedOfflineLease, nativeStopSucceeded)
+        }
+    }
+
+    /** Starts under lifecycleLock. The worker owns admission until its last guarded read or load. */
+    private fun startPendingCommands() {
+        if (pendingCommandJob != null) return
+        val context = ctx
+        val job =
+            stateScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                withEngineLease { active ->
+                    if (active.ctx === context) drainPendingCommands(active)
+                }
+            }
+        pendingCommandJob = job
+        job.invokeOnCompletion {
+            synchronized(lifecycleLock) {
+                if (pendingCommandJob !== job) return@synchronized
+                // Includes cancellation before entry. Undelivered work cannot prove native stop.
+                pendingCommandJob = null
+                completeOfflineLeaseTeardown(pendingStop?.offlineLease, null)
+                pendingStop = null
+                if (!released.get() && !openGlTeardownScheduled && ctx === context) release()
+            }
+        }
+        job.start()
+    }
+
+    private fun drainPendingCommands(active: ActiveMpv) {
+        while (true) {
+            val generation: Long
+            val stop: PendingStop?
+            val replacement: PendingPrepareIntent?
+            val position: Long?
+            synchronized(lifecycleLock) {
+                if (pendingCommandJob?.isActive != true || released.get() || ctx !== active.ctx || openGlTeardownScheduled) return
+                generation = prepareGeneration.load()
+                stop = pendingStop.also { pendingStop = null }
+                replacement = if (stop == null) pendingPrepareIntent() else null
+                position = if (stop == null && replacement == null) pendingSeekPositionMs else null
+                if (position != null) pendingSeekPositionMs = null
+                if (stop == null && replacement == null && position == null) {
+                    pendingCommandJob = null
+                    return
+                }
+            }
+            try {
+                when {
+                    stop != null -> finishStop(stop.generation, stop.offlineLease, stopNative(active))
+                    replacement != null -> loadPreparedMedia(active, replacement)
+                    position != null -> seekNative(active, generation, position)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                synchronized(lifecycleLock) {
+                    if (ownsPrepare(active, generation)) failPlayback("mpv command failed", failure)
+                }
+            }
         }
     }
 
@@ -925,7 +1127,7 @@ class MpvPlayerController private constructor(
                 )
             prepare(
                 plan,
-                if (plan.streamMode == com.jellyscope.core.domain.playback.StreamMode.Offline) {
+                if (plan.streamMode == StreamMode.Offline) {
                     null
                 } else {
                     lastSubtitleAsset ?: plan.subtitleAsset
@@ -947,6 +1149,9 @@ class MpvPlayerController private constructor(
                 if (released.get()) return
                 released.set(true)
                 stopping.set(true)
+                playIntent = false
+                initialAudioGate = false
+                pendingCommandJob?.cancel()
                 invalidateExternalSubtitleAttachmentLocked()
                 synchronized(engineLock) {
                     pendingPrepareAwaitingEngine = false
@@ -1231,6 +1436,7 @@ class MpvPlayerController private constructor(
                     pendingPrepareGeneration = null
                     _presentationState.value = MpvPresentationState.Failed
                     stopping.set(true)
+                    pendingSeekPositionMs = null
                     loaded.set(false)
                     clearOutputColor()
                     completionReadiness.invalidate()
@@ -1293,6 +1499,7 @@ class MpvPlayerController private constructor(
     override fun setSubtitleClearanceActive(active: Boolean) {
         synchronized(lifecycleLock) {
             subtitleClearanceActive = active
+            if (stopping.get() || pendingPrepareGeneration != null) return
             withEngineLease { current ->
                 applySubtitleClearance(current.lib, current.ctx)
             }
@@ -1768,8 +1975,9 @@ class MpvPlayerController private constructor(
                             // subtitle attach issued from FILE_LOADED can outlive this
                             // iteration's start by the length of a network fetch.
                             withEngineLease(PlayerOperation.EventDrain) { active ->
-                                drainMpvEvents(active)
-                                pollState(sampleOutputColor = true)
+                                val generation = prepareGeneration.load()
+                                drainMpvEvents(active, generation)
+                                pollState(active, generation, sampleOutputColor = true)
                             }
                             delay(STATE_POLL_INTERVAL_MS)
                         }
@@ -1793,21 +2001,14 @@ class MpvPlayerController private constructor(
             pendingReplacedOfflineLease = replacedOfflineLease
         }
         installPrepareState(plan, subtitleAsset)
-        // Publish the pending marker last. The volatile write makes the staged
-        // plan and intent fields visible to the background initializer before
-        // it attempts replay.
+        // Only engine initialization may claim this marker.
         synchronized(engineLock) {
             pendingPrepareGeneration = generation
             pendingPrepareAwaitingEngine = true
         }
     }
 
-    /**
-     * Installs the state shared by the installed-engine and pending-engine
-     * prepare branches. Native admission, commands, leases, and replay remain
-     * in their respective branches; this fragment only keeps the published
-     * prepare state in lockstep.
-     */
+    /** Publish defaults once per prepare. Replay reads live intent without resetting it. */
     private fun installPrepareState(
         plan: PlaybackPlan,
         subtitleAsset: SubtitleAsset?,
@@ -1992,56 +2193,46 @@ class MpvPlayerController private constructor(
     }
 
     private fun replayPendingInitializationIntent() {
-        val intent = claimPendingPrepareIntent() ?: return
-        replayPendingInitializationIntent(intent)
+        synchronized(lifecycleLock) {
+            val intent = claimPendingPrepareIntent() ?: return
+            replayPendingInitializationIntent(intent)
+        }
     }
 
     private fun replayPendingInitializationIntent(intent: PendingPrepareIntent) {
-        val replayPlan =
-            intent.seekPositionMs?.let { positionMs ->
-                intent.plan.copy(startPositionMs = positionMs)
-            } ?: intent.plan
-
-        if (!prepare(intent.generation, replayPlan, intent.subtitleAsset, intent.replacedOfflineLease)) return
         synchronized(lifecycleLock) {
-            if (intent.generation != prepareGeneration.load() || released.get()) return@synchronized
-            intent.audioSelection?.let(::selectEmbeddedAudio)
-            if (intent.subtitleSelectionWasSet) {
-                selectEmbeddedSubtitle(intent.subtitleSelection)
+            if (released.get() || intent.generation != prepareGeneration.load()) {
+                completeOfflineLeaseTeardown(intent.replacedOfflineLease, null)
+                return
             }
-            setPlaybackSpeed(intent.requestedSpeed)
-            setSubtitleStyle(intent.requestedStyle)
-            if (intent.shouldPlay) {
-                play()
+            withEngineLease(PlayerOperation.Prepare) { active ->
+                synchronized(engineLock) { engineAcceptedItem = true }
+                loaded.set(false)
+                loadPreparedMedia(active, intent)
             }
         }
     }
 
     private fun claimPendingPrepareIntent(): PendingPrepareIntent? =
-        synchronized(engineLock) {
-            if (engineAcceptedItem || !pendingPrepareAwaitingEngine) return@synchronized null
-            val plan = lastPlan ?: return@synchronized null
-            val generation = pendingPrepareGeneration ?: return@synchronized null
-            PendingPrepareIntent(
-                generation = generation,
-                plan = plan,
-                subtitleAsset = lastSubtitleAsset,
-                replacedOfflineLease = pendingReplacedOfflineLease,
-                audioSelection = pendingEmbeddedAudioSelection,
-                subtitleSelection = pendingEmbeddedSubtitleSelection,
-                subtitleSelectionWasSet = pendingSubtitleSelectionWasSet,
-                seekPositionMs = pendingSeekPositionMs,
-                requestedSpeed = _playbackState.value.playbackSpeed,
-                requestedStyle = _playbackState.value.subtitleStyle,
-                shouldPlay = playIntent,
-            ).also {
+        synchronized(lifecycleLock) {
+            if (engineAcceptedItem || !pendingPrepareAwaitingEngine || pendingCommandJob != null) return@synchronized null
+            val intent = pendingPrepareIntent() ?: return@synchronized null
+            synchronized(engineLock) {
                 pendingPrepareAwaitingEngine = false
-                pendingPrepareGeneration = null
                 pendingReplacedOfflineLease = null
-                pendingSeekPositionMs = null
-                pendingSubtitleSelectionWasSet = false
             }
+            intent
         }
+
+    private fun pendingPrepareIntent(): PendingPrepareIntent? {
+        val generation = pendingPrepareGeneration ?: return null
+        val plan = lastPlan ?: return null
+        val position = pendingSeekPositionMs
+        val startPlan = if (position == null) plan else plan.copy(startPositionMs = position)
+        pendingSeekPositionMs = null
+        lastPlan = startPlan
+        return PendingPrepareIntent(generation, startPlan, lastSubtitleAsset, pendingReplacedOfflineLease)
+    }
 
     private fun terminateInstalledEngine(teardown: OpenGlTeardownAdmission? = null) {
         var idleDisposition = MpvOpenGlDetachDisposition.Terminated
@@ -2321,29 +2512,15 @@ class MpvPlayerController private constructor(
         }
     }
 
-    /**
-     * Releases one detached generation only after mpv accepts its stop command or after the
-     * controller proves that no native engine/teardown still owns a file. A null command result
-     * is not success: it can mean that teardown is already in flight, so that generation remains
-     * queued until [terminateInstalledEngine] has destroyed that exact engine.
-     */
-    private fun releaseOfflineLeaseAfterNativeStop(lease: OfflineArtifactLease?) {
-        if (lease == null) return
-        synchronized(lifecycleLock) {
-            val stopSucceeded =
-                withEngineLease(PlayerOperation.Stop) { active ->
-                    active.lib.mpv_command(active.ctx, arrayOf("stop", null)) == 0
-                }
-            completeOfflineLeaseTeardown(lease, stopSucceeded)
-        }
-    }
+    private fun detachOfflineLease(): OfflineArtifactLease? =
+        offlineLeaseHolder.detach() ?: pendingReplacedOfflineLease.also { pendingReplacedOfflineLease = null }
 
+    /** An unissued or rejected stop cannot release a file until its engine is gone. */
     private fun completeOfflineLeaseTeardown(
         lease: OfflineArtifactLease?,
         nativeStopSucceeded: Boolean?,
-    ) {
-        if (lease == null) return
-        val releaseNow =
+    ): Boolean {
+        val settled =
             synchronized(engineLock) {
                 val stillOwned =
                     mpv != null ||
@@ -2354,11 +2531,12 @@ class MpvPlayerController private constructor(
                 if (nativeStopSucceeded == true || !stillOwned) {
                     true
                 } else {
-                    pendingOfflineLeaseReleases += lease
+                    if (lease != null) pendingOfflineLeaseReleases += lease
                     false
                 }
             }
-        if (releaseNow) lease.release()
+        if (settled) lease?.release()
+        return settled
     }
 
     private fun awaitRenderExecutorTermination(executor: ExecutorService): Boolean =
@@ -2592,17 +2770,6 @@ class MpvPlayerController private constructor(
                 !openGlTeardownScheduled
         }
 
-    private fun beginPrepareGeneration(): Long? =
-        synchronized(lifecycleLock) {
-            if (released.get()) return@synchronized null
-            val generation = prepareGeneration.addAndFetch(1L)
-            completionReadiness.beginPrepare(generation)
-            clearPendingExternalSubtitleAttachmentLocked()
-            externalSubtitleCommandAccepted = false
-            externalSubtitleTrackTitle = null
-            generation
-        }
-
     private fun invalidateExternalSubtitleAttachmentLocked() {
         prepareGeneration.addAndFetch(1L)
         completionReadiness.invalidate()
@@ -2695,12 +2862,15 @@ class MpvPlayerController private constructor(
         return readInt64Property("playlist/$playlistPosition/id")?.takeIf { entryId -> entryId > 0L }
     }
 
-    private fun drainMpvEvents(active: ActiveMpv) {
+    private fun drainMpvEvents(
+        active: ActiveMpv,
+        generation: Long,
+    ) {
         while (!released.get()) {
             var claimedAttachment: PendingExternalSubtitleAttachment? = null
             val queueEmpty =
                 synchronized(lifecycleLock) {
-                    if (released.get()) {
+                    if (released.get() || stopping.get() || active.ctx !== ctx || generation != prepareGeneration.load()) {
                         true
                     } else {
                         when (val event = nextMpvLifecycleEvent(active)) {
@@ -2769,13 +2939,14 @@ class MpvPlayerController private constructor(
             }
             is MpvLifecycleEvent.EndFile -> handleMpvEndFileLocked(active, event)
             MpvLifecycleEvent.FileLoaded -> {
+                val entry = currentPlaylistEntryId()
+                if (entry != null && currentStartFilePlaylistEntryId != entry) return null
                 completionReadiness.onFileLoaded(
                     generation = prepareGeneration.load(),
-                    currentPlaylistEntryId = currentPlaylistEntryId(),
+                    currentPlaylistEntryId = entry,
                 )
-                val claimed = claimPendingExternalSubtitleLocked()
                 applyDeferredDefaultTrackSelection(active)
-                return claimed
+                return claimPendingExternalSubtitleLocked()
             }
             MpvLifecycleEvent.VideoReconfig -> {
                 videoReconfiguration += 1L
@@ -2799,55 +2970,54 @@ class MpvPlayerController private constructor(
             return null
         }
         pendingExternalSubtitleAttachment = null
+        remoteSubAddInFlight = pending.remote
         return pending
     }
 
-    /**
-     * Issues the claimed `sub-add` without [lifecycleLock] — libmpv opens the
-     * subtitle stream synchronously, so a remote sidecar is unbounded network
-     * I/O — and re-validates the correlation before recording acceptance: a
-     * prepare, stop or END_FILE can invalidate the attachment while the command
-     * is in flight.
-     */
+    /** A synchronous remote open can outlive the prepare that claimed the subtitle. */
     private fun attachClaimedExternalSubtitle(attachment: PendingExternalSubtitleAttachment) {
         val commandResult =
-            withEngineLease { active ->
-                active.lib.mpv_command(
-                    active.ctx,
-                    arrayOf("sub-add", attachment.resource, "select", attachment.trackTitle, null),
+            try {
+                withEngineLease { active ->
+                    if (attachment.generation != prepareGeneration.load() || stopping.get()) return@withEngineLease null
+                    active.lib.mpv_command(
+                        active.ctx,
+                        arrayOf("sub-add", attachment.resource, "select", attachment.trackTitle, null),
+                    )
+                }
+            } finally {
+                synchronized(lifecycleLock) { remoteSubAddInFlight = false }
+            }
+        synchronized(lifecycleLock) {
+            if (
+                released.get() ||
+                stopping.get() ||
+                openGlTeardownScheduled ||
+                attachment.generation != prepareGeneration.load() ||
+                currentStartFilePlaylistEntryId != attachment.playlistEntryId ||
+                expectedSubtitleTarget != attachment.target
+            ) {
+                // Retry can reuse a target. A retired command must not fail its replacement.
+                logMpvDiagnostic(
+                    PlaybackDiagnosticStage.Mapping,
+                    PlaybackDiagnosticEvent.Rejected,
+                    reason = SubtitleActivationFailureReason.MpvSubAddSuperseded,
+                )
+                return
+            }
+            externalSubtitleTrackTitle = attachment.trackTitle
+            externalSubtitleCommandAccepted = commandResult == 0
+            if (commandResult != 0) {
+                logMpvDiagnostic(
+                    PlaybackDiagnosticStage.Mapping,
+                    PlaybackDiagnosticEvent.Rejected,
+                    nativeCode = commandResult?.toLong(),
+                )
+                subtitleActivationConfirmation.fail(
+                    attachment.target,
+                    reason = SubtitleActivationFailureReason.MpvSubAddRejected,
                 )
             }
-        val superseded =
-            synchronized(lifecycleLock) {
-                val stale =
-                    released.get() ||
-                        attachment.generation != prepareGeneration.load() ||
-                        currentStartFilePlaylistEntryId != attachment.playlistEntryId ||
-                        expectedSubtitleTarget != attachment.target
-                if (!stale) {
-                    externalSubtitleTrackTitle = attachment.trackTitle
-                    externalSubtitleCommandAccepted = commandResult == 0
-                }
-                stale
-            }
-        if (superseded) {
-            logMpvDiagnostic(PlaybackDiagnosticStage.Mapping, PlaybackDiagnosticEvent.Rejected)
-            subtitleActivationConfirmation.fail(
-                attachment.target,
-                reason = SubtitleActivationFailureReason.MpvSubAddSuperseded,
-            )
-            return
-        }
-        if (commandResult != 0) {
-            logMpvDiagnostic(
-                PlaybackDiagnosticStage.Mapping,
-                PlaybackDiagnosticEvent.Rejected,
-                nativeCode = commandResult?.toLong(),
-            )
-            subtitleActivationConfirmation.fail(
-                attachment.target,
-                reason = SubtitleActivationFailureReason.MpvSubAddRejected,
-            )
         }
     }
 
@@ -2976,18 +3146,16 @@ class MpvPlayerController private constructor(
     }
 
     /** Only the background poll loop passes [sampleOutputColor]; UI-triggered polls never add color reads. */
-    private fun pollState(sampleOutputColor: Boolean = false) {
-        if (released.get() || ctx == null || mpv == null) return
-        val generation =
+    private fun pollState(
+        active: ActiveMpv,
+        generation: Long,
+        sampleOutputColor: Boolean = false,
+    ) {
+        val previous =
             synchronized(lifecycleLock) {
-                val currentGeneration = prepareGeneration.load()
-                currentGeneration.takeIf { candidate ->
-                    !released.get() &&
-                        !stopping.get() &&
-                        completionReadiness.isCurrentGeneration(candidate)
-                }
-            } ?: return
-        val previous = _playbackState.value
+                if (!ownsPrepare(active, generation) || stopping.get() || pendingPrepareGeneration != null) return
+                _playbackState.value
+            }
         if (previous.status == PlaybackStatus.Failed) return
 
         val positionMs = readDoubleProperty("time-pos")?.toPlaybackMillis() ?: previous.positionMs
@@ -3002,7 +3170,7 @@ class MpvPlayerController private constructor(
         val idle = readFlagProperty("idle-active") ?: false
         val completionObservation =
             synchronized(lifecycleLock) {
-                if (released.get() || stopping.get()) {
+                if (!ownsPrepare(active, generation) || stopping.get()) {
                     null
                 } else {
                     completionReadiness.observeEof(generation, eofReached)
@@ -3016,7 +3184,7 @@ class MpvPlayerController private constructor(
         val committed =
             synchronized(lifecycleLock) {
                 if (
-                    released.get() ||
+                    !ownsPrepare(active, generation) ||
                     stopping.get() ||
                     !completionReadiness.isCurrent(completionObservation)
                 ) {
@@ -3030,14 +3198,17 @@ class MpvPlayerController private constructor(
                             candidateCount = 1,
                         )
                     }
-                    if (trackCount > 0 && completionReadiness.isArmed(generation)) {
+                    if (
+                        trackCount > 0 &&
+                        completionReadiness.isArmed(generation) &&
+                        !remoteSubAddInFlight &&
+                        pendingCommandJob == null
+                    ) {
                         loaded.set(true)
-                        withEngineLease(PlayerOperation.SubtitleActivation) { active ->
-                            applyPendingEmbeddedAudioSelection(active)
-                            applyPendingEmbeddedSubtitleSelection(active)
-                            updateAudioActivation()
-                            updateSubtitleActivation()
-                        }
+                        applyPendingEmbeddedAudioSelection(active)
+                        applyPendingEmbeddedSubtitleSelection(active)
+                        updateAudioActivation()
+                        updateSubtitleActivation()
                     }
                     val completed = completionObservation.completed
                     val status =
@@ -3064,11 +3235,14 @@ class MpvPlayerController private constructor(
                     true
                 }
             }
-        if (!committed) return
+        if (!committed || generation != prepareGeneration.load() || active.ctx !== ctx) return
         updateRuntimeDiagnosticsIfDue(sampleOutputColor)
     }
 
     private fun updateRuntimeDiagnosticsIfDue(sampleOutputColor: Boolean) {
+        val sampleGeneration = prepareGeneration.load()
+        val sampleContext = ctx ?: return
+        if (stopping.get() || released.get()) return
         if (!loaded.get()) {
             runtimeDiagnosticsPollTicks.store(0)
             resetDroppedFrameBaseline()
@@ -3092,7 +3266,6 @@ class MpvPlayerController private constructor(
             if (!runtimeDiagnosticsPollTicks.compareAndSet(remainingTicks, RUNTIME_DIAGNOSTICS_POLL_TICKS)) return
             break
         }
-        val sampleGeneration = prepareGeneration.load()
         val sampleReconfiguration = videoReconfiguration
         val width = readInt64Property("video-params/w")?.toPositiveIntOrNull()
         val outputColor =
@@ -3113,9 +3286,6 @@ class MpvPlayerController private constructor(
         val hardwareDecoder = readStringProperty("hwdec-current")
         val state = _presentationState.value
         val softwarePresentation = state is MpvPresentationState.SoftwareActive
-        if (softwarePresentation) {
-            presentationMetrics.setInstalledFrameRate(frameRate ?: lastPlan?.videoPresentation?.frameRate)
-        }
         val droppedFrames = readInt64Property("frame-drop-count")
         val decoderDroppedFrames = readInt64Property("decoder-frame-drop-count")
         val diagnostics =
@@ -3139,35 +3309,39 @@ class MpvPlayerController private constructor(
                     },
             )
         synchronized(lifecycleLock) {
-            // Color is published only for the generation and video configuration it was read
-            // under; prepare, stop, terminal failure and VIDEO_RECONFIG change those under the
-            // same lock. Failure invalidates readiness until the next prepare begins.
-            val colorCurrent =
-                sampleGeneration == prepareGeneration.load() &&
-                    completionReadiness.isCurrentGeneration(sampleGeneration) &&
-                    sampleReconfiguration == videoReconfiguration &&
-                    loaded.get() &&
-                    !released.get()
+            if (
+                sampleContext !== ctx ||
+                released.get() ||
+                stopping.get() ||
+                openGlTeardownScheduled ||
+                !loaded.get() ||
+                !completionReadiness.isCurrentGeneration(sampleGeneration)
+            ) {
+                return
+            }
+            if (softwarePresentation) {
+                presentationMetrics.setInstalledFrameRate(frameRate ?: lastPlan?.videoPresentation?.frameRate)
+            }
             _runtimeDiagnostics.value =
                 diagnostics.copy(
-                    prepareEpoch = prepareGeneration.load(),
-                    outputColor = if (colorCurrent) outputColor else PlaybackOutputColor.Unknown,
+                    prepareEpoch = sampleGeneration,
+                    outputColor = if (sampleReconfiguration == videoReconfiguration) outputColor else PlaybackOutputColor.Unknown,
                 )
-        }
-        if (_playbackState.value.status == PlaybackStatus.Playing) {
-            val poll =
-                mpvDroppedFramePoll(
-                    previousOutputCount = previousOutputDroppedFrames,
-                    previousDecoderCount = previousDecoderDroppedFrames,
-                    previousTimeNanos = previousDroppedFrameSampleNanos,
-                    currentOutputCount = droppedFrames,
-                    currentDecoderCount = decoderDroppedFrames,
-                    nowNanos = System.nanoTime(),
-                )
-            previousOutputDroppedFrames = poll.outputBaselineCount
-            previousDecoderDroppedFrames = poll.decoderBaselineCount
-            previousDroppedFrameSampleNanos = poll.baselineTimeNanos
-            poll.measurement?.let { measurement -> droppedFrameMeasurementsChannel.trySend(measurement) }
+            if (_playbackState.value.status == PlaybackStatus.Playing) {
+                val poll =
+                    mpvDroppedFramePoll(
+                        previousOutputCount = previousOutputDroppedFrames,
+                        previousDecoderCount = previousDecoderDroppedFrames,
+                        previousTimeNanos = previousDroppedFrameSampleNanos,
+                        currentOutputCount = droppedFrames,
+                        currentDecoderCount = decoderDroppedFrames,
+                        nowNanos = System.nanoTime(),
+                    )
+                previousOutputDroppedFrames = poll.outputBaselineCount
+                previousDecoderDroppedFrames = poll.decoderBaselineCount
+                previousDroppedFrameSampleNanos = poll.baselineTimeNanos
+                poll.measurement?.let { measurement -> droppedFrameMeasurementsChannel.trySend(measurement) }
+            }
         }
         if (DesktopPlaybackProbe.isEnabled) {
             val playback = _playbackState.value
@@ -3389,7 +3563,7 @@ class MpvPlayerController private constructor(
 
     private fun releasePlayIntentAfterAudioActivation() {
         initialAudioGate = false
-        if (playIntent) {
+        if (playIntent && !stopping.get() && pendingPrepareGeneration == null) {
             withEngineLease(PlayerOperation.AudioActivation) { active ->
                 active.lib.mpv_set_property_string(active.ctx, "pause", "no")
             }
@@ -3552,11 +3726,7 @@ class MpvPlayerController private constructor(
                 "http-header-fields",
                 headerValue,
             )
-        if (result != 0) {
-            failPlayback("mpv prepare failed while applying Jellyfin auth header")
-            return false
-        }
-        return true
+        return result == 0
     }
 
     private fun activeMpv(operation: PlayerOperation): ActiveMpv? {
@@ -3604,6 +3774,8 @@ class MpvPlayerController private constructor(
         presentationMetrics.resetPublicationCadence()
         synchronized(lifecycleLock) {
             completionReadiness.invalidate()
+            pendingPrepareGeneration = null
+            pendingSeekPositionMs = null
             clearOutputColor()
         }
         val error = classifyMpvPlaybackError(message = message, detail = detail, nativeCode = nativeCode)

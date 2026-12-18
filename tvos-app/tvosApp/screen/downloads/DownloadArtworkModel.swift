@@ -8,18 +8,17 @@ import UIKit
 final class DownloadArtworkModel: ObservableObject {
     @Published private(set) var image: UIImage?
 
-    let identity: String
     private let presenter: TvDownloadArtworkPresenter
     private var handle: WatchHandle?
+    private var sourceTask: Task<Data?, Never>?
     private var decodeTask: Task<Void, Never>?
     private var latestReadGeneration: Int64 = -1
     private var closed = false
     private var active = true
     private var pixelSize: CGSize?
-    private var latestState: TvDownloadArtworkState?
+    private var hasTarget = false
 
     init(session: Session, row: TvDownloadRow, role: OfflineArtworkRole) {
-        identity = "\(row.id)|\(row.attemptGeneration)|\(role.name)|\(row.state.name)|\(row.presentationBytes)"
         let presenter = TvosEntry.shared.downloadArtworkPresenter(
             session: session,
             downloadId: row.id,
@@ -33,9 +32,10 @@ final class DownloadArtworkModel: ObservableObject {
     }
 
     func setPixelSize(_ size: CGSize?) {
-        guard size != pixelSize else { return }
+        guard !hasTarget || size != pixelSize else { return }
+        hasTarget = true
         pixelSize = size
-        if let latestState { consume(latestState) }
+        decode()
     }
 
     func activate() {
@@ -47,10 +47,7 @@ final class DownloadArtworkModel: ObservableObject {
     func deactivate() {
         guard !closed, active else { return }
         active = false
-        decodeTask?.cancel()
-        decodeTask = nil
-        image = nil
-        latestState = nil
+        clearSource()
         presenter.accept(intent: TvDownloadArtworkIntentCancel.shared)
     }
 
@@ -64,40 +61,60 @@ final class DownloadArtworkModel: ObservableObject {
     }
 
     private func consume(_ state: TvDownloadArtworkState) {
-        guard active, !closed else { return }
-        latestState = state
-        let pixelSize = pixelSize
-        let readGeneration = state.readGeneration
-        latestReadGeneration = readGeneration
+        guard active, !closed, state.readGeneration >= latestReadGeneration else { return }
+        let bytes = state.imageBytes
+        if state.readGeneration != latestReadGeneration || bytes == nil {
+            clearSource()
+            latestReadGeneration = state.readGeneration
+        }
+        guard sourceTask == nil, let bytes else { return }
+        sourceTask = Task.detached(priority: .userInitiated) { Self.data(from: bytes) }
+        decode()
+    }
+
+    private func clearSource() {
+        sourceTask?.cancel()
+        sourceTask = nil
         decodeTask?.cancel()
-        image = nil
-        guard let bytes = state.imageBytes else { return }
-        let identity = identity
-        decodeTask = Task { [weak self] in
-            let decoded = await Task.detached(priority: .userInitiated) {
-                decodeArtwork(Self.data(from: bytes), pixelSize: pixelSize)
-            }.value
-            guard !Task.isCancelled,
-                  let self,
-                  self.active,
-                  !self.closed,
-                  self.identity == identity,
-                  self.latestReadGeneration == readGeneration
-            else { return }
-            self.image = decoded
+        decodeTask = nil
+        if image != nil { image = nil }
+    }
+
+    private func decode() {
+        decodeTask?.cancel()
+        guard hasTarget, let sourceTask else { return }
+        if image != nil { image = nil }
+        let size = pixelSize
+        let generation = latestReadGeneration
+        decodeTask = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let data = await sourceTask.value, !Task.isCancelled else { return }
+            let decoded = decodeArtwork(data, pixelSize: size)
+            await self?.publish(decoded, generation: generation, size: size)
         }
     }
 
-    nonisolated private static func data(from bytes: KotlinByteArray) -> Data {
-        Data(
-            (0 ..< Int(bytes.size)).map { index in
-                UInt8(bitPattern: bytes.get(index: Int32(index)))
+    private func publish(_ decoded: UIImage?, generation: Int64, size: CGSize?) {
+        guard !Task.isCancelled, active, !closed, generation == latestReadGeneration, size == pixelSize else { return }
+        image = decoded
+    }
+
+    nonisolated private static func data(from bytes: KotlinByteArray) -> Data? {
+        guard !Task.isCancelled else { return nil }
+        var data = Data(count: Int(bytes.size))
+        let copied = data.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) -> Bool in
+            let output = buffer.bindMemory(to: UInt8.self)
+            for index in output.indices {
+                if index.isMultiple(of: 4096), Task.isCancelled { return false }
+                output[index] = UInt8(bitPattern: bytes.get(index: Int32(index)))
             }
-        )
+            return true
+        }
+        return copied ? data : nil
     }
 
     deinit {
         if !closed {
+            sourceTask?.cancel()
             decodeTask?.cancel()
             handle?.close()
             presenter.close()

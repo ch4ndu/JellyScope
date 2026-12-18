@@ -105,6 +105,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
 
+/** Disable [loadDownloadUsageOnInit] when the visible screen owns the first usage request. */
 class SettingsViewModel(
     private val session: Session,
     versionName: String,
@@ -153,6 +154,7 @@ class SettingsViewModel(
     private val preparePlaybackTimelineAction: PreparePlaybackTimelineAction? = null,
     private val sendPlaybackTimelineAction: SendPlaybackTimelineAction? = null,
     private val workDispatcher: CoroutineDispatcher = platformIoDispatcher(),
+    loadDownloadUsageOnInit: Boolean = true,
 ) : ViewModel(),
     PlaybackTimelineSaveHost {
     private val appTheme = observeAppThemeUseCase()
@@ -296,7 +298,7 @@ class SettingsViewModel(
     /** Dispatch on Main. Full logout holds its download preview until consumption, dismissal or owner cancellation. */
     fun accept(intent: SettingsIntent) {
         when (intent) {
-            SettingsIntent.RefreshDownloadUsage -> refreshDownloadUsage()
+            SettingsIntent.RefreshDownloadUsage -> loadDownloadUsage()
             is SettingsIntent.Logout -> logout(intent.onComplete)
             is SettingsIntent.ConfirmLogoutRemoval -> logoutConfirmation?.complete(intent.onComplete)
             SettingsIntent.DismissLogoutRemoval -> logoutJob?.cancel()
@@ -357,11 +359,7 @@ class SettingsViewModel(
         loadAvailablePlayerBackends()
         loadOpenSubtitlesApiKey()
         loadOpenSubtitleResultPreference()
-        loadDownloadUsage()
-    }
-
-    private fun refreshDownloadUsage() {
-        loadDownloadUsage()
+        if (loadDownloadUsageOnInit) loadDownloadUsage()
     }
 
     private fun loadDownloadUsage() {
@@ -380,6 +378,7 @@ class SettingsViewModel(
                     reduce(SettingsChange.UsageFailed(requestGeneration))
                     return@launch
                 }
+            if (requestGeneration != downloadUsageGeneration) return@launch
             val settings =
                 try {
                     withContext(workDispatcher) { getSettings() }

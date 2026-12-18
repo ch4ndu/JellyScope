@@ -2,6 +2,8 @@
 
 package com.jellyscope.ui.screen.detail
 
+import com.jellyscope.ui.component.MediaCardUi
+
 /** Episode/header transforms are existing pure copies; cache updates stay ViewModel-owned. */
 internal sealed interface SeriesChange {
     data object Loading : SeriesChange
@@ -17,6 +19,10 @@ internal sealed interface SeriesChange {
 
     data class Loaded(
         val nextState: SeriesUiState,
+    ) : SeriesChange
+
+    data class RelatedLoaded(
+        val items: List<MediaCardUi>,
     ) : SeriesChange
 
     data class EpisodeUpdated(
@@ -91,6 +97,10 @@ internal fun reduceSeries(
             with(change) {
                 nextState
             }
+        is SeriesChange.RelatedLoaded ->
+            (current as? SeriesUiState.Content)?.let {
+                it.copy(content = it.content.copy(related = change.items))
+            } ?: current
         is SeriesChange.EpisodeUpdated ->
             with(change) {
                 val currentContent = current as? SeriesUiState.Content ?: return@with current

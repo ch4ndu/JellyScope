@@ -58,18 +58,23 @@ class LibraryBrowseViewModel(
     private val pageSize: Int = DEFAULT_LIBRARY_PAGE_SIZE,
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
-    constructor(visit: DemoSession, parentId: String?, collectionType: LibraryCollectionType) :
-        this(
-            visit.presentationSession,
-            parentId,
-            collectionType,
-            GetLibraryItemsUseCase(visit.media),
-            GetLibraryShuffleQueueUseCase(visit.media),
-            GetLibraryFiltersUseCase(visit.media),
-            JellyfinImageUrlBuilder(),
-            GetLibrarySortUseCase(visit.browsePreferences.librarySort),
-            SetLibrarySortAction(visit.browsePreferences.librarySort),
-        )
+    constructor(
+        visit: DemoSession,
+        parentId: String?,
+        collectionType: LibraryCollectionType,
+        initialFilters: LibraryFilterSelection = LibraryFilterSelection(),
+    ) : this(
+        visit.presentationSession,
+        parentId,
+        collectionType,
+        GetLibraryItemsUseCase(visit.media),
+        GetLibraryShuffleQueueUseCase(visit.media),
+        GetLibraryFiltersUseCase(visit.media),
+        JellyfinImageUrlBuilder(),
+        GetLibrarySortUseCase(visit.browsePreferences.librarySort),
+        SetLibrarySortAction(visit.browsePreferences.librarySort),
+        initialFilters,
+    )
 
     private val sortKey = "${session.serverId}:${parentId ?: "__root__"}"
     private val eventsChannel = Channel<ShuffleCompletion>(Channel.CONFLATED)

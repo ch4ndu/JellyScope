@@ -16,7 +16,6 @@ import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.playback.SubtitleSelectionIntent
 import com.jellyscope.ui.component.AdaptiveCenteredSpinner
 import com.jellyscope.ui.component.MediaCardUi
-import com.jellyscope.ui.component.OnResumeEffect
 import com.jellyscope.ui.image.LocalDemoPresentation
 import com.jellyscope.ui.image.demoViewModel
 import org.koin.compose.koinInject
@@ -42,6 +41,10 @@ fun AdaptiveSeriesScreen(
 ) {
     val guest = LocalDemoPresentation.current
     val state by viewModel.state.collectAsStateWithLifecycle()
+
+    DetailRefreshEffect(viewModel, refreshOnEntry = viewModel.canRefreshEpisodesOnEntry) {
+        viewModel.accept(SeriesIntent.Refresh)
+    }
 
     when (val seriesState = state) {
         SeriesUiState.Loading -> AdaptiveCenteredSpinner(modifier = modifier)
@@ -97,23 +100,19 @@ fun AdaptiveSeasonScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val selectedSeasonId = (state as? SeriesUiState.Content)?.content?.selectedSeasonId
     var desiredSeasonId by rememberSaveable(seriesId, initialSeasonId) { mutableStateOf(initialSeasonId) }
+    val needsSelection = desiredSeasonId.isNotBlank() && selectedSeasonId != null && selectedSeasonId != desiredSeasonId
 
     LaunchedEffect(viewModel, desiredSeasonId, selectedSeasonId) {
-        if (desiredSeasonId.isNotBlank() &&
-            selectedSeasonId != null &&
-            selectedSeasonId != desiredSeasonId
-        ) {
+        if (needsSelection) {
             viewModel.accept(SeriesIntent.SelectSeason(desiredSeasonId))
         }
     }
 
-    // Refresh the visible season's episodes (watched / resume state) when the
-    // screen becomes active again after the player. Mobile: the nav entry resumes
-    // (ON_RESUME); TV: the route content is recomposed on return (LaunchedEffect).
-    // refresh() is a no-op until the first load produced Content, so neither path
-    // double-loads on first entry.
-    OnResumeEffect({ viewModel.accept(SeriesIntent.Refresh) })
-    LaunchedEffect(viewModel) { viewModel.accept(SeriesIntent.Refresh) }
+    DetailRefreshEffect(viewModel, refreshOnEntry = needsSelection || viewModel.canRefreshEpisodesOnEntry) {
+        // A restored TV entry can resume before the season selection effect runs.
+        if (needsSelection) viewModel.accept(SeriesIntent.SelectSeason(desiredSeasonId))
+        viewModel.accept(SeriesIntent.Refresh)
+    }
 
     when (val seriesState = state) {
         SeriesUiState.Loading -> AdaptiveCenteredSpinner(modifier = modifier)

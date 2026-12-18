@@ -59,6 +59,10 @@ fun SeriesScreen(
     val guest = LocalDemoPresentation.current
     val state by viewModel.state.collectAsStateWithLifecycle()
 
+    DetailRefreshEffect(viewModel, refreshOnEntry = viewModel.canRefreshEpisodesOnEntry) {
+        viewModel.accept(SeriesIntent.Refresh)
+    }
+
     SeriesContent(
         session = session,
         state = state,

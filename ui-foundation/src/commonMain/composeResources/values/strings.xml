@@ -427,6 +427,7 @@
     <string name="player_subtitle_normal">Normal</string>
     <string name="player_subtitle_large">Large</string>
     <string name="player_queue">Queue</string>
+    <string name="player_queue_item_position">Queue item %1$d</string>
     <string name="player_queue_now_playing">Now playing</string>
     <string name="player_shuffle_queue">Shuffle queue</string>
     <string name="player_chapters">Chapters</string>

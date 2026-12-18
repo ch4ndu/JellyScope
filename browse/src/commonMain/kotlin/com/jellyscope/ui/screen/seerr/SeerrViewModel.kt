@@ -20,8 +20,10 @@ import com.jellyscope.core.domain.model.SeerrConnectionPhase
 import com.jellyscope.core.domain.model.SeerrError
 import com.jellyscope.core.domain.model.SeerrLibraryItem
 import com.jellyscope.core.domain.model.SeerrLoginMethod
+import com.jellyscope.core.domain.model.SeerrMediaCard
 import com.jellyscope.core.domain.model.SeerrMediaKey
 import com.jellyscope.core.domain.model.SeerrOwner
+import com.jellyscope.core.domain.model.SeerrPerson
 import com.jellyscope.core.domain.model.SeerrPublicationToken
 import com.jellyscope.core.domain.model.SeerrQuality
 import com.jellyscope.core.domain.model.SeerrRequestIntent
@@ -44,6 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -1327,10 +1330,24 @@ class SeerrViewModel(
         reduce(SeerrChange.Person(person.copy(loading = true, error = null, presentation = PersonUiState.Loading)))
         detailJob =
             viewModelScope.launch {
+                val result = getPerson(captured, person.id)
+                val current = {
+                    generation == detailGeneration &&
+                        state.value.person?.entryId == person.entryId &&
+                        (result is SeerrResult.Failure || token == captured)
+                }
+                val prepared: SeerrResult<SeerrPersonUi> =
+                    when (result) {
+                        is SeerrResult.Failure -> result
+                        is SeerrResult.Success -> {
+                            if (!current() || !catalogAllowed()) return@launch
+                            SeerrResult.Success(person.withCredits(result.value), result.token)
+                        }
+                    }
                 publish(
-                    getPerson(captured, person.id),
+                    prepared,
                     true,
-                    { generation == detailGeneration && state.value.person?.entryId == person.entryId },
+                    current,
                     { error ->
                         state.value.person?.let {
                             reduce(
@@ -1338,31 +1355,15 @@ class SeerrViewModel(
                             )
                         }
                     },
-                ) { value ->
-                    state.value.person?.let {
-                        val movies = value.movies.map { media -> SeerrRow(media) }
-                        val series = value.series.map { media -> SeerrRow(media) }
+                ) { content ->
+                    state.value.person?.let { live ->
                         reduce(
                             SeerrChange.Person(
-                                it.copy(
-                                    person = value,
-                                    movies = movies,
-                                    series = series,
-                                    credits = (movies + series).associate { row -> row.id to row.media },
-                                    presentation =
-                                        PersonUiState.Content(
-                                            movies.map { row -> row.card },
-                                            series.map { row -> row.card },
-                                            PersonHeaderUi(
-                                                "tmdb:${value.tmdbId}",
-                                                value.name,
-                                                value.biography,
-                                                seerrArtworkUrl(value.profileUrl),
-                                                null,
-                                            ),
-                                        ),
-                                    loading = false,
-                                    error = null,
+                                content.copy(
+                                    focusedId = live.focusedId,
+                                    scroll = live.scroll,
+                                    movieScroll = live.movieScroll,
+                                    seriesScroll = live.seriesScroll,
                                 ),
                             ),
                         )
@@ -1371,17 +1372,53 @@ class SeerrViewModel(
             }
     }
 
+    private suspend fun SeerrPersonUi.withCredits(value: SeerrPerson): SeerrPersonUi =
+        withContext(Dispatchers.Default) {
+            val credits = LinkedHashMap<String, SeerrMediaCard>(value.movies.size + value.series.size)
+
+            fun rows(items: List<SeerrMediaCard>) =
+                items.map { media ->
+                    ensureActive()
+                    val row = SeerrRow(media)
+                    credits[row.id] = media
+                    row
+                }
+
+            val movies = rows(value.movies)
+            val series = rows(value.series)
+            copy(
+                person = value,
+                movies = movies,
+                series = series,
+                credits = credits,
+                presentation =
+                    PersonUiState.Content(
+                        movies.map { it.card },
+                        series.map { it.card },
+                        PersonHeaderUi(
+                            "tmdb:${value.tmdbId}",
+                            value.name,
+                            value.biography,
+                            seerrArtworkUrl(value.profileUrl),
+                            null,
+                        ),
+                    ),
+                loading = false,
+                error = null,
+            )
+        }
+
     private fun openCredit(id: String) {
         val person = state.value.person ?: return
         val parent = state.value.detail ?: return
         if (!catalogAllowed() || person.loading || person.error != null) return
-        val row = (person.movies + person.series).firstOrNull { it.id == id } ?: return
+        val key = person.credits[id]?.key ?: return
         cancelReads()
         history.add(HistoryEntry(parent, person))
         reduce(SeerrChange.Person(null))
-        reduce(SeerrChange.Detail(SeerrDetailUi(row.media.key, entryId = ++entrySequence, hasLibrary = !standalone)))
+        reduce(SeerrChange.Detail(SeerrDetailUi(key, entryId = ++entrySequence, hasLibrary = !standalone)))
         reduce(SeerrChange.Focus(null))
-        loadDetail(row.media.key)
+        loadDetail(key)
     }
 
     override fun onCleared() {

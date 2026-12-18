@@ -3,9 +3,22 @@
 import Foundation
 import SharedTv
 
+struct LibraryGridItems {
+    let cards: [TvMediaCard]
+    let ids: [String]
+    let firstIndexById: [String: Int]
+
+    init(_ cards: [TvMediaCard]) {
+        self.cards = cards
+        ids = cards.map(\.id)
+        firstIndexById = Dictionary(zip(ids, ids.indices), uniquingKeysWith: { first, _ in first })
+    }
+}
+
 @MainActor
 final class LibraryBrowseModel: ObservableObject {
     @Published private(set) var state: TvLibraryBrowseState
+    private(set) var grid: LibraryGridItems
     private let presenter: TvLibraryBrowsePresenter
     private var handle: WatchHandle?
 
@@ -13,9 +26,14 @@ final class LibraryBrowseModel: ObservableObject {
         let presenter = demo?.presenters.libraryBrowsePresenter(library: library)
             ?? TvosEntry.shared.libraryBrowsePresenter(session: session, library: library)
         self.presenter = presenter
-        self.state = presenter.state.value as! TvLibraryBrowseState
+        let initial = presenter.state.value as! TvLibraryBrowseState
+        self.state = initial
+        self.grid = LibraryGridItems(initial.items)
         self.handle = presenter.watchState { [weak self] state in
-            self?.state = state
+            guard let self else { return }
+            let cards = state.items
+            if cards != grid.cards { grid = LibraryGridItems(cards) }
+            self.state = state
         }
     }
 

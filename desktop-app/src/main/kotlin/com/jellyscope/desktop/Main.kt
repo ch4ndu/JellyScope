@@ -45,7 +45,6 @@ import com.jellyscope.ui.platform.PlayerKeyCommandBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
 import org.koin.dsl.module
 import java.awt.AWTEvent
@@ -59,15 +58,14 @@ import java.awt.event.WindowEvent
 import java.awt.image.BufferedImage
 import java.net.URI
 
-private var koinStarted = false
-
 fun main() {
     val detailDeepLinkOwner = DesktopDetailDeepLinkOwner(desktopInitialDetailItemId())
     installDesktopDetailDeepLinkHandler { itemId ->
         detailDeepLinkOwner.publish(itemId)
     }
+    val downloads = startDesktopServices()
+    val initialPlaybackItemId = desktopInitialPlaybackItemId()
     application {
-        ensureKoin()
         val initialDetailEvent by detailDeepLinkOwner.event.collectAsState()
         val windowState = rememberWindowState()
         val playerKeyCommandBridge = remember { PlayerKeyCommandBridge() }
@@ -97,7 +95,7 @@ fun main() {
 
         Window(
             onCloseRequest = {
-                shutdownDesktopDownloads()
+                runCatching { downloads.stop() }
                 exitApplication()
             },
             onPreviewKeyEvent = { event -> playerKeyCommandBridge.handler?.invoke(event) ?: false },
@@ -212,7 +210,7 @@ fun main() {
                     initialServerUrl = DesktopDeveloperConfig.SERVER_URL.ifBlank { null },
                     prefillUsername = DesktopDeveloperConfig.USERNAME,
                     prefillPassword = DesktopDeveloperConfig.PASSWORD,
-                    initialPlaybackItemId = desktopInitialPlaybackItemId(),
+                    initialPlaybackItemId = initialPlaybackItemId,
                     initialDetailEvent = initialDetailEvent,
                     onInitialDetailEventConsumed = detailDeepLinkOwner::acknowledge,
                     onDetailNavigationBoundaryChanged = detailDeepLinkOwner::updateBoundary,
@@ -222,8 +220,8 @@ fun main() {
     }
 }
 
-private fun ensureKoin() {
-    if (!koinStarted) {
+private fun startDesktopServices(): DownloadLifecycleHost {
+    val koin =
         startKoin {
             modules(
                 desktopCoreModule(
@@ -239,45 +237,41 @@ private fun ensureKoin() {
                 },
                 sharedUiModule,
             )
-        }
-        val koin = GlobalContext.get()
-        // Freeze the process mpv runtime from the saved choice before any other startup work.
-        val mpvPresentation = koin.get<DesktopMpvPresentationStore>().state.value
-        val preferenceStore = koin.get<LogCollectionPreferenceStore>()
-        val applicationScope = koin.get<CoroutineScope>()
-        configureApplicationLogWriters(
-            diagnosticsWriter = koin.get<LogBufferStore>().logWriter,
-            preferenceStore = preferenceStore,
-            applicationScope = applicationScope,
-            isDebugBuild = System.getProperty(DESKTOP_DEBUG_PROPERTY) == "true",
-        )
-        diagnosticLogger(DiagnosticTag.MpvPlayerController).i {
-            "stage=nativeplayer event=runtime-selection platform=desktop backend=mpv " +
-                "surface=${mpvPresentation.active.name.lowercase()} " +
-                "state=${mpvPresentation.selected.name.lowercase()} " +
-                "result=${mpvPresentation.availability.name.lowercase()}"
-        }
-        consumePreviousRunFailure(
-            store = koin.get<PreviousRunFailureStore>(),
-            preferenceStore = preferenceStore,
-            logBufferStore = koin.get<LogBufferStore>(),
-        )
-        installPreviousRunFailureHandler(
-            store = koin.get<PreviousRunFailureStore>(),
-            platform = PreviousRunFailurePlatform.Desktop,
-        )
-        koin.get<DownloadLifecycleHost>().start()
-        DesktopPlaybackProbe.setPreferenceEnabled(preferenceStore.enabled.value)
-        applicationScope.launch {
-            preferenceStore.enabled.collect(DesktopPlaybackProbe::setPreferenceEnabled)
-        }
-        koinStarted = true
+        }.koin
+    // The eager store freezes the saved mpv runtime before any native probe or player.
+    val mpvPresentation = koin.get<DesktopMpvPresentationStore>().state.value
+    val preferenceStore = koin.get<LogCollectionPreferenceStore>()
+    val applicationScope = koin.get<CoroutineScope>()
+    val logBufferStore = koin.get<LogBufferStore>()
+    configureApplicationLogWriters(
+        diagnosticsWriter = logBufferStore.logWriter,
+        preferenceStore = preferenceStore,
+        applicationScope = applicationScope,
+        isDebugBuild = System.getProperty(DESKTOP_DEBUG_PROPERTY) == "true",
+    )
+    diagnosticLogger(DiagnosticTag.MpvPlayerController).i {
+        "stage=nativeplayer event=runtime-selection platform=desktop backend=mpv " +
+            "surface=${mpvPresentation.active.name.lowercase()} " +
+            "state=${mpvPresentation.selected.name.lowercase()} " +
+            "result=${mpvPresentation.availability.name.lowercase()}"
     }
-}
-
-private fun shutdownDesktopDownloads() {
-    if (!koinStarted) return
-    runCatching { GlobalContext.get().get<DownloadLifecycleHost>().stop() }
+    val failureStore = koin.get<PreviousRunFailureStore>()
+    consumePreviousRunFailure(
+        store = failureStore,
+        preferenceStore = preferenceStore,
+        logBufferStore = logBufferStore,
+    )
+    installPreviousRunFailureHandler(
+        store = failureStore,
+        platform = PreviousRunFailurePlatform.Desktop,
+    )
+    val downloads = koin.get<DownloadLifecycleHost>()
+    downloads.start()
+    DesktopPlaybackProbe.setPreferenceEnabled(preferenceStore.enabled.value)
+    applicationScope.launch {
+        preferenceStore.enabled.collect(DesktopPlaybackProbe::setPreferenceEnabled)
+    }
+    return downloads
 }
 
 private fun desktopVersionName(): String =

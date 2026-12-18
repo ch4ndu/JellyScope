@@ -62,7 +62,6 @@ import com.jellyscope.ui.screen.collection.CollectionUiState
 import com.jellyscope.ui.screen.collection.CollectionViewModel
 import com.jellyscope.ui.screen.detail.requestFocusSafely
 import com.jellyscope.ui.theme.LocalJellyfinPalette
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.core.parameter.parametersOf
@@ -131,16 +130,11 @@ private fun TvCollectionContent(
     modifier: Modifier = Modifier,
 ) {
     var focusedItem by remember { mutableStateOf<MediaCardUi?>(null) }
-    var heroItem by remember { mutableStateOf<MediaCardUi?>(null) }
-    LaunchedEffect(focusedItem) {
-        val target = focusedItem ?: return@LaunchedEffect
-        if (heroItem != null && heroItem?.id != target.id) delay(HERO_SETTLE_MS)
-        heroItem = target
-    }
     val heroVisible = showGridHero && state.items.isNotEmpty()
+    val heroItem = if (heroVisible) rememberSettledHeroCard(focusedItem)?.first else null
     val ambientState =
         rememberTvHeroAmbientState(
-            item = heroItem.takeIf { heroVisible },
+            item = heroItem,
             surface = TvHeroAmbientSurface.Collection,
             accountKey = "${session.serverId}|${session.userId}",
         )
@@ -297,9 +291,16 @@ private fun TvCollectionBody(
                     revealComposedTargets = constrainedByHero,
                     onLoadMore = onLoadMore,
                 )
+
+            fun focusedItemIndex(): Int {
+                val id = lastFocusedItemId ?: return -1
+                val index = coordinator.activePath?.fallbackIndex ?: -1
+                return if (items.getOrNull(index)?.id == id) index else items.indexOfFirst { it.id == id }
+            }
+
             LaunchedEffect(constrainedByHero) {
                 if (gridHasFocus) {
-                    val index = items.indexOfFirst { it.id == lastFocusedItemId }
+                    val index = focusedItemIndex()
                     if (index >= 0) focusNav.requestFocus(index)
                 }
             }
@@ -392,11 +393,8 @@ private fun TvCollectionBody(
                                 ) {
                                     return@onPreviewKeyEvent focusNav.onPreviewKeyEvent(event)
                                 }
-                                val focusedIndex =
-                                    lastFocusedItemId
-                                        ?.let { id -> items.indexOfFirst { item -> item.id == id } }
-                                        ?.takeIf { index -> index >= 0 }
-                                        ?: return@onPreviewKeyEvent focusNav.onPreviewKeyEvent(event)
+                                val focusedIndex = focusedItemIndex()
+                                if (focusedIndex < 0) return@onPreviewKeyEvent focusNav.onPreviewKeyEvent(event)
                                 val columns = columnCount.coerceAtLeast(1)
                                 val atEdge =
                                     if (event.key == Key.DirectionDown) {

@@ -65,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -183,7 +184,7 @@ internal fun KidsWatchContent(
     onRetryOffline: () -> Unit,
     onOpenDownloads: () -> Unit,
     onPictureInPictureModeChanged: (Boolean) -> Unit,
-    playerSourceBounds: Rect?,
+    playerSourceBounds: State<Rect?>,
     onPlayerSourceBoundsChanged: (Rect?) -> Unit,
     modifier: Modifier = Modifier,
     minimized: Boolean = false,
@@ -231,15 +232,13 @@ internal fun KidsWatchContent(
             )
         }
 
-    fun closePlayer() = onBack()
-
     fun handleBack() {
         val picker = content?.pickerVisible ?: PlayerPicker.None
         when {
             picker.parentPicker() != PlayerPicker.None -> onShowPicker(picker.parentPicker())
             picker != PlayerPicker.None -> onHidePicker()
             fullscreenToggle.isFullscreen -> fullscreenToggle.exitFullscreen()
-            else -> closePlayer()
+            else -> onBack()
         }
     }
 
@@ -261,8 +260,8 @@ internal fun KidsWatchContent(
         commandCallbacks = commandCallbacks,
         isFullscreen = fullscreenToggle.isFullscreen,
         onPictureInPictureModeChanged = onPictureInPictureModeChanged,
-        onCloseFromPictureInPicture = ::closePlayer,
-        onBackgrounded = ::closePlayer,
+        onCloseFromPictureInPicture = onBack,
+        onBackgrounded = onBack,
     )
     PlayerNowPlayingEffects(
         controller = controller,
@@ -530,7 +529,7 @@ internal fun KidsWatchContent(
                             PlayerError(
                                 retryable = state.retryable,
                                 error = state.error,
-                                onBack = ::closePlayer,
+                                onBack = onBack,
                                 onRetry = onRetry,
                                 modifier = Modifier.align(Alignment.Center),
                             )
@@ -543,7 +542,7 @@ internal fun KidsWatchContent(
                             showPlaybackControl = content != null,
                             pendingSeekPlayWhenReady = content?.pendingSeekPlayWhenReady,
                             onRestore = onRestore,
-                            onClose = ::closePlayer,
+                            onClose = onBack,
                             onPlay = onPlay,
                             onPause = onPause,
                             onReplay = onReplay,

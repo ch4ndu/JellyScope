@@ -470,6 +470,7 @@
     <string name="tv_quality_with_tier">%1$s %2$s</string>
     <string name="tv_quality_bitrate_detail">%1$s Mbps (%2$s)</string>
     <string name="tv_gb_per_hour">about %1$.1f GB per hour</string>
+    <string name="tv_queue_item_position">Queue item %1$d</string>
     <string name="tv_up_next">Up Next</string>
     <string name="tv_up_next_title">Up Next: %1$s</string>
     <string name="tv_up_next_countdown">Playing in %1$d</string>

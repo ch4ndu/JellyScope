@@ -179,6 +179,9 @@ no cards are visible. Failed requests retry their unconsumed offset.
   presenter/ViewModel boundaries. Episode detail keeps its separate Next Up
   then Similar sequence; Series detail intentionally flattens its related
   groups into one Related shelf. There is no related-source Director job.
+- Shared Series detail loads Related independently. Seasons and episodes can
+  become usable while Related is pending. A late result may update only the
+  matching series load.
 - General Home, TV Home, the Fire TV Watch Next provider, and the generic Next
   Up ribbon request `enableResumable=false` because those surfaces already own
   or merge Continue Watching. Series-detail and other series-scoped Next Up
@@ -207,7 +210,9 @@ Build image URLs from current server settings and item IDs where practical.
   repopulate a cache after a transition. Full logout clears runtime stores;
   account transitions clear the retired account and server-wide state only when
   the final account for that server is removed.
-- Returning to Discover refreshes all five sections through the account lease.
+- On the first Discover resume, skip a section's extra request only if its
+  initial load fetched fresh data. Refresh cached or unconfirmed results.
+  Returning to Discover refreshes all five sections through the account lease.
   A failed refresh keeps the last successful result. The related-title cache
   retains the 64 most recently used successful entries across accounts.
 - Native tvOS artwork snapshots a cache generation with its request context.

@@ -80,6 +80,8 @@ internal fun TvUpNextCard(
             tickMs = UP_NEXT_COUNTDOWN_TICK_MS,
             onAutoAdvance = { onPlayNext(true, autoplayPolicy.countdownKey.playbackGeneration) },
         ) ?: 0L
+    val title = upNext.title.ifBlank { stringResource(R.string.tv_queue_item_position, upNext.index + 1) }
+    val upNextTitle = stringResource(R.string.tv_up_next_title, title)
     val imageDecode =
         rememberCardImageDecode(
             width = TvDimens.playerFloatingPanelPosterWidth,
@@ -132,12 +134,7 @@ internal fun TvUpNextCard(
             verticalArrangement = Arrangement.spacedBy(TvDimens.playerFloatingPanelGap),
         ) {
             TvText(
-                text =
-                    if (stillWatchingPrompt) {
-                        stringResource(R.string.tv_still_watching_title)
-                    } else {
-                        stringResource(R.string.tv_up_next_title, upNext.title)
-                    },
+                text = if (stillWatchingPrompt) stringResource(R.string.tv_still_watching_title) else upNextTitle,
                 style = TvPlayerQueueTitleStyle,
                 maxLines = 2,
             )
@@ -158,7 +155,7 @@ internal fun TvUpNextCard(
                 )
             } else {
                 TvText(
-                    text = stringResource(R.string.tv_up_next_title, upNext.title),
+                    text = upNextTitle,
                     style = TvSecondaryStyle,
                     maxLines = 2,
                 )
@@ -259,6 +256,7 @@ internal fun TvQueueRibbon(
                 TvQueueEpisodeCard(
                     session = session,
                     item = item,
+                    position = index + 1,
                     current = index == playlist.currentIndex,
                     focusRequester = ribbonRequester.takeIf { index == playlist.currentIndex },
                     onClick = { onPlayQueueItem(index) },
@@ -272,6 +270,7 @@ internal fun TvQueueRibbon(
 private fun TvQueueEpisodeCard(
     session: Session,
     item: QueueItemUi,
+    position: Int,
     current: Boolean,
     focusRequester: FocusRequester?,
     onClick: () -> Unit,
@@ -289,7 +288,7 @@ private fun TvQueueEpisodeCard(
                 .width(TvDimens.seasonEpisodeCardWidth.tileScaled())
                 .height(TvDimens.seasonEpisodeCardHeight.tileScaled())
                 .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier),
-        contentDescription = item.title,
+        contentDescription = item.title.ifBlank { stringResource(R.string.tv_queue_item_position, position) },
         focusedScale = 1.06f,
         backgroundColor = LocalJellyfinPalette.current.surfaceRaised,
         focusedBackgroundColor = LocalJellyfinPalette.current.surfaceRaised,

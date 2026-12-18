@@ -58,7 +58,7 @@ struct SettingsFormView: View {
             if session.enableContentDownloading {
                 Section("Downloads") {
                     NavigationLink("Download Storage") {
-                        DownloadSettingsView(session: session)
+                        StandaloneDownloadSettingsView(session: session)
                     }
                 }
             }

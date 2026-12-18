@@ -31,6 +31,7 @@ import com.jellyscope.core.domain.model.WatchedFilter
 import com.jellyscope.core.domain.model.accountIdentity
 import com.jellyscope.core.domain.model.isAvailableFor
 import com.jellyscope.core.domain.playback.PlaybackInfo
+import com.jellyscope.core.domain.usecase.DiscoveryLoad
 
 internal class DemoMediaRepository(
     private val visit: DemoSession,
@@ -38,6 +39,8 @@ internal class DemoMediaRepository(
     private val library: DemoLibrary,
 ) : MediaRepository {
     private fun <T : Any> read(block: () -> T): Result<T> = runCatching { checkNotNull(visit.whileOpen(block)) }
+
+    private fun <T> Result<T>.asFreshLoad() = map { DiscoveryLoad(it, isFresh = true) }
 
     private fun item(id: String) = library.detail(id, visit.favoriteIds.value).item
 
@@ -101,6 +104,8 @@ internal class DemoMediaRepository(
     ) = read { library.episodeIds(seriesId, seasonId).map(::item) }
 
     override suspend fun getUpcomingEpisodes(forceRefresh: Boolean) = read { items(shelf(DemoSection.Discover, "upcoming")) }
+
+    override suspend fun getUpcomingEpisodesWithFreshness(forceRefresh: Boolean) = getUpcomingEpisodes(forceRefresh).asFreshLoad()
 
     private fun libraryLinks(parentId: String?): List<CatalogLink> {
         val sections = if (parentId.isNullOrBlank()) library.sections.values else listOf(library.sections.getValue(parentId))
@@ -182,10 +187,20 @@ internal class DemoMediaRepository(
         forceRefresh: Boolean,
     ) = read { facets("genres", parentId) }
 
+    override suspend fun getGenresWithFreshness(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ) = getGenres(parentId, forceRefresh).asFreshLoad()
+
     override suspend fun getStudios(
         parentId: String?,
         forceRefresh: Boolean,
     ) = read { facets("studios", parentId) }
+
+    override suspend fun getStudiosWithFreshness(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ) = getStudios(parentId, forceRefresh).asFreshLoad()
 
     override suspend fun getLibraryFilters(parentId: String?) =
         read {
@@ -200,6 +215,11 @@ internal class DemoMediaRepository(
         parentId: String?,
         forceRefresh: Boolean,
     ) = read { facets("collections", parentId).mapNotNull { it.id?.let(::item) } }
+
+    override suspend fun getCollectionsWithFreshness(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ) = getCollections(parentId, forceRefresh).asFreshLoad()
 
     override suspend fun getCollectionItems(
         collectionId: String,
@@ -241,6 +261,8 @@ internal class DemoMediaRepository(
                 items = items(group?.links("title_ids").orEmpty()),
             )
         }
+
+    override suspend fun getSuggestionsWithFreshness(forceRefresh: Boolean) = getSuggestions(forceRefresh).asFreshLoad()
 
     override suspend fun getItemsByIds(ids: List<String>) = read { ids.filter { catalog.entries[it]?.canFavorite == true }.map(::item) }
 

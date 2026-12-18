@@ -77,6 +77,10 @@ fun DetailScreen(
         searchVisible = false
     }
 
+    DetailRefreshEffect(viewModel, refreshOnEntry = detail != null) {
+        viewModel.accept(DetailIntent.Refresh)
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         val sourceId = detail?.playAction?.mediaSourceId
         val subtitleActions =

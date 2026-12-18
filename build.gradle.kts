@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import com.android.build.api.variant.ApplicationAndroidComponentsExtension
 import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application) apply false
+    alias(libs.plugins.android.test) apply false
     alias(libs.plugins.android.library) apply false
     alias(libs.plugins.android.kotlin.multiplatform.library) apply false
     alias(libs.plugins.compose.multiplatform) apply false
@@ -12,6 +14,40 @@ plugins {
     alias(libs.plugins.kotlin.plugin.compose) apply false
     alias(libs.plugins.kotlin.plugin.serialization) apply false
     alias(libs.plugins.ktlint)
+}
+
+val benchmarkHost = providers.gradleProperty("jellyscopeBenchmark").orNull
+val benchmarkProjectPath =
+    when (benchmarkHost) {
+        null -> null
+        "mobile" -> ":android-app"
+        "tv" -> ":android-tv-app"
+        "launcher" -> ":android-launcher-app"
+        else -> error("jellyscopeBenchmark must be mobile, tv or launcher")
+    }
+
+if (benchmarkProjectPath != null) {
+    extra["benchmarkProjectPath"] = benchmarkProjectPath
+    project(benchmarkProjectPath) {
+        plugins.withId("com.android.application") {
+            // Copy the fully configured release variant, including its shrinker rules.
+            extensions.getByType<ApplicationAndroidComponentsExtension>().finalizeDsl { app ->
+                app.buildTypes.create("benchmark") {
+                    initWith(app.buildTypes.getByName("release"))
+                    applicationIdSuffix = ".benchmark.$benchmarkHost"
+                    signingConfig = app.signingConfigs.getByName("debug")
+                    isDebuggable = false
+                    isProfileable = true
+                    matchingFallbacks += "release"
+                }
+                if (benchmarkHost == "launcher") {
+                    app.sourceSets.getByName("benchmark").manifest.srcFile(
+                        rootProject.file("android-benchmark/launcher/AndroidManifest.xml"),
+                    )
+                }
+            }
+        }
+    }
 }
 
 val developerPropertyKeys =
@@ -50,7 +86,7 @@ fun loadDeveloperProperties(
 val developerPropertiesEnabled =
     providers.provider {
         val forceDisableValue = providers.environmentVariable("JELLYSCOPE_FORCE_DISABLE_DEVELOPER_PROPERTIES").orNull
-        if (isDeveloperPropertiesDisabledByEnvironment(forceDisableValue)) {
+        if (benchmarkHost != null || isDeveloperPropertiesDisabledByEnvironment(forceDisableValue)) {
             false
         } else {
             developerPropertiesAreEnabled(

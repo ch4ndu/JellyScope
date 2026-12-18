@@ -49,14 +49,14 @@ internal class TvFocusScopeNode internal constructor(
     // Missing children may fall back. Attached children that reject entry should be retried.
     fun requestChild(key: String): Boolean? = children[key]?.requestFocusSafely()
 
-    fun requestEntry(fallbackKeys: List<String>): Boolean {
+    fun requestEntry(fallbackKeys: Iterable<String>): Boolean {
         val remembered = coordinator.activeMemory.childFor(scopeKey)
-        val candidates =
-            buildList {
-                remembered?.let(::add)
-                fallbackKeys.forEach { key -> if (key !in this) add(key) }
-            }
-        return candidates.any { key -> children[key]?.requestFocusSafely() == true }
+        if (remembered != null && requestChild(remembered) == true) return true
+        val attempted = HashSet<String>()
+        for (key in fallbackKeys) {
+            if (key != remembered && attempted.add(key) && requestChild(key) == true) return true
+        }
+        return false
     }
 
     fun restoreRequest(): FocusRestoreRequest? =
@@ -76,12 +76,6 @@ internal class TvFocusScopeNode internal constructor(
         revealCentered: suspend (lazySlotIndex: Int) -> Unit,
         retries: Int = 6,
     ): Boolean {
-        val restoreKind =
-            coordinator.readyRestore
-                ?.takeIf { restore -> restore.path.scopes == scopes }
-                ?.path
-                ?.targetKind
-                ?: TvFocusTargetKind.Item
         val target = resolveFocusRestoreTarget(request, semanticKeys)
         val targetKey =
             when (target) {
@@ -95,32 +89,39 @@ internal class TvFocusScopeNode internal constructor(
                 is FocusRestoreTarget.Fallback -> target.semanticIndex
                 FocusRestoreTarget.Deferred, FocusRestoreTarget.Unavailable -> return false
             }
-        var focused = false
+        return restoreChild(targetKey, semanticIndex, retries) { revealCentered(lazySlotIndex(semanticIndex)) }
+    }
+
+    suspend fun restoreChild(
+        targetKey: String,
+        semanticIndex: Int,
+        retries: Int = 6,
+        isCurrent: () -> Boolean = { true },
+        reveal: suspend () -> Unit,
+    ): Boolean {
+        if (!isCurrent()) return false
+        val restoreKind =
+            coordinator.readyRestore
+                ?.takeIf { restore -> restore.path.scopes == scopes }
+                ?.path
+                ?.targetKind
+                ?: TvFocusTargetKind.Item
         restoreHandoffActive = true
         try {
-            children[targetKey]?.let { requester ->
-                if (requester.requestFocusSafely()) {
-                    focused = true
-                }
-            }
+            var focused = requestChild(targetKey) == true
             if (!focused) {
-                revealCentered(lazySlotIndex(semanticIndex))
-                repeat(retries) {
-                    if (!focused) {
-                        delay(RESTORE_RETRY_FRAME_MS)
-                        children[targetKey]?.let { requester ->
-                            if (requester.requestFocusSafely()) {
-                                focused = true
-                            }
-                        }
-                    }
+                reveal()
+                for (attempt in 0 until retries) {
+                    delay(RESTORE_RETRY_FRAME_MS)
+                    if (!isCurrent()) return false
+                    focused = requestChild(targetKey) == true
+                    if (focused) break
                 }
             }
-            if (focused) {
-                onChildFocused(targetKey, restoreKind, semanticIndex)
-                delay(RESTORE_RETRY_FRAME_MS)
-            }
-            return focused
+            if (!focused) return false
+            onChildFocused(targetKey, restoreKind, semanticIndex)
+            delay(RESTORE_RETRY_FRAME_MS)
+            return true
         } finally {
             restoreHandoffActive = false
         }
@@ -184,11 +185,13 @@ internal fun TvFocusScopeNode.rememberChildRequester(
 
 internal fun Modifier.tvFocusScope(
     node: TvFocusScopeNode,
-    fallbackKeys: () -> List<String>,
-): Modifier =
-    this
+    fallbackKeys: () -> Iterable<String>,
+): Modifier {
+    val candidates = Iterable { fallbackKeys().iterator() }
+    return this
         .focusRequester(node.entryRequester)
-        .focusProperties { onEnter = { node.requestEntry(fallbackKeys()) } }
+        .focusProperties { onEnter = { node.requestEntry(candidates) } }
         .focusGroup()
+}
 
 private fun FocusRequester.requestFocusSafely(): Boolean = runCatching { requestFocus() }.getOrDefault(false)

@@ -119,6 +119,21 @@ when mobile and TV release credentials are present.
 See [build and install](engineering/launcher.md#build-and-install) and
 [device verification](engineering/launcher-verification.md).
 
+## Android UI benchmarks
+
+Choose `mobile`, `tv` or `launcher` on an unlocked, English-language physical
+device (API 29+). Start signed out. Use a portrait phone for mobile and keep
+network conditions consistent for demo artwork.
+
+```bash
+ANDROID_SERIAL=DEVICE_SERIAL ./gradlew -PjellyscopeBenchmark=mobile :android-benchmark:connectedBenchmarkAndroidTest
+```
+
+The command installs an isolated, minified build without developer credentials.
+Five iterations with full compilation measure cold initial display and frame
+timing during demo scrolling, TV card navigation or Launcher rail movement.
+Find JSON and traces under `android-benchmark/build/outputs/connected_android_test_additional_output/`.
+
 ## Desktop (JVM)
 
 Development:

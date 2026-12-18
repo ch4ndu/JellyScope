@@ -29,6 +29,7 @@ struct PersonView: View {
 
                     PersonMediaGrid(
                         state: model.state,
+                        media: model.media,
                         scrollProxy: proxy,
                         onRetry: model.retry,
                         onLoadMore: model.loadMoreIfNeeded,

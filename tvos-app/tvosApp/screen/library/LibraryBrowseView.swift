@@ -21,6 +21,7 @@ struct LibraryBrowseView: View {
             controls
             LibraryGridView(
                 state: model.state,
+                grid: model.grid,
                 onRetry: model.retry,
                 onLoadMore: model.loadMoreIfNeeded,
                 onPlay: onPlay

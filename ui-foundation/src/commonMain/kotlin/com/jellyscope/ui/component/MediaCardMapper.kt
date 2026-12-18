@@ -16,7 +16,18 @@ fun MediaItem.toMediaCardUi(
     imageUrlBuilder: JellyfinImageUrlBuilder,
 ): MediaCardUi {
     val progress = playedPercentage?.toFloat()?.div(100f)?.coerceIn(0f, 1f)
-    val primaryTag = imageRefs.primaryTag
+    val primaryRef =
+        imageRefs.primaryTag?.let { tag ->
+            MediaImageRef(session.serverUrl, id, JellyfinImageType.Primary, tag)
+        }
+    val backdropRef =
+        selectJellyfinHeroArtwork(imageRefs.backdropTag, imageRefs.primaryTag)?.let { artwork ->
+            if (artwork.type == JellyfinImageType.Primary) {
+                primaryRef
+            } else {
+                MediaImageRef(session.serverUrl, id, artwork.type, artwork.tag)
+            }
+        }
     val year = productionYear?.toString() ?: dateCreated?.toString()?.take(4)
     val genresLine = genres.takeIf { values -> values.isNotEmpty() }?.joinToString(", ")
     val subtitle = subtitle()
@@ -53,38 +64,10 @@ fun MediaItem.toMediaCardUi(
         watched = played,
         isFavorite = isFavorite,
         unplayedCount = unplayedItemCount,
-        imageUrl =
-            primaryTag?.let { tag ->
-                imageUrlBuilder.build(
-                    serverUrl = session.serverUrl,
-                    itemId = id,
-                    type = JellyfinImageType.Primary,
-                    tag = tag,
-                    maxWidth = MEDIA_CARD_PRIMARY_MAX_WIDTH,
-                )
-            },
-        // The same image as the URL above, unresolved. Cards rebuild it at the
-        // width they are actually going to decode at; the fixed-width URL stays as
-        // the fallback for anything that has not adopted the descriptor.
-        imageRef =
-            primaryTag?.let { tag ->
-                MediaImageRef(
-                    serverUrl = session.serverUrl,
-                    itemId = id,
-                    type = JellyfinImageType.Primary,
-                    tag = tag,
-                )
-            },
-        backdropUrl =
-            selectJellyfinHeroArtwork(imageRefs.backdropTag, primaryTag)?.let { artwork ->
-                imageUrlBuilder.build(
-                    serverUrl = session.serverUrl,
-                    itemId = id,
-                    type = artwork.type,
-                    tag = artwork.tag,
-                    maxWidth = MEDIA_CARD_BACKDROP_MAX_WIDTH,
-                )
-            },
+        imageUrl = primaryRef?.url(imageUrlBuilder, maxWidth = MEDIA_CARD_PRIMARY_MAX_WIDTH),
+        imageRef = primaryRef,
+        backdropUrl = backdropRef?.url(imageUrlBuilder, maxWidth = MEDIA_CARD_BACKDROP_MAX_WIDTH),
+        backdropRef = backdropRef,
         kind =
             when (kind) {
                 MediaKind.Movie -> MediaCardKind.Movie

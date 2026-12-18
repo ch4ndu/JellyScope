@@ -168,6 +168,22 @@ internal interface DownloadDao {
         userId: String,
     ): Flow<List<DownloadRecordEntity>>
 
+    @Query(
+        "SELECT * FROM download_records WHERE serverId = :serverId AND userId = :userId " +
+            "AND itemId = :itemId ORDER BY fifoSequence",
+    )
+    fun observeRecordsForItem(
+        serverId: String,
+        userId: String,
+        itemId: String,
+    ): Flow<List<DownloadRecordEntity>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM download_records WHERE serverId = :serverId AND userId = :userId)")
+    fun observeAccountRecordExistence(
+        serverId: String,
+        userId: String,
+    ): Flow<Boolean>
+
     @Query("SELECT * FROM download_records WHERE activeSlot = 'active' LIMIT 1")
     suspend fun activeRecord(): DownloadRecordEntity?
 

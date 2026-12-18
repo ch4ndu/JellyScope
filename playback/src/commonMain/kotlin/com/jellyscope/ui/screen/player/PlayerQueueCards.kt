@@ -37,6 +37,7 @@ import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.player_continue_watching
 import com.jellyscope.ui.generated.resources.player_dismiss
 import com.jellyscope.ui.generated.resources.player_play_now
+import com.jellyscope.ui.generated.resources.player_queue_item_position
 import com.jellyscope.ui.generated.resources.player_queue_now_playing
 import com.jellyscope.ui.generated.resources.player_shuffle_queue
 import com.jellyscope.ui.generated.resources.player_still_watching
@@ -73,7 +74,7 @@ internal fun QueueSection(
                 val nowPlaying = stringResource(Res.string.player_queue_now_playing)
                 PickerRow(
                     selected = selected,
-                    title = item.title,
+                    title = item.title.ifBlank { stringResource(Res.string.player_queue_item_position, index + 1) },
                     secondary =
                         queueSecondaryLabel(
                             seasonNumber = item.seasonNumber,
@@ -136,6 +137,7 @@ internal fun UpNextCard(
             onAutoAdvance = { onPlayNext(true, autoplayPolicy.countdownKey.playbackGeneration) },
         )
     val remainingSeconds = ((remainingMs ?: 0L) / 1_000L).coerceAtLeast(1L)
+    val title = upNext.title.ifBlank { stringResource(Res.string.player_queue_item_position, upNext.index + 1) }
 
     Surface(
         modifier = modifier.width(Dimensions.playerOverlayCardWidth),
@@ -159,7 +161,7 @@ internal fun UpNextCard(
                             session,
                             rememberCardImageDecode(Dimensions.playerOverlayCardWidth, CardImageAspect.Wide),
                         ),
-                    contentDescription = upNext.title,
+                    contentDescription = title,
                     contentScale = ContentScale.Crop,
                     modifier =
                         Modifier
@@ -169,7 +171,7 @@ internal fun UpNextCard(
                 )
             }
             Text(
-                text = upNext.title,
+                text = title,
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 2,

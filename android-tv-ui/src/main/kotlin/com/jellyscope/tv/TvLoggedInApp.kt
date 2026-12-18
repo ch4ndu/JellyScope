@@ -34,6 +34,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.tv.material3.DrawerValue
 import androidx.tv.material3.rememberDrawerState
 import com.jellyscope.core.domain.model.DownloadId
@@ -47,6 +48,7 @@ import com.jellyscope.core.domain.model.accountIdentity
 import com.jellyscope.core.domain.playback.SubtitleSelectionIntent
 import com.jellyscope.core.domain.usecase.GetItemDetailUseCase
 import com.jellyscope.core.domain.usecase.GetUserLibrariesUseCase
+import com.jellyscope.core.domain.usecase.LibraryShuffleQueue
 import com.jellyscope.core.domain.usecase.ObserveSessionStateUseCase
 import com.jellyscope.tv.ui.LocalDownloadArtworkLoader
 import com.jellyscope.tv.ui.LocalTvHostedRailController
@@ -88,6 +90,7 @@ import com.jellyscope.ui.screen.detail.LocalDetailInteractionMode
 import com.jellyscope.ui.screen.detail.requestFocusSafely
 import com.jellyscope.ui.screen.discover.DiscoverViewModel
 import com.jellyscope.ui.screen.downloads.DownloadRecordsStatus
+import com.jellyscope.ui.screen.downloads.DownloadUsageScope
 import com.jellyscope.ui.screen.downloads.DownloadsSectionKind
 import com.jellyscope.ui.screen.downloads.DownloadsViewModel
 import com.jellyscope.ui.screen.find.FindViewModel
@@ -144,7 +147,7 @@ fun TvLoggedInApp(
             koinViewModel<DownloadsViewModel>(
                 viewModelStoreOwner = topLevelViewModelStoreOwner,
                 key = tvTopLevelViewModelKey(session, "downloads"),
-                parameters = { parametersOf(session) },
+                parameters = { parametersOf(session, DownloadUsageScope.ResumedList) },
             )
         } else {
             null
@@ -159,6 +162,7 @@ fun TvLoggedInApp(
         }
     val accountIdentity = session.accountIdentity()
     val detailEntryStore = remember(accountIdentity, boundaryEpoch, online) { TvDetailEntryStore() }
+    val filteredLibraryStore = remember(accountIdentity, boundaryEpoch, online) { TvRouteViewModelStore<TvRouteEntryId>() }
     val seriesStore = remember(accountIdentity, boundaryEpoch, online) { TvRouteViewModelStore<String>() }
     val homeStateHolder = rememberSaveableStateHolder()
     val gridStateHolder = rememberSaveableStateHolder()
@@ -238,8 +242,18 @@ fun TvLoggedInApp(
     }
 
     val retainedSeries = remember(route, seriesItemId, routeHistory) { retainedSeriesIds(route, seriesItemId, routeHistory) }
+    val retainedFilteredLibraries =
+        remember(route, focusCoordinator.activeRouteEntryId, routeHistory) {
+            buildSet {
+                if (route == TvRoute.FilteredLibrary.name) add(focusCoordinator.activeRouteEntryId)
+                routeHistory.entries.forEach { entry ->
+                    if (entry.route == TvRoute.FilteredLibrary.name) add(entry.routeEntryId)
+                }
+            }
+        }
     SideEffect {
         seriesStore.updateRetainedEntries(retainedSeries)
+        filteredLibraryStore.updateRetainedEntries(retainedFilteredLibraries)
         detailEntryStore.updateRetainedEntries(
             retainedDetailEntryIds(
                 route = route,
@@ -255,6 +269,10 @@ fun TvLoggedInApp(
 
     DisposableEffect(detailEntryStore) {
         onDispose { detailEntryStore.clear() }
+    }
+
+    DisposableEffect(filteredLibraryStore) {
+        onDispose { filteredLibraryStore.clear() }
     }
 
     DisposableEffect(seriesStore) {
@@ -439,7 +457,8 @@ fun TvLoggedInApp(
                 .takeUnless { it is SubtitleSelectionIntent.LocalAsset }
                 ?.wireIndexOrNull()
         if (queue.isNotEmpty()) {
-            playerQueues += entryId to queue.toList()
+            val snapshot = if (queue is LibraryShuffleQueue) queue else queue.toList()
+            playerQueues += entryId to snapshot
         }
         playerRouteKey += 1
         route = TvRoute.Player.name
@@ -997,70 +1016,71 @@ fun TvLoggedInApp(
                         label = "tv-route",
                     )
                 }
-            LaunchedEffect(
-                pendingRailEntry,
-                routeTransition.currentState,
-                routeTransition.targetState,
-                routeTransition.isRunning,
-                activeContentRegistrationKey,
-                activeContentRightFocusAction,
-                activeContentRightFocusRequester,
-                railHasFocus,
-                railEnabled,
-                focusCoordinator.focusTrapActive,
-            ) {
-                val pending = pendingRailEntry ?: return@LaunchedEffect
-                if (!railEnabled ||
-                    !railHasFocus ||
-                    focusCoordinator.focusTrapActive ||
-                    pending.second != railInputGeneration ||
-                    pending.first != activeContentRegistrationKey
+            pendingRailEntry?.let { pending ->
+                LaunchedEffect(
+                    pending,
+                    routeTransition.currentState,
+                    routeTransition.targetState,
+                    routeTransition.isRunning,
+                    activeContentRegistrationKey,
+                    activeContentRightFocusAction,
+                    activeContentRightFocusRequester,
+                    railHasFocus,
+                    railEnabled,
+                    focusCoordinator.focusTrapActive,
                 ) {
-                    pendingRailEntry = null
-                    return@LaunchedEffect
-                }
-                if (routeTransition.isRunning ||
-                    routeTransition.currentState != routeTransition.targetState ||
-                    "${routeTransition.targetState.route}:${routeTransition.targetState.entryId.value}" != pending.first
-                ) {
-                    return@LaunchedEffect
-                }
-                val action = activeContentRightFocusAction
-                val requester = activeContentRightFocusRequester
-                if (action == null && requester == null) return@LaunchedEffect
-                requestTvFocusWithRetry {
-                    if (pendingRailEntry != pending ||
-                        railInputGeneration != pending.second ||
+                    if (pendingRailEntry != pending) return@LaunchedEffect
+                    if (!railEnabled ||
                         !railHasFocus ||
                         focusCoordinator.focusTrapActive ||
-                        activeContentRegistrationKey != pending.first
+                        pending.second != railInputGeneration ||
+                        pending.first != activeContentRegistrationKey
                     ) {
-                        true
-                    } else {
-                        val accepted = action?.invoke() ?: requester?.requestFocusSafely() ?: false
-                        if (accepted) {
-                            pendingRailEntry = null
-                            contentAutofocusSuppressed = false
+                        pendingRailEntry = null
+                        return@LaunchedEffect
+                    }
+                    if (routeTransition.isRunning ||
+                        routeTransition.currentState != routeTransition.targetState ||
+                        "${routeTransition.targetState.route}:${routeTransition.targetState.entryId.value}" != pending.first
+                    ) {
+                        return@LaunchedEffect
+                    }
+                    val action = activeContentRightFocusAction
+                    val requester = activeContentRightFocusRequester
+                    if (action == null && requester == null) return@LaunchedEffect
+                    requestTvFocusWithRetry {
+                        if (pendingRailEntry != pending ||
+                            railInputGeneration != pending.second ||
+                            !railHasFocus ||
+                            focusCoordinator.focusTrapActive ||
+                            activeContentRegistrationKey != pending.first
+                        ) {
+                            true
+                        } else {
+                            val accepted = action?.invoke() ?: requester?.requestFocusSafely() ?: false
+                            if (accepted) {
+                                pendingRailEntry = null
+                                contentAutofocusSuppressed = false
+                            }
+                            accepted
                         }
-                        accepted
                     }
                 }
             }
             val routeContent: @Composable () -> Unit = {
-                LaunchedEffect(
-                    routeTransition.targetState,
-                    routeTransition.isRunning,
-                    focusCoordinator.pendingRestore?.token,
-                ) {
-                    val restore = focusCoordinator.pendingRestore ?: return@LaunchedEffect
-                    if (restore.routeEntryId == routeTransition.targetState.entryId) {
-                        focusCoordinator.updateRestoreStatus(
-                            if (routeTransition.isRunning) {
-                                com.jellyscope.tv.ui.focus.TvFocusRestoreStatus.PendingTransition
-                            } else {
-                                com.jellyscope.tv.ui.focus.TvFocusRestoreStatus.PendingGroup
-                            },
-                        )
+                focusCoordinator.pendingRestore?.let { restore ->
+                    LaunchedEffect(routeTransition.targetState, routeTransition.isRunning, restore.token) {
+                        if (focusCoordinator.pendingRestore?.token == restore.token &&
+                            restore.routeEntryId == routeTransition.targetState.entryId
+                        ) {
+                            focusCoordinator.updateRestoreStatus(
+                                if (routeTransition.isRunning) {
+                                    com.jellyscope.tv.ui.focus.TvFocusRestoreStatus.PendingTransition
+                                } else {
+                                    com.jellyscope.tv.ui.focus.TvFocusRestoreStatus.PendingGroup
+                                },
+                            )
+                        }
                     }
                 }
                 routeTransition.AnimatedContent(
@@ -1346,8 +1366,12 @@ fun TvLoggedInApp(
                                                 tvRouteViewModel(
                                                     viewModelStoreOwner = topLevelViewModelStoreOwner,
                                                     key = tvTopLevelViewModelKey(session, "library-favorites"),
-                                                    parameters = { parametersOf(session, null, LibraryCollectionType.Other) },
-                                                    demo = { LibraryBrowseViewModel(it, null, LibraryCollectionType.Other) },
+                                                    parameters = {
+                                                        parametersOf(session, null, LibraryCollectionType.Other, favoritesFilters)
+                                                    },
+                                                    demo = {
+                                                        LibraryBrowseViewModel(it, null, LibraryCollectionType.Other, favoritesFilters)
+                                                    },
                                                 ),
                                         )
                                     }
@@ -1369,7 +1393,7 @@ fun TvLoggedInApp(
                                                 koinViewModel<DownloadsViewModel>(
                                                     viewModelStoreOwner = topLevelViewModelStoreOwner,
                                                     key = tvTopLevelViewModelKey(session, "downloads"),
-                                                    parameters = { parametersOf(session) },
+                                                    parameters = { parametersOf(session, DownloadUsageScope.ResumedList) },
                                                 ),
                                         )
                                     }
@@ -1399,7 +1423,7 @@ fun TvLoggedInApp(
                                                 koinViewModel<DownloadsViewModel>(
                                                     viewModelStoreOwner = topLevelViewModelStoreOwner,
                                                     key = tvTopLevelViewModelKey(session, "downloads"),
-                                                    parameters = { parametersOf(session) },
+                                                    parameters = { parametersOf(session, DownloadUsageScope.ResumedList) },
                                                 ),
                                         )
                                     }
@@ -1476,7 +1500,9 @@ fun TvLoggedInApp(
                                     )
                                 val key = "library-filter-${library.filterGenreId.orEmpty()}-${library.filterStudioId.orEmpty()}"
                                 libraryStateHolder.SaveableStateProvider(presentationStateKey) {
-                                    TvRouteScope(key = key) {
+                                    CompositionLocalProvider(
+                                        LocalViewModelStoreOwner provides filteredLibraryStore.renderedOwner(renderKey.entryId),
+                                    ) {
                                         TvLibraryScreen(
                                             session = session,
                                             parentId = library.parentId,

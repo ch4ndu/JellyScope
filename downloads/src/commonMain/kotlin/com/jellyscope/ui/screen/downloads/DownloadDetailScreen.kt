@@ -41,6 +41,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,7 +51,9 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.withResumed
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import com.jellyscope.core.domain.model.DownloadFailure
@@ -143,7 +146,7 @@ fun DownloadDetailScreen(
     bottomContentPadding: Dp = Dimensions.zero,
     viewModel: DownloadsViewModel =
         koinViewModel(
-            parameters = { parametersOf(session) },
+            parameters = { parametersOf(session, DownloadUsageScope.ResumedList) },
         ),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -154,9 +157,14 @@ fun DownloadDetailScreen(
         viewModel.accept(DownloadsIntent.WakeQueueOnScreenResume)
     }
 
-    val confirmedAbsent = state.confirmsAbsenceOf(downloadId)
-    LaunchedEffect(downloadId, confirmedAbsent) {
-        if (confirmedAbsent) onBack()
+    if (state.confirmsAbsenceOf(downloadId)) {
+        val owner = LocalLifecycleOwner.current
+        val currentOnBack by rememberUpdatedState(onBack)
+        LaunchedEffect(owner, viewModel, downloadId) {
+            owner.withResumed {
+                if (viewModel.state.value.confirmsAbsenceOf(downloadId)) currentOnBack()
+            }
+        }
     }
 
     if (state.recordsStatus != DownloadRecordsStatus.Ready || detail == null) {

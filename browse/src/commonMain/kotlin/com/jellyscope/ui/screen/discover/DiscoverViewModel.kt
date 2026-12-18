@@ -11,6 +11,7 @@ import com.jellyscope.core.domain.model.LibraryFacet
 import com.jellyscope.core.domain.model.MediaItem
 import com.jellyscope.core.domain.model.MediaSuggestions
 import com.jellyscope.core.domain.model.Session
+import com.jellyscope.core.domain.usecase.DiscoveryLoad
 import com.jellyscope.core.domain.usecase.GetCollectionsUseCase
 import com.jellyscope.core.domain.usecase.GetGenresUseCase
 import com.jellyscope.core.domain.usecase.GetStudiosUseCase
@@ -52,39 +53,40 @@ class DiscoverViewModel(
 
     private val _state = MutableStateFlow(DiscoverUiState())
     val state: StateFlow<DiscoverUiState> = _state.asStateFlow()
+    private var nextResume = Refresh.IfNeeded
     private val genres =
         SectionLoad(
             loading = DiscoverChange.Genres(DiscoverListState.Loading),
             error = DiscoverChange.Genres(DiscoverListState.Error()),
-            fetch = { forceRefresh -> getGenresUseCase(parentId, forceRefresh) },
+            fetch = { forceRefresh -> getGenresUseCase.withFreshness(parentId, forceRefresh) },
             onSuccess = { facets -> DiscoverChange.Genres(facets.toFacetState()) },
         )
     private val studios =
         SectionLoad(
             loading = DiscoverChange.Studios(DiscoverListState.Loading),
             error = DiscoverChange.Studios(DiscoverListState.Error()),
-            fetch = { forceRefresh -> getStudiosUseCase(parentId, forceRefresh) },
+            fetch = { forceRefresh -> getStudiosUseCase.withFreshness(parentId, forceRefresh) },
             onSuccess = { facets -> DiscoverChange.Studios(facets.toFacetState()) },
         )
     private val collections =
         SectionLoad(
             loading = DiscoverChange.Collections(DiscoverListState.Loading),
             error = DiscoverChange.Collections(DiscoverListState.Error()),
-            fetch = { forceRefresh -> getCollectionsUseCase(parentId, forceRefresh) },
+            fetch = { forceRefresh -> getCollectionsUseCase.withFreshness(parentId, forceRefresh) },
             onSuccess = { items -> DiscoverChange.Collections(items.toMediaCardState()) },
         )
     private val suggestions =
         SectionLoad(
             loading = DiscoverChange.Suggestions(DiscoverSuggestionsState.Loading),
             error = DiscoverChange.Suggestions(DiscoverSuggestionsState.Error()),
-            fetch = { forceRefresh -> getSuggestionsUseCase(forceRefresh) },
+            fetch = getSuggestionsUseCase::withFreshness,
             onSuccess = { suggestions -> DiscoverChange.Suggestions(suggestions.toUiState()) },
         )
     private val upcoming =
         SectionLoad(
             loading = DiscoverChange.Upcoming(DiscoverListState.Loading),
             error = DiscoverChange.Upcoming(DiscoverListState.Error()),
-            fetch = { forceRefresh -> getUpcomingEpisodesUseCase(forceRefresh) },
+            fetch = getUpcomingEpisodesUseCase::withFreshness,
             onSuccess = { items -> DiscoverChange.Upcoming(items.toMediaCardState()) },
         )
 
@@ -95,7 +97,12 @@ class DiscoverViewModel(
     fun accept(intent: DiscoverIntent) {
         when (intent) {
             DiscoverIntent.Retry -> loadAll()
-            DiscoverIntent.RefreshSilently -> loadAll(forceRefresh = true)
+            DiscoverIntent.Resumed -> {
+                val refresh = nextResume
+                nextResume = Refresh.Always
+                loadAll(refresh)
+            }
+            DiscoverIntent.RefreshSilently -> loadAll(Refresh.Always)
             DiscoverIntent.RetryGenres -> genres.load()
             DiscoverIntent.RetryStudios -> studios.load()
             DiscoverIntent.RetryCollections -> collections.load()
@@ -108,59 +115,68 @@ class DiscoverViewModel(
         loadAll()
     }
 
-    private fun loadAll(forceRefresh: Boolean = false) {
-        genres.load(forceRefresh)
-        studios.load(forceRefresh)
-        collections.load(forceRefresh)
-        suggestions.load(forceRefresh)
-        upcoming.load(forceRefresh)
+    private fun loadAll(refresh: Refresh? = null) {
+        genres.load(refresh)
+        studios.load(refresh)
+        collections.load(refresh)
+        suggestions.load(refresh)
+        upcoming.load(refresh)
+    }
+
+    private enum class Refresh {
+        IfNeeded,
+        Always,
+        ;
+
+        fun required(fresh: Boolean): Boolean = this == Always || !fresh
     }
 
     private inner class SectionLoad<T>(
         private val loading: DiscoverChange,
         private val error: DiscoverChange,
-        private val fetch: suspend (Boolean) -> Result<T>,
+        private val fetch: suspend (Boolean) -> Result<DiscoveryLoad<T>>,
         private val onSuccess: (T) -> DiscoverChange,
     ) {
         private var isLoading = false
-        private var refreshRequested = false
+        private var fresh = false
+        private var pendingRefresh: Refresh? = null
 
-        fun load(forceRefresh: Boolean = false) {
+        fun load(refresh: Refresh? = null) {
             if (isLoading) {
-                if (forceRefresh) refreshRequested = true
+                // A real return while the first load is pending must still force a refresh.
+                if (refresh == Refresh.Always || pendingRefresh == null) pendingRefresh = refresh
                 return
             }
+            if (refresh != null && !refresh.required(fresh)) return
             isLoading = true
-            refreshRequested = forceRefresh
-            if (!forceRefresh) reduce(loading)
+            pendingRefresh = null
+            if (refresh == null) reduce(loading)
             viewModelScope.launch {
                 try {
-                    loadOnce(forceRefresh)
-                    // The ordinary pass may have returned cached data. One fresh pass covers all overlapping resumes.
-                    if (!forceRefresh && refreshRequested) loadOnce(forceRefresh = true)
+                    fresh = loadOnce(forceRefresh = refresh != null)
+                    if (refresh == null && pendingRefresh?.required(fresh) == true) {
+                        fresh = loadOnce(forceRefresh = true)
+                    }
                 } finally {
                     isLoading = false
                 }
             }
         }
 
-        private suspend fun loadOnce(forceRefresh: Boolean) {
-            val change =
+        private suspend fun loadOnce(forceRefresh: Boolean): Boolean {
+            val (change, isFresh) =
                 withContext(workDispatcher) {
                     val result = fetchWithRetry { fetch(forceRefresh) }
                     result.fold(
-                        onSuccess = onSuccess,
-                        onFailure = { if (forceRefresh) null else error },
+                        onSuccess = { onSuccess(it.value) to it.isFresh },
+                        onFailure = { (if (forceRefresh) null else error) to false },
                     )
                 }
             change?.let(::reduce)
+            return isFresh
         }
     }
 
-    // Discover fans out several requests at once on entry; a single transient
-    // failure (a slow/blipped request) would otherwise strand the section on an
-    // error the user must manually retry. Retry once after a short delay so a
-    // blip self-heals; a persistent failure still surfaces the retryable error.
     private suspend fun <T> fetchWithRetry(block: suspend () -> Result<T>): Result<T> {
         val first = block()
         if (first.isSuccess) {

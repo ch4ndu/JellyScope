@@ -93,7 +93,9 @@ fun SettingsScreen(
     val logoutErrorMessage = stringResource(Res.string.settings_logout_error)
     val playbackTimelineExporter = rememberPlaybackTimelineExporter(viewModel)
 
-    OnResumeEffect({ viewModel.accept(SettingsIntent.RefreshDownloadUsage) })
+    if (session.enableContentDownloading) {
+        OnResumeEffect { viewModel.accept(SettingsIntent.RefreshDownloadUsage) }
+    }
 
     LaunchedEffect(viewModel, logoutErrorMessage, playbackTimelineExporter) {
         viewModel.events.collect { event ->

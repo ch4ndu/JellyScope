@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jellyscope.core.domain.model.DownloadRecord
 import com.jellyscope.core.domain.model.LocalSubtitleContext
@@ -57,6 +59,25 @@ import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
+
+@Composable
+internal fun DetailRefreshEffect(
+    viewModel: ViewModel,
+    refreshOnEntry: Boolean,
+    onRefresh: () -> Unit,
+) {
+    key(viewModel) {
+        // TV catches up on attachment. A navigation entry can resume after its first load finishes.
+        var refreshOnResume by remember { mutableStateOf(refreshOnEntry) }
+        OnResumeEffect {
+            if (refreshOnResume) {
+                onRefresh()
+            } else {
+                refreshOnResume = true
+            }
+        }
+    }
+}
 
 @Composable
 fun AdaptiveDetailScreen(
@@ -102,13 +123,9 @@ fun AdaptiveDetailScreen(
         searchVisible = false
     }
 
-    // Refresh the item (resume position / watched state) when the screen becomes
-    // active again after the player. Mobile: the nav entry resumes (ON_RESUME);
-    // TV: the route content is recomposed on return (LaunchedEffect). refresh()
-    // is a no-op until the first load has produced Content, so neither path
-    // double-loads on first entry. (#172)
-    OnResumeEffect({ viewModel.accept(DetailIntent.Refresh) })
-    LaunchedEffect(viewModel) { viewModel.accept(DetailIntent.Refresh) }
+    DetailRefreshEffect(viewModel, refreshOnEntry = contentDetail != null) {
+        viewModel.accept(DetailIntent.Refresh)
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         val detail = contentDetail

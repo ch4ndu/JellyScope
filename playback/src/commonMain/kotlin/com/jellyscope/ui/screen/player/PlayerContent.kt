@@ -38,6 +38,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -131,7 +132,7 @@ fun PlayerContent(
     onConfirmStillWatching: () -> Unit = {},
     onCycleResizeMode: () -> Unit = {},
     isInPictureInPicture: Boolean = false,
-    playerSourceBounds: Rect? = null,
+    playerSourceBounds: State<Rect?>? = null,
     onPlayerSourceBoundsChanged: (Rect?) -> Unit = {},
     onPictureInPictureModeChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -162,8 +163,6 @@ fun PlayerContent(
     var cursorVisible by remember { mutableStateOf(true) }
     var pointerScrubActive by remember { mutableStateOf(false) }
     var controlsScrollActive by remember { mutableStateOf(false) }
-    // Plain state avoids a layout-to-snapshot feedback loop.
-    val lastPublishedSourceBounds = remember { PlayerSourceBoundsHolder() }
     val holdSeekScope = rememberCoroutineScope()
     val currentOnSeekTo by rememberUpdatedState(onSeekTo)
     val currentPlaybackItemId by rememberUpdatedState(playbackItemId)
@@ -457,14 +456,7 @@ fun PlayerContent(
                         }
                     }.fillMaxSize()
                     .zIndex(PlayerOverlayLayer.VIDEO)
-                    .onGloballyPositioned { coordinates ->
-                        // Publish only changed bounds to avoid a layout feedback loop.
-                        val bounds = coordinates.boundsInWindow()
-                        if (bounds != lastPublishedSourceBounds.value) {
-                            lastPublishedSourceBounds.value = bounds
-                            onPlayerSourceBoundsChanged(bounds)
-                        }
-                    },
+                    .onGloballyPositioned { coordinates -> onPlayerSourceBoundsChanged(coordinates.boundsInWindow()) },
             resizeMode = content?.resizeMode ?: PlayerResizeMode.Fit,
             subtitleStyle = content?.subtitleStyle ?: SubtitleStyle(),
             subtitleClearanceActive = subtitleClearanceActive,
@@ -1020,11 +1012,6 @@ private fun PlayerControlsOverlay(
         modifier = modifier,
         content = content,
     )
-}
-
-/** Plain holder used to suppress unchanged layout publications. */
-private class PlayerSourceBoundsHolder {
-    var value: Rect? = null
 }
 
 internal const val PLAYER_LAYOUT_ANIMATION_MS = 250

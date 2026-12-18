@@ -19,14 +19,37 @@ import com.jellyscope.core.domain.model.DownloadSettings
 import com.jellyscope.core.domain.model.DownloadState
 import com.jellyscope.core.domain.model.DownloadUsage
 import com.jellyscope.core.domain.model.OfflineArtworkRole
+import com.jellyscope.core.domain.model.ownsActiveDownloadSlot
 import com.jellyscope.core.download.DownloadAttemptIdentity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+private val unchangedLeaseRevision = MutableStateFlow(0L).asStateFlow()
+
 /** Domain-facing download persistence. Transfer execution remains an internal coordinator concern. */
 interface DownloadRepository {
+    /** Conflated, identity-free invalidation for [isObservedArtifactLeased]. */
+    val leaseRevision: StateFlow<Long>
+        get() = unchangedLeaseRevision
+
     fun observeDownloads(accountIdentity: AccountIdentity): Flow<List<DownloadRecord>>
+
+    fun observeItemDownloads(
+        accountIdentity: AccountIdentity,
+        itemId: String,
+    ): Flow<List<DownloadRecord>> =
+        observeDownloads(accountIdentity)
+            .map { records ->
+                records.filter { it.businessKey.accountIdentity == accountIdentity && it.businessKey.itemId == itemId }
+            }.distinctUntilChanged()
+
+    fun observeUsageChanges(accountIdentity: AccountIdentity): Flow<Unit> = observeDownloads(accountIdentity).map { Unit }
 
     suspend fun getDownload(
         accountIdentity: AccountIdentity,
@@ -61,6 +84,15 @@ interface DownloadRepository {
         accountIdentity: AccountIdentity,
         downloadId: DownloadId,
     ): Boolean = false
+
+    /** A hint for an observed Completed row. [delete] revalidates ownership and guards the artifact. */
+    suspend fun isObservedArtifactLeased(
+        accountIdentity: AccountIdentity,
+        record: DownloadRecord,
+    ): Boolean =
+        record.businessKey.accountIdentity == accountIdentity &&
+            record.state == DownloadState.Completed &&
+            isArtifactLeased(accountIdentity, record.downloadId)
 
     suspend fun getDownloadSettings(): DownloadSettings
 
@@ -135,6 +167,13 @@ internal class DownloadRemovalMutex {
 /** Internal generation-checked surface used by the one application-scoped queue coordinator. */
 internal interface DownloadQueueRepository {
     suspend fun allDownloads(): List<DownloadRecord>
+
+    suspend fun activeRecord(): DownloadRecord? = allDownloads().firstOrNull { it.state.ownsActiveDownloadSlot }
+
+    suspend fun getDownload(
+        accountIdentity: AccountIdentity,
+        downloadId: DownloadId,
+    ): DownloadRecord? = allDownloads().firstOrNull { it.downloadId == downloadId && it.businessKey.accountIdentity == accountIdentity }
 
     suspend fun pause(
         accountIdentity: AccountIdentity,

@@ -59,8 +59,10 @@ import com.jellyscope.ui.screen.player.PlaybackSelectionMemory
 import com.jellyscope.ui.screen.player.resolveRememberedSelection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -181,12 +183,13 @@ class DetailViewModel(
         get() = isOriginalDownloadAvailable || isFixedDownloadAvailable
     private var localSubtitleAssetsJob: Job? = null
     private var highestObservedSettlementSequence = 0L
-    private var highestRefreshedSettlementSequence = 0L
+    private var highestRequestedSettlementSequence = 0L
     private var loadGeneration = 0L
     private val mutationOwner = session.accountIdentity()
     private var watchedRevision = 0L
     private var favoriteRevision = 0L
     private var activeLoadJob: Job? = null
+    private var relatedJob: Job? = null
     private var selectedMediaSourceId: String? = null
     private var observedDownloads: List<DownloadRecord> = emptyList()
     private var mediaSourceSelectionGeneration = 0L
@@ -531,7 +534,8 @@ class DetailViewModel(
         }
         val observe = observeDownloadsUseCase ?: return
         viewModelScope.launch {
-            observe(session.accountIdentity())
+            observe
+                .item(session.accountIdentity(), itemId)
                 .catch {
                     observedDownloads = emptyList()
                     reprojectDownloadEntry()
@@ -566,9 +570,6 @@ class DetailViewModel(
         publishDownloadEntry(matchingRecord.toDetailDownloadEntryState())
     }
 
-    // Silent reload used when the screen becomes active again (e.g. returning
-    // from the player) so the resume position / watched state reflect the
-    // latest server value without a loading flash. (#172)
     private fun refresh() {
         if (_state.value is DetailUiState.Content) {
             load(showLoading = false)
@@ -593,24 +594,8 @@ class DetailViewModel(
     }
 
     private fun refreshAfterStopSettlement() {
-        if (
-            highestRefreshedSettlementSequence >= highestObservedSettlementSequence ||
-            _state.value !is DetailUiState.Content
-        ) {
-            return
-        }
-        // Any in-flight load defers the settlement refresh: the completion hook
-        // re-enters here, so a settlement can delay a refresh but never race a
-        // concurrent request whose stale result could commit last.
-        if (activeLoadJob?.isActive == true) {
-            return
-        }
-
-        val refreshedSequence = highestObservedSettlementSequence
-        load(showLoading = false) {
-            highestRefreshedSettlementSequence =
-                maxOf(highestRefreshedSettlementSequence, refreshedSequence)
-        }
+        if (highestRequestedSettlementSequence >= highestObservedSettlementSequence || activeLoadJob?.isActive == true) return
+        refresh()
     }
 
     private fun toggleWatched() {
@@ -818,19 +803,19 @@ class DetailViewModel(
         selectedMediaSourceId = resolvedSourceId
     }
 
-    private fun load(
-        showLoading: Boolean = true,
-        onComplete: (() -> Unit)? = null,
-    ) {
-        // Header commits are generation-guarded: when loads overlap (e.g. an
-        // ON_RESUME reveal refresh racing a settlement-triggered one), only the
-        // newest request may publish the header/userData, so an older response
-        // finishing last can never reintroduce a stale resume point.
+    private fun load(showLoading: Boolean = true) {
         val generation = ++loadGeneration
+        activeLoadJob?.cancel()
+        if (showLoading) {
+            relatedJob?.cancel()
+            relatedJob = null
+        } else {
+            highestRequestedSettlementSequence = highestObservedSettlementSequence
+        }
         val requestedWatchedRevision = watchedRevision
         val requestedFavoriteRevision = favoriteRevision
         val job =
-            viewModelScope.launch {
+            viewModelScope.launch(start = CoroutineStart.LAZY) {
                 if (showLoading) {
                     reduce(DetailChange.Loading)
                 }
@@ -847,9 +832,6 @@ class DetailViewModel(
                 while (true) {
                     sourceLaunch = resolveSourceLaunch(detail, generation) ?: return@launch
                     val projectionSelectionGeneration = mediaSourceSelectionGeneration
-                    // Render the header immediately; the related row is a separate
-                    // request and must not block the header from appearing.
-                    // Project DTOs off Main; keep the state update below cheap.
                     detailUi =
                         withContext(workDispatcher) {
                             detail.toDetailUi(
@@ -893,43 +875,47 @@ class DetailViewModel(
                     localSubtitleAssetsJob?.cancel()
                 }
 
-                // Related is static across a return-from-player refresh, so only (re)fetch
-                // on a fresh load. Keep collecting after the visible shelf cap so the
-                // repository can complete its cache population.
-                if (showLoading) {
-                    getRelatedItemsUseCase(detail)
-                        .visibleRelatedGroups()
-                        .catch { throwable ->
-                            detailViewModelLogger.w {
-                                formatSafeFailureDiagnostic(
-                                    stage = "related-items",
-                                    event = "failed",
-                                    throwable = throwable,
-                                )
-                            }
-                        }.collect { group ->
-                            val groupUi =
-                                withContext(workDispatcher) {
-                                    RelatedGroupUi(
-                                        kind = group.kind,
-                                        label = group.label,
-                                        items = group.items.map { item -> item.toMediaCardUi(session, imageUrlBuilder) },
-                                    )
-                                }
-                            reduce(DetailChange.RelatedAdded(groupUi))
-                        }
-                }
-                if (showLoading) {
-                    reduce(DetailChange.RelatedCompleted)
-                }
+                if (showLoading) loadRelated(detail)
             }
         activeLoadJob = job
-        job.invokeOnCompletion {
-            onComplete?.invoke()
-            // Trailing settlement refresh: a settlement observed while this
-            // load was in flight runs exactly one follow-up once it finishes.
-            refreshAfterStopSettlement()
+        job.invokeOnCompletion { cause ->
+            if (activeLoadJob === job && cause == null) {
+                activeLoadJob = null
+                refreshAfterStopSettlement()
+            }
         }
+        job.start()
+    }
+
+    // Silent metadata refreshes must leave the original Related stream and its cache fill alive.
+    private fun loadRelated(detail: MediaItemDetail) {
+        relatedJob =
+            viewModelScope.launch {
+                getRelatedItemsUseCase(detail)
+                    .visibleRelatedGroups()
+                    .catch { throwable ->
+                        if (throwable is CancellationException) throw throwable
+                        detailViewModelLogger.w {
+                            formatSafeFailureDiagnostic(
+                                stage = "related-items",
+                                event = "failed",
+                                throwable = throwable,
+                            )
+                        }
+                    }.collect { group ->
+                        val groupUi =
+                            withContext(workDispatcher) {
+                                RelatedGroupUi(
+                                    kind = group.kind,
+                                    label = group.label,
+                                    items = group.items.map { item -> item.toMediaCardUi(session, imageUrlBuilder) },
+                                )
+                            }
+                        reduce(DetailChange.RelatedAdded(groupUi))
+                    }
+                ensureActive()
+                reduce(DetailChange.RelatedCompleted)
+            }
     }
 
     private fun MediaItemDetail.toDetailUi(

@@ -18,11 +18,20 @@ internal fun List<SeasonUi>.initialSeason(): SeasonUi? =
 
 internal fun SeriesContentUi.seasonIndexFor(seasonId: String): Int? = seasons.firstOrNull { season -> season.id == seasonId }?.indexNumber
 
-internal fun List<MediaItem>.sortedForStrip(): List<MediaItem> =
+internal class EpisodeSources(
+    val item: MediaItem,
+    requestedSourceId: String?,
+    strings: DetailFormatterStrings,
+) {
+    val versions = item.versions.toMediaVersionUis(strings)
+    val selected = versions.selectedMediaVersion(requestedSourceId)
+}
+
+internal fun List<EpisodeSources>.sortedForStrip(): List<EpisodeSources> =
     sortedWith(
-        compareBy<MediaItem> { item -> item.parentIndexNumber ?: Int.MAX_VALUE }
-            .thenBy { item -> item.indexNumber ?: Int.MAX_VALUE }
-            .thenBy { item -> item.name },
+        compareBy<EpisodeSources> { it.item.parentIndexNumber ?: Int.MAX_VALUE }
+            .thenBy { it.item.indexNumber ?: Int.MAX_VALUE }
+            .thenBy { it.item.name },
     )
 
 internal fun List<EpisodeUi>.toEpisodesState(): SeasonEpisodesUiState =

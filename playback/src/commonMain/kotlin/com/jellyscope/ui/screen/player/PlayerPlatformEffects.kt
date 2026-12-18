@@ -3,14 +3,16 @@
 package com.jellyscope.ui.screen.player
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.ui.geometry.Rect
 import com.jellyscope.core.domain.playback.PlayerController
 
+/** Keep [sourceBounds] stable across layout changes. Only the PiP consumer observes its value. */
 @Composable
 expect fun PlayerPlatformEffects(
     controller: PlayerController,
     content: PlayerUiState.Content?,
-    sourceBounds: Rect?,
+    sourceBounds: State<Rect?>?,
     commandCallbacks: PlayerPlatformCommandCallbacks,
     isFullscreen: Boolean,
     onPictureInPictureModeChanged: (Boolean) -> Unit,

@@ -90,6 +90,23 @@ data class TvSeerrSeason(
     val posterUrl: String? = null,
 )
 
+data class TvSeerrCastCredit(
+    val id: String,
+    val member: SeerrCastMember,
+)
+
+internal fun List<SeerrCastMember>.toTvSeerrCredits(): List<TvSeerrCastCredit> {
+    // A person can appear more than once, and the service may omit or repeat a credit ID.
+    val occurrences = mutableMapOf<String, Int>()
+    return map { member ->
+        val credit = member.creditId?.takeIf { it.isNotBlank() }?.let { "id:$it" } ?: "role:${member.character.orEmpty()}"
+        val key = "cast:${member.id}:$credit"
+        val occurrence = occurrences[key] ?: 0
+        occurrences[key] = occurrence + 1
+        TvSeerrCastCredit("$key:$occurrence", member)
+    }
+}
+
 data class TvSeerrDetailState(
     val card: TvSeerrCard,
     val entryId: Long = 0,
@@ -123,6 +140,7 @@ data class TvSeerrDetailState(
     val reconciliationRequired: Boolean = false,
     val resolvingLibrary: Boolean = false,
     val libraryAvailable: Boolean = false,
+    val castCredits: List<TvSeerrCastCredit> = cast.toTvSeerrCredits(),
 )
 
 data class TvSeerrConfirmation(
@@ -359,6 +377,7 @@ internal fun SeerrDetail.toTvSeerr(
     selected: Set<Int>,
     needsReconciliation: Boolean,
     supportsSpecials: Boolean,
+    castCredits: List<TvSeerrCastCredit>,
 ): TvSeerrDetailState {
     val option = if (quality == SeerrQuality.FourK) fourK else standard
     val units = if (media.key.type == SeerrMediaType.Movie) 1 else selected.size
@@ -388,6 +407,7 @@ internal fun SeerrDetail.toTvSeerr(
             },
         backdropUrl = backdropUrl,
         cast = cast,
+        castCredits = castCredits,
         loading = false,
         fourK = quality == SeerrQuality.FourK,
         selectionEnabled = true,

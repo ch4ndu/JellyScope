@@ -50,10 +50,13 @@ import com.jellyscope.core.util.DiagnosticTag
 import com.jellyscope.core.util.diagnosticLogger
 import com.jellyscope.core.util.formatSafeFailureDiagnostic
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 
@@ -65,13 +68,22 @@ internal class DefaultDownloadRepository(
     private val artifactLeaseRegistry: OfflineArtifactLeaseRegistry,
     private val removalMutex: DownloadRemovalMutex,
     private val canTransfer: (AccountIdentity) -> Boolean = { true },
+    private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val nowEpochMilliseconds: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) : DownloadRepository,
     DownloadQueueRepository {
     private val logger = diagnosticLogger(DiagnosticTag.DownloadExecution)
+    override val leaseRevision: StateFlow<Long> = artifactLeaseRegistry.leaseRevision
 
     override fun observeDownloads(accountIdentity: AccountIdentity): Flow<List<DownloadRecord>> =
         recordStore.observeAccount(accountIdentity)
+
+    override fun observeItemDownloads(
+        accountIdentity: AccountIdentity,
+        itemId: String,
+    ): Flow<List<DownloadRecord>> = recordStore.observeItem(accountIdentity, itemId)
+
+    override fun observeUsageChanges(accountIdentity: AccountIdentity): Flow<Unit> = recordStore.observeUsageChanges(accountIdentity)
 
     override suspend fun getDownload(
         accountIdentity: AccountIdentity,
@@ -132,6 +144,13 @@ internal class DefaultDownloadRepository(
         downloadId: DownloadId,
     ): Boolean {
         val record = recordStore.get(downloadId) ?: return false
+        return isObservedArtifactLeased(accountIdentity, record)
+    }
+
+    override suspend fun isObservedArtifactLeased(
+        accountIdentity: AccountIdentity,
+        record: DownloadRecord,
+    ): Boolean {
         if (record.businessKey.accountIdentity != accountIdentity || record.state != DownloadState.Completed) {
             return false
         }
@@ -144,27 +163,29 @@ internal class DefaultDownloadRepository(
 
     override suspend fun getDownloadUsage(accountIdentity: AccountIdentity): DownloadUsage = loadDownloadUsage(accountIdentity)
 
-    private suspend fun loadDownloadUsage(accountIdentity: AccountIdentity?): DownloadUsage {
-        val settings = settingsStore.get()
-        val capacity = artifactStore.capacity()
-        val records = recordStore.all()
-        val currentAccountPhysicalBytes =
-            records
-                .asSequence()
-                .filter { record -> record.businessKey.accountIdentity == accountIdentity }
-                .fold(0L) { total, record ->
-                    saturatingAddNonNegative(
-                        total,
-                        saturatingAddNonNegative(record.physicalBytes, record.presentationBytes),
-                    )
-                }
-        return calculateDownloadUsage(
-            entries = records.map(DownloadRecord::usageEntry),
-            quotaBytes = settings.quotaBytes,
-            deviceAvailableBytes = capacity.availableBytes,
-            currentAccountPhysicalBytes = currentAccountPhysicalBytes,
-        )
-    }
+    private suspend fun loadDownloadUsage(accountIdentity: AccountIdentity?): DownloadUsage =
+        withContext(workDispatcher) {
+            val settings = settingsStore.get()
+            val capacity = artifactStore.capacity()
+            // Both totals exclude unreadable records, including malformed snapshots.
+            val records = recordStore.all()
+            val currentAccountPhysicalBytes =
+                records
+                    .asSequence()
+                    .filter { record -> record.businessKey.accountIdentity == accountIdentity }
+                    .fold(0L) { total, record ->
+                        saturatingAddNonNegative(
+                            total,
+                            saturatingAddNonNegative(record.physicalBytes, record.presentationBytes),
+                        )
+                    }
+            calculateDownloadUsage(
+                entries = records.map(DownloadRecord::usageEntry),
+                quotaBytes = settings.quotaBytes,
+                deviceAvailableBytes = capacity.availableBytes,
+                currentAccountPhysicalBytes = currentAccountPhysicalBytes,
+            )
+        }
 
     override suspend fun setQuotaBytes(quotaBytes: Long?): DownloadSettings =
         removalMutex.withLock {
@@ -424,6 +445,8 @@ internal class DefaultDownloadRepository(
         }
 
     override suspend fun allDownloads(): List<DownloadRecord> = recordStore.all()
+
+    override suspend fun activeRecord(): DownloadRecord? = recordStore.activeRecord()
 
     override suspend fun claimOldest(
         activeAccount: AccountIdentity,

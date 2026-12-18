@@ -2,12 +2,26 @@
 
 package com.jellyscope.ui.screen.player
 
-internal data class PlayerQueueState(
+internal class PlayerQueueState private constructor(
     val ids: List<String>,
-    val currentIndex: Int = 0,
-    val playlist: PlaylistUi? = null,
+    val identity: String,
+    val playlist: PlaylistUi?,
+    val metadataComplete: Boolean,
 ) {
-    val identity: String = ids.joinToString(separator = "\u001f")
+    // Only a new order needs a new countdown and backend-switch identity.
+    constructor(
+        ids: List<String>,
+        items: List<QueueItemUi>? = null,
+        metadataComplete: Boolean = false,
+    ) : this(
+        ids = ids,
+        identity = ids.joinToString(separator = "\u001f"),
+        playlist = if (ids.size > 1) PlaylistUi(items ?: ids.map(::unresolvedQueueItem), currentIndex = 0) else null,
+        metadataComplete = metadataComplete,
+    )
+
+    val currentIndex: Int
+        get() = playlist?.currentIndex ?: 0
 
     val previousIndex: Int?
         get() = (currentIndex - 1).takeIf(::canSelect)
@@ -17,42 +31,27 @@ internal data class PlayerQueueState(
 
     fun canSelect(index: Int): Boolean = ids.size > 1 && index in ids.indices
 
-    fun select(index: Int): PlayerQueueState =
-        copy(
-            currentIndex = index,
-            playlist = playlist?.copy(currentIndex = index),
-        )
+    fun select(index: Int): PlayerQueueState = PlayerQueueState(ids, identity, playlist?.copy(currentIndex = index), metadataComplete)
 
-    fun itemsById(): Map<String, QueueItemUi> = playlist?.items.orEmpty().associateBy { item -> item.id }
-
-    fun shuffled(
-        currentItemId: String,
-        existingItemsById: Map<String, QueueItemUi>,
-    ): PlayerQueueState {
-        val shuffledIds = listOf(currentItemId) + ids.filterNot { id -> id == currentItemId }.shuffled()
-        return PlayerQueueState(
-            ids = shuffledIds,
-            playlist = playlist?.copy(items = projectQueueItems(shuffledIds, existingItemsById), currentIndex = 0),
-        )
+    fun shuffled(): PlayerQueueState {
+        val items = playlist?.items?.toMutableList() ?: return this
+        val current = items.removeAt(currentIndex)
+        items.shuffle()
+        items.add(0, current)
+        return PlayerQueueState(ids = items.map { item -> item.id }, items = items, metadataComplete = metadataComplete)
     }
 
-    fun withMetadata(resolvedItemsById: Map<String, QueueItemUi>): PlayerQueueState =
-        copy(
-            playlist =
-                PlaylistUi(
-                    items = projectQueueItems(ids, itemsById() + resolvedItemsById),
-                    currentIndex = currentIndex.takeIf { index -> index in ids.indices } ?: 0,
-                ),
-        )
-
-    fun withDerivedEpisodes(
-        derivedIds: List<String>,
-        resolvedItems: List<QueueItemUi>,
-    ): PlayerQueueState? {
-        if (ids.isNotEmpty()) return null
-        return PlayerQueueState(
-            ids = derivedIds,
-            playlist = PlaylistUi(items = resolvedItems, currentIndex = 0),
-        )
+    fun withMetadata(
+        resolvedItemsById: Map<String, QueueItemUi>,
+        complete: Boolean,
+    ): PlayerQueueState {
+        val current = playlist ?: return this
+        val updated =
+            if (resolvedItemsById.isEmpty()) {
+                current
+            } else {
+                current.copy(items = current.items.map { item -> resolvedItemsById[item.id] ?: item })
+            }
+        return PlayerQueueState(ids, identity, updated, metadataComplete = metadataComplete || complete)
     }
 }

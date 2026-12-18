@@ -123,6 +123,47 @@ class SeriesViewModelTest {
         }
 
     @Test
+    fun episodesArePlayableBeforeRelatedArrivesAndALateShelfKeepsTheSelectedSeason() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            Dispatchers.setMain(dispatcher)
+            try {
+                val related = CompletableDeferred<Result<List<MediaItem>>>()
+                val repository =
+                    SeriesMediaRepository(
+                        episodesBySeason =
+                            mapOf(
+                                "season-1" to listOf(episode("episode-1", seasonNumber = 1)),
+                                "season-2" to listOf(episode("episode-2", seasonNumber = 2, resumeMinutes = 5)),
+                            ),
+                        deferredRelated = related,
+                    )
+                val viewModel = repository.seriesViewModel()
+                runCurrent()
+
+                val initial = assertIs<SeriesUiState.Content>(viewModel.state.value).content
+                assertEquals("series-1", initial.series.itemId)
+                val playable = assertIs<SeasonEpisodesUiState.Content>(initial.episodesState).episodes.single()
+                assertEquals("episode-2", playable.itemId)
+                assertIs<DetailPlayLabel.Resume>(playable.playAction.label)
+                assertTrue(initial.related.isEmpty())
+
+                viewModel.accept(SeriesIntent.SelectSeason("season-1"))
+                runCurrent()
+                val switched = assertIs<SeriesUiState.Content>(viewModel.state.value).content
+                assertEquals("episode-1", switched.focusedEpisode?.itemId)
+                related.complete(Result.success(listOf(seriesDetail.item.copy(id = "series-2"))))
+                advanceUntilIdle()
+
+                val updated = assertIs<SeriesUiState.Content>(viewModel.state.value).content
+                assertEquals(listOf("series-2"), updated.related.map { it.id })
+                assertEquals(switched, updated.copy(related = emptyList()))
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+
+    @Test
     fun settlementBeforeEpisodeIdsPublishRefreshesWhenEpisodesLoad() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
@@ -1092,6 +1133,7 @@ private class SeriesMediaRepository(
     private val setFavoriteResults: ArrayDeque<Result<Unit>> = ArrayDeque(listOf(Result.success(Unit))),
     private val deferredSetPlayedResult: CompletableDeferred<Result<Unit>>? = null,
     private val deferredSetFavoriteResult: CompletableDeferred<Result<Unit>>? = null,
+    private val deferredRelated: CompletableDeferred<Result<List<MediaItem>>>? = null,
     private val deferredEpisodesBySeason: Map<String, ArrayDeque<CompletableDeferred<Result<List<MediaItem>>>>> =
         emptyMap(),
 ) : MediaRepository {
@@ -1124,7 +1166,7 @@ private class SeriesMediaRepository(
         itemId: String,
         kind: MediaKind,
         seriesId: String?,
-    ): Result<List<MediaItem>> = Result.success(emptyList())
+    ): Result<List<MediaItem>> = deferredRelated?.await() ?: Result.success(emptyList())
 
     override suspend fun getSeasons(seriesId: String): Result<List<MediaItem>> =
         Result.success(

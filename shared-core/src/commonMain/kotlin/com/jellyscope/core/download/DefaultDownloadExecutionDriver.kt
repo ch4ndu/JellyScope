@@ -5,6 +5,7 @@ package com.jellyscope.core.download
 import com.jellyscope.core.data.local.DownloadArtifactStore
 import com.jellyscope.core.data.local.ServerScopedStoreRegistry
 import com.jellyscope.core.data.repository.SessionRepository
+import com.jellyscope.core.domain.model.DownloadCommandResult
 import com.jellyscope.core.domain.model.DownloadPlatformWorkIdentity
 import com.jellyscope.core.domain.model.DownloadRecord
 import com.jellyscope.core.domain.model.DownloadState
@@ -204,43 +205,21 @@ internal class DefaultDownloadExecutionDriver(
 
     override suspend fun activeAttempt(): DownloadAttemptIdentity? {
         val account = currentAccount() ?: return null
-        return queueCoordinator
-            .allDownloads()
-            .firstOrNull { record ->
-                record.businessKey.accountIdentity == account && record.state == DownloadState.Downloading
-            }?.let { record -> DownloadAttemptIdentity(record.downloadId, record.attemptGeneration) }
+        return queueCoordinator.activeAttempt(account)
     }
 
     override suspend fun checkpointAndSuspend(attempt: DownloadAttemptIdentity?): Result<Unit> =
         try {
             val account = currentAccount() ?: return Result.success(Unit)
-            val target =
-                attempt ?: queueCoordinator
-                    .allDownloads()
-                    .firstOrNull { record ->
-                        record.businessKey.accountIdentity == account && record.state == DownloadState.Downloading
-                    }?.let { record -> DownloadAttemptIdentity(record.downloadId, record.attemptGeneration) }
-            if (target == null) return Result.success(Unit)
-            val commandResult = queueCoordinator.pause(account, target.downloadId)
-            if (commandResult == com.jellyscope.core.domain.model.DownloadCommandResult.ActiveAttemptUnavailable) {
-                return when (queueCoordinator.checkpointPersistedAttempt(target, DownloadState.Paused)) {
-                    is com.jellyscope.core.data.local.DownloadAttemptInvalidationResult.Invalidated,
-                    -> Result.success(Unit)
-                    com.jellyscope.core.data.local.DownloadAttemptInvalidationResult.StaleAttempt,
-                    com.jellyscope.core.data.local.DownloadAttemptInvalidationResult.RemovalInProgress,
-                    is com.jellyscope.core.data.local.DownloadAttemptInvalidationResult.Finalizing,
-                    -> Result.failure(IllegalStateException("Download could not be suspended."))
-                }
-            }
-            when (commandResult) {
-                com.jellyscope.core.domain.model.DownloadCommandResult.Applied,
-                com.jellyscope.core.domain.model.DownloadCommandResult.NotFound,
-                com.jellyscope.core.domain.model.DownloadCommandResult.InvalidState,
+            when (queueCoordinator.checkpointAndSuspendForLifecycle(account, attempt)) {
+                DownloadCommandResult.Applied,
+                DownloadCommandResult.NotFound,
+                DownloadCommandResult.InvalidState,
                 -> Result.success(Unit)
-                com.jellyscope.core.domain.model.DownloadCommandResult.AccountNotOwned,
-                com.jellyscope.core.domain.model.DownloadCommandResult.RemovalInProgress,
-                com.jellyscope.core.domain.model.DownloadCommandResult.ActiveAttemptUnavailable,
-                com.jellyscope.core.domain.model.DownloadCommandResult.SchedulingRejected,
+                DownloadCommandResult.AccountNotOwned,
+                DownloadCommandResult.RemovalInProgress,
+                DownloadCommandResult.ActiveAttemptUnavailable,
+                DownloadCommandResult.SchedulingRejected,
                 -> Result.failure(IllegalStateException("Download could not be suspended."))
             }
         } catch (cancellation: CancellationException) {

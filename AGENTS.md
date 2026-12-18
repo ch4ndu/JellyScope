@@ -11,7 +11,7 @@ Read the current implementation and only the guides relevant to the task.
 | Layers, state/events, source sets, DI, threading, platform bridges | [`architecture.md`](docs/engineering/architecture.md) |
 | Shared playback pipeline and backend ownership | [`playback-architecture.md`](docs/engineering/playback-architecture.md) |
 | Scope, coordination, code clarity, tests, verification, documentation | [`workflow.md`](docs/engineering/workflow.md) |
-| Code and architecture review | [`audit.md`](docs/engineering/audit.md) |
+| Code, architecture and cross-platform UI performance review | [`audit.md`](docs/engineering/audit.md) |
 | Compose, layout, resources, accessibility, previews | [`ui.md`](docs/engineering/ui.md) |
 | Compose correctness and performance review | [`compose-performance-audit.md`](docs/engineering/compose-performance-audit.md) |
 | Android TV focus, navigation, remote/D-pad behavior | [`tv-ux-behaviors.md`](docs/engineering/tv-ux-behaviors.md) |

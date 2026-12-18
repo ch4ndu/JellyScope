@@ -96,8 +96,16 @@ private class MobilePlayerPlatformOwner(
             }
         }
         activity.lifecycleScope.launch {
+            AndroidActivePlayerRegistry.pictureInPictureSourceRects.collect { sourceRect ->
+                val active = activePlayer ?: return@collect
+                if (active === AndroidActivePlayerRegistry.activePlayer.value) {
+                    updatePictureInPictureParams(active, sourceRect)
+                }
+            }
+        }
+        activity.lifecycleScope.launch {
             pictureInPictureStore.enabled.collect {
-                activePlayer?.let { active -> updatePictureInPictureParams(active) }
+                AndroidActivePlayerRegistry.pictureInPicturePlayer()?.let { active -> updatePictureInPictureParams(active) }
             }
         }
     }
@@ -141,7 +149,7 @@ private class MobilePlayerPlatformOwner(
         // ensureMediaSession's reuse branch already pushes a fresh state update
         // through the adapter, so no separate metadata-update path is needed.
         ensureMediaSession(active, previous)
-        updatePictureInPictureParams(active)
+        AndroidActivePlayerRegistry.pictureInPicturePlayer()?.let { current -> updatePictureInPictureParams(current) }
     }
 
     private fun ensureMediaSession(
@@ -182,7 +190,7 @@ private class MobilePlayerPlatformOwner(
         if (!pictureInPictureStore.enabled.value) {
             return
         }
-        val active = activePlayer ?: return
+        val active = AndroidActivePlayerRegistry.pictureInPicturePlayer() ?: return
         if (!isPictureInPictureSupported() || !active.playbackState.status.isPictureInPictureEligible()) {
             return
         }
@@ -201,11 +209,14 @@ private class MobilePlayerPlatformOwner(
         }
     }
 
-    private fun updatePictureInPictureParams(active: AndroidActivePlayer) {
+    private fun updatePictureInPictureParams(
+        active: AndroidActivePlayer,
+        sourceHint: Rect? = active.sourceRect,
+    ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isPictureInPictureSupported()) {
             return
         }
-        val sourceRect = active.sourceRect ?: activity.visibleWindowRect()
+        val sourceRect = sourceHint ?: activity.visibleWindowRect()
         val signature = pictureInPictureSignature(active)
         val update =
             pictureInPictureAttemptGate.nextUpdate(

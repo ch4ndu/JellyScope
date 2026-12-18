@@ -64,4 +64,7 @@ include(":android-tv-ui")
 include(":android-tv-app")
 include(":android-launcher-app")
 include(":android-launcher-home-helper")
+if (providers.gradleProperty("jellyscopeBenchmark").isPresent) {
+    include(":android-benchmark")
+}
 include(":desktop-app")

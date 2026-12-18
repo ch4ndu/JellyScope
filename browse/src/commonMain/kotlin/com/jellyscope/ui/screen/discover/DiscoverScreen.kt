@@ -54,7 +54,7 @@ fun DiscoverScreen(
         ),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    OnResumeEffect({ viewModel.accept(DiscoverIntent.RefreshSilently) })
+    OnResumeEffect { viewModel.accept(DiscoverIntent.Resumed) }
 
     DiscoverContent(
         session = session,

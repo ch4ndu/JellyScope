@@ -69,6 +69,8 @@ import com.jellyscope.core.domain.playback.formatPlaybackDiagnostic
 import com.jellyscope.core.domain.playback.playbackExceptionType
 import com.jellyscope.core.domain.playback.resolvePlayerDevicePolicy
 import com.jellyscope.core.domain.playback.toExactBitrateConstraint
+import com.jellyscope.core.domain.usecase.DiscoveryLoad
+import com.jellyscope.core.domain.usecase.LibraryShuffleQueue
 import com.jellyscope.core.util.runCatchingCancellable
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -333,23 +335,33 @@ class DefaultMediaRepository(
         }
 
     override suspend fun getUpcomingEpisodes(forceRefresh: Boolean): Result<List<MediaItem>> =
+        getUpcomingEpisodesWithFreshness(forceRefresh).map { it.value }
+
+    override suspend fun getUpcomingEpisodesWithFreshness(forceRefresh: Boolean): Result<DiscoveryLoad<List<MediaItem>>> =
+        loadDiscovery("upcoming", forceRefresh) { session ->
+            withSession(session, RepositoryOperation.GetUpcomingEpisodes) { context ->
+                jellyfinApi
+                    .getUpcomingEpisodes(context = context, fields = defaultItemFields)
+                    .items
+                    .mapNotNull { item -> item.toDomainMediaItem() }
+            }
+        }
+
+    private suspend fun <T> loadDiscovery(
+        key: String,
+        forceRefresh: Boolean,
+        load: suspend (Session) -> Result<T>,
+    ): Result<DiscoveryLoad<T>> =
         runCatchingCancellable {
             val snapshot = currentSessionSnapshot()
-            val session = snapshot.session
             discoveryCache
-                .getOrLoad(
-                    accountIdentity = session.accountIdentity(),
+                .getOrLoadWithFreshness(
+                    accountIdentity = snapshot.session.accountIdentity(),
                     boundaryEpoch = snapshot.boundaryEpoch,
-                    key = "upcoming",
+                    key = key,
                     forceRefresh = forceRefresh,
-                ) {
-                    withSession(session, RepositoryOperation.GetUpcomingEpisodes) { context ->
-                        jellyfinApi
-                            .getUpcomingEpisodes(context = context, fields = defaultItemFields)
-                            .items
-                            .mapNotNull { item -> item.toDomainMediaItem() }
-                    }
-                }.getOrThrow()
+                ) { load(snapshot.session) }
+                .getOrThrow()
         }
 
     private suspend fun getItems(
@@ -395,11 +407,8 @@ class DefaultMediaRepository(
 
     override suspend fun getLibraryShuffleQueue(request: LibraryShuffleRequest): Result<List<String>> =
         withSession(operation = RepositoryOperation.GetLibraryShuffleQueue) { context ->
-            jellyfinApi
-                .getItems(context, request.toItemsQuery())
-                .items
-                .mapNotNull { item -> item.id }
-                .distinct()
+            val items = jellyfinApi.getItems(context, request.toItemsQuery()).items
+            LibraryShuffleQueue(items.asSequence().map { item -> item.id })
         }
 
     override suspend fun getItemsByIds(ids: List<String>): Result<List<MediaItem>> {
@@ -420,47 +429,37 @@ class DefaultMediaRepository(
     override suspend fun getGenres(
         parentId: String?,
         forceRefresh: Boolean,
-    ): Result<List<LibraryFacet>> =
-        runCatchingCancellable {
-            val snapshot = currentSessionSnapshot()
-            val session = snapshot.session
-            discoveryCache
-                .getOrLoad(
-                    accountIdentity = session.accountIdentity(),
-                    boundaryEpoch = snapshot.boundaryEpoch,
-                    key = "genres:${parentId.orEmpty()}",
-                    forceRefresh = forceRefresh,
-                ) {
-                    withSession(session, RepositoryOperation.GetGenres) { context ->
-                        jellyfinApi
-                            .getGenres(context = context, parentId = parentId)
-                            .items
-                            .mapNotNull { facet -> facet.toDomainLibraryFacet() }
-                    }
-                }.getOrThrow()
+    ): Result<List<LibraryFacet>> = getGenresWithFreshness(parentId, forceRefresh).map { it.value }
+
+    override suspend fun getGenresWithFreshness(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ): Result<DiscoveryLoad<List<LibraryFacet>>> =
+        loadDiscovery("genres:${parentId.orEmpty()}", forceRefresh) { session ->
+            withSession(session, RepositoryOperation.GetGenres) { context ->
+                jellyfinApi
+                    .getGenres(context = context, parentId = parentId)
+                    .items
+                    .mapNotNull { facet -> facet.toDomainLibraryFacet() }
+            }
         }
 
     override suspend fun getStudios(
         parentId: String?,
         forceRefresh: Boolean,
-    ): Result<List<LibraryFacet>> =
-        runCatchingCancellable {
-            val snapshot = currentSessionSnapshot()
-            val session = snapshot.session
-            discoveryCache
-                .getOrLoad(
-                    accountIdentity = session.accountIdentity(),
-                    boundaryEpoch = snapshot.boundaryEpoch,
-                    key = "studios:${parentId.orEmpty()}",
-                    forceRefresh = forceRefresh,
-                ) {
-                    withSession(session, RepositoryOperation.GetStudios) { context ->
-                        jellyfinApi
-                            .getStudios(context = context, parentId = parentId)
-                            .items
-                            .mapNotNull { facet -> facet.toDomainLibraryFacet() }
-                    }
-                }.getOrThrow()
+    ): Result<List<LibraryFacet>> = getStudiosWithFreshness(parentId, forceRefresh).map { it.value }
+
+    override suspend fun getStudiosWithFreshness(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ): Result<DiscoveryLoad<List<LibraryFacet>>> =
+        loadDiscovery("studios:${parentId.orEmpty()}", forceRefresh) { session ->
+            withSession(session, RepositoryOperation.GetStudios) { context ->
+                jellyfinApi
+                    .getStudios(context = context, parentId = parentId)
+                    .items
+                    .mapNotNull { facet -> facet.toDomainLibraryFacet() }
+            }
         }
 
     override suspend fun getLibraryFilters(parentId: String?): Result<LibraryFacets> =
@@ -582,23 +581,18 @@ class DefaultMediaRepository(
     override suspend fun getCollections(
         parentId: String?,
         forceRefresh: Boolean,
-    ): Result<List<MediaItem>> =
-        runCatchingCancellable {
-            val snapshot = currentSessionSnapshot()
-            val session = snapshot.session
-            discoveryCache
-                .getOrLoad(
-                    accountIdentity = session.accountIdentity(),
-                    boundaryEpoch = snapshot.boundaryEpoch,
-                    key = "collections:${parentId.orEmpty()}",
-                    forceRefresh = forceRefresh,
-                ) {
-                    getItems(
-                        collectionsQuery.copy(parentId = parentId?.takeIf { id -> id.isNotBlank() }),
-                        session,
-                        RepositoryOperation.GetCollections,
-                    )
-                }.getOrThrow()
+    ): Result<List<MediaItem>> = getCollectionsWithFreshness(parentId, forceRefresh).map { it.value }
+
+    override suspend fun getCollectionsWithFreshness(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ): Result<DiscoveryLoad<List<MediaItem>>> =
+        loadDiscovery("collections:${parentId.orEmpty()}", forceRefresh) { session ->
+            getItems(
+                collectionsQuery.copy(parentId = parentId?.takeIf { id -> id.isNotBlank() }),
+                session,
+                RepositoryOperation.GetCollections,
+            )
         }
 
     override suspend fun getCollectionItems(
@@ -705,44 +699,37 @@ class DefaultMediaRepository(
         }
 
     override suspend fun getSuggestions(forceRefresh: Boolean): Result<MediaSuggestions> =
-        runCatchingCancellable {
-            val snapshot = currentSessionSnapshot()
-            val session = snapshot.session
-            discoveryCache
-                .getOrLoad(
-                    accountIdentity = session.accountIdentity(),
-                    boundaryEpoch = snapshot.boundaryEpoch,
-                    key = "suggestions",
-                    forceRefresh = forceRefresh,
-                ) {
-                    withSession(session, RepositoryOperation.GetSuggestions) { context ->
-                        val seedItem =
-                            jellyfinApi
-                                .getResumeItems(
-                                    context = context,
-                                    limit = 1,
-                                    fields = defaultItemFields,
-                                ).items
-                                .firstNotNullOfOrNull { item -> item.toDomainMediaItem() }
-                        val suggestedItems =
-                            seedItem
-                                ?.let { seed ->
-                                    jellyfinApi
-                                        .getSimilarItems(
-                                            context = context,
-                                            itemId = seed.id,
-                                            limit = SUGGESTIONS_LIMIT,
-                                        ).items
-                                        .mapNotNull { item -> item.toDomainMediaItem() }
-                                        .filterNot { item -> item.id == seed.id }
-                                }.orEmpty()
+        getSuggestionsWithFreshness(forceRefresh).map { it.value }
 
-                        MediaSuggestions(
-                            seedItem = seedItem,
-                            items = suggestedItems,
-                        )
-                    }
-                }.getOrThrow()
+    override suspend fun getSuggestionsWithFreshness(forceRefresh: Boolean): Result<DiscoveryLoad<MediaSuggestions>> =
+        loadDiscovery("suggestions", forceRefresh) { session ->
+            withSession(session, RepositoryOperation.GetSuggestions) { context ->
+                val seedItem =
+                    jellyfinApi
+                        .getResumeItems(
+                            context = context,
+                            limit = 1,
+                            fields = defaultItemFields,
+                        ).items
+                        .firstNotNullOfOrNull { item -> item.toDomainMediaItem() }
+                val suggestedItems =
+                    seedItem
+                        ?.let { seed ->
+                            jellyfinApi
+                                .getSimilarItems(
+                                    context = context,
+                                    itemId = seed.id,
+                                    limit = SUGGESTIONS_LIMIT,
+                                ).items
+                                .mapNotNull { item -> item.toDomainMediaItem() }
+                                .filterNot { item -> item.id == seed.id }
+                        }.orEmpty()
+
+                MediaSuggestions(
+                    seedItem = seedItem,
+                    items = suggestedItems,
+                )
+            }
         }
 
     override suspend fun getRibbonItems(

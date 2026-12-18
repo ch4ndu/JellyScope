@@ -5,6 +5,8 @@ package com.jellyscope.tvos.presenter
 sealed interface TvDownloadsIntent {
     data object Refresh : TvDownloadsIntent
 
+    data object RefreshStorage : TvDownloadsIntent
+
     data class ConfigureQuota(
         val wholeGb: Long,
     ) : TvDownloadsIntent

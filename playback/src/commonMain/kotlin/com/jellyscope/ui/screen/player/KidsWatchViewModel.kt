@@ -24,6 +24,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -238,6 +240,7 @@ class KidsWatchViewModel(
                 observeDownloadsUseCase(accountIdentity)
                     .catch { exception ->
                         if (exception is CancellationException) throw exception
+                        offlineRefreshJob?.cancel()
                         playerViewModelLogger.w {
                             formatSafeFailureDiagnostic(
                                 stage = "kids-download-observe",
@@ -257,61 +260,44 @@ class KidsWatchViewModel(
 
     private suspend fun updateOfflinePool(records: List<DownloadRecord>) {
         val refreshGeneration = ++offlineRefreshGeneration
-        val completedAttempts =
-            records
-                .asSequence()
-                .filter { record ->
-                    record.businessKey.accountIdentity == accountIdentity &&
-                        record.state == DownloadState.Completed &&
-                        record.request.snapshot.itemKind in setOf(MediaKind.Movie, MediaKind.Episode)
-                }.map { record -> KidsDownloadAttempt(record.downloadId, record.attemptGeneration) }
-                .toSet()
+        val refreshContext = currentCoroutineContext()
+
+        fun isCurrentRefresh(): Boolean {
+            refreshContext.ensureActive()
+            return refreshGeneration == offlineRefreshGeneration && records === latestDownloadRecords
+        }
+
         val suppressedAttempts = suppressedDownloadAttempts.toSet()
-        val candidateRecords =
+        val (completedAttempts, candidateRecords) =
             withContext(workDispatcher) {
-                records
-                    .asSequence()
-                    .filter { record ->
-                        record.businessKey.accountIdentity == accountIdentity &&
-                            record.state == DownloadState.Completed &&
-                            record.request.snapshot.itemKind in setOf(MediaKind.Movie, MediaKind.Episode) &&
-                            KidsDownloadAttempt(record.downloadId, record.attemptGeneration) !in suppressedAttempts
-                    }.sortedByDescending { record -> record.updatedAtEpochMs }
-                    .toList()
+                val completed = mutableSetOf<KidsDownloadAttempt>()
+                val candidates = mutableListOf<DownloadRecord>()
+                for (record in records) {
+                    if (record.businessKey.accountIdentity != accountIdentity || record.state != DownloadState.Completed) continue
+                    val kind = record.request.snapshot.itemKind
+                    if (kind != MediaKind.Movie && kind != MediaKind.Episode) continue
+                    val attempt = KidsDownloadAttempt(record.downloadId, record.attemptGeneration)
+                    completed += attempt
+                    if (attempt !in suppressedAttempts) candidates += record
+                }
+                candidates.sortByDescending { it.updatedAtEpochMs }
+                completed to candidates
             }
-        if (refreshGeneration != offlineRefreshGeneration) return
+        if (!isCurrentRefresh()) return
         downloadQualifications.keys.retainAll(completedAttempts)
         suppressedDownloadAttempts.retainAll(completedAttempts)
 
+        // Keep completed checks across progress emissions, but never cache a superseded result.
         candidateRecords.forEach { record ->
             val key = KidsDownloadAttempt(record.downloadId, record.attemptGeneration)
             if (key !in downloadQualifications) {
-                val qualified =
-                    try {
-                        getOfflinePlaybackPlanUseCase(accountIdentity, record.downloadId)
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
-                    } catch (exception: Throwable) {
-                        playerViewModelLogger.w {
-                            formatSafeFailureDiagnostic(
-                                stage = "kids-offline-qualification",
-                                event = "failed",
-                                operation = DiagnosticOperation.DownloadLoad,
-                                throwable = exception,
-                            )
-                        }
-                        null
-                    }
-                downloadQualifications[key] =
-                    if (qualified?.attemptGeneration == record.attemptGeneration) {
-                        KidsDownloadQualification.Valid
-                    } else {
-                        KidsDownloadQualification.Missing
-                    }
+                val qualification = qualifyOfflineDownload(record)
+                if (!isCurrentRefresh()) return
+                downloadQualifications[key] = qualification
             }
-            if (refreshGeneration != offlineRefreshGeneration) return
         }
         val qualificationSnapshot = downloadQualifications.toMap()
+        val hasSuppressedAttempts = suppressedDownloadAttempts.isNotEmpty()
         val previousOrder = offlineOrderIds
         val projection =
             withContext(workDispatcher) {
@@ -328,23 +314,51 @@ class KidsWatchViewModel(
                 val retainedOrder = previousOrder.filter(newestValidByItemId::containsKey)
                 val addedOrder = (newestValidByItemId.keys - retainedOrder.toSet()).shuffled()
                 val order = retainedOrder + addedOrder
-                KidsOfflineProjection(order, order.mapNotNull(newestValidByItemId::get))
+                KidsOfflineProjection(
+                    orderIds = order,
+                    items = order.mapNotNull(newestValidByItemId::get),
+                    hasMissingArtifacts = hasSuppressedAttempts || KidsDownloadQualification.Missing in qualificationSnapshot.values,
+                )
             }
-        if (refreshGeneration != offlineRefreshGeneration) return
+        if (!isCurrentRefresh()) return
         offlineOrderIds = projection.orderIds
         offlinePool = projection.items
-        val hasMissingOfflineArtifacts =
-            candidateRecords.any { record ->
-                qualificationSnapshot[KidsDownloadAttempt(record.downloadId, record.attemptGeneration)] ==
-                    KidsDownloadQualification.Missing
-            } ||
-                suppressedDownloadAttempts.any { attempt -> attempt in completedAttempts }
-        reduce(KidsWatchChange.OfflineQualified(hasMissingOfflineArtifacts))
+        reduce(KidsWatchChange.OfflineQualified(projection.hasMissingArtifacts))
         if (offlineMode) {
             reduce(KidsWatchChange.CatalogueChanged(if (offlinePool.isEmpty()) KidsCatalogueState.Empty else KidsCatalogueState.Content))
         }
         rebuildProjection()
     }
+
+    private suspend fun qualifyOfflineDownload(record: DownloadRecord): KidsDownloadQualification =
+        withContext(workDispatcher) {
+            val qualified =
+                try {
+                    getOfflinePlaybackPlanUseCase(accountIdentity, record.downloadId)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (exception: Throwable) {
+                    playerViewModelLogger.w {
+                        formatSafeFailureDiagnostic(
+                            stage = "kids-offline-qualification",
+                            event = "failed",
+                            operation = DiagnosticOperation.DownloadLoad,
+                            throwable = exception,
+                        )
+                    }
+                    null
+                }
+            if (
+                qualified != null &&
+                qualified.downloadId == record.downloadId &&
+                qualified.businessKey == record.businessKey &&
+                qualified.attemptGeneration == record.attemptGeneration
+            ) {
+                KidsDownloadQualification.Valid
+            } else {
+                KidsDownloadQualification.Missing
+            }
+        }
 
     private fun rebuildProjection() {
         projectionJob?.cancel()
@@ -391,6 +405,7 @@ private enum class KidsDownloadQualification {
 private data class KidsOfflineProjection(
     val orderIds: List<String>,
     val items: List<KidsWatchItem>,
+    val hasMissingArtifacts: Boolean,
 )
 
 private data class KidsWatchProjection(

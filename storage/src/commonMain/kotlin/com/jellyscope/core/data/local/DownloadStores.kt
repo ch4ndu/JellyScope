@@ -46,6 +46,7 @@ import com.jellyscope.core.domain.model.OfflineTrackSnapshot
 import com.jellyscope.core.domain.model.ownsActiveDownloadSlot
 import com.jellyscope.core.domain.playback.BackendSourceDescriptor
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
@@ -175,7 +176,20 @@ internal class RoomDownloadSettingsStore(
 interface DownloadRecordStore {
     fun observeAccount(accountIdentity: AccountIdentity): Flow<List<DownloadRecord>>
 
+    fun observeItem(
+        accountIdentity: AccountIdentity,
+        itemId: String,
+    ): Flow<List<DownloadRecord>> =
+        observeAccount(accountIdentity)
+            .map { records ->
+                records.filter { it.businessKey.accountIdentity == accountIdentity && it.businessKey.itemId == itemId }
+            }.distinctUntilChanged()
+
+    fun observeUsageChanges(accountIdentity: AccountIdentity): Flow<Unit> = observeAccount(accountIdentity).map { Unit }
+
     suspend fun all(): List<DownloadRecord>
+
+    suspend fun activeRecord(): DownloadRecord? = all().firstOrNull { it.state.ownsActiveDownloadSlot }
 
     suspend fun get(downloadId: DownloadId): DownloadRecord?
 
@@ -322,7 +336,24 @@ internal class RoomDownloadRecordStore(
             .map { entities -> entities.mapNotNull(DownloadRecordEntity::toModelOrNull) }
             .flowOn(platformIoDispatcher())
 
+    override fun observeItem(
+        accountIdentity: AccountIdentity,
+        itemId: String,
+    ): Flow<List<DownloadRecord>> =
+        dao
+            .observeRecordsForItem(accountIdentity.serverId, accountIdentity.userId, itemId)
+            .distinctUntilChanged()
+            .map { entities -> entities.mapNotNull(DownloadRecordEntity::toModelOrNull) }
+            .distinctUntilChanged()
+            .flowOn(platformIoDispatcher())
+
+    // Keep repeated Room emissions. Usage can change while the existence result stays the same.
+    override fun observeUsageChanges(accountIdentity: AccountIdentity): Flow<Unit> =
+        dao.observeAccountRecordExistence(accountIdentity.serverId, accountIdentity.userId).map { Unit }
+
     override suspend fun all(): List<DownloadRecord> = dao.allRecords().mapNotNull(DownloadRecordEntity::toModelOrNull)
+
+    override suspend fun activeRecord(): DownloadRecord? = dao.activeRecord()?.toModelOrNull()
 
     override suspend fun get(downloadId: DownloadId): DownloadRecord? = dao.record(downloadId.value)?.toModelOrNull()
 

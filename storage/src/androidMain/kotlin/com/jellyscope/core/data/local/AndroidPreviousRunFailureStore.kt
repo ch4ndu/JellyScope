@@ -13,6 +13,7 @@ internal class AndroidPreviousRunFailureStore(
             Context.MODE_PRIVATE,
         )
 
+    @Synchronized
     override fun write(
         throwable: Throwable,
         platform: PreviousRunFailurePlatform,
@@ -28,19 +29,28 @@ internal class AndroidPreviousRunFailureStore(
         }
     }
 
+    @Synchronized
     override fun consume(): PreviousRunFailureMarker? {
+        val values = preferences.all
+        if (values.isEmpty()) return null
         val marker =
             decodePreviousRunFailureMarker(
-                schemaVersion = preferences.getInt(PREVIOUS_RUN_FAILURE_SCHEMA_KEY, -1),
-                exceptionType = preferences.getString(PREVIOUS_RUN_FAILURE_EXCEPTION_TYPE_KEY, null),
-                platform = preferences.getString(PREVIOUS_RUN_FAILURE_PLATFORM_KEY, null),
+                schemaVersion = values[PREVIOUS_RUN_FAILURE_SCHEMA_KEY] as? Int,
+                exceptionType = values[PREVIOUS_RUN_FAILURE_EXCEPTION_TYPE_KEY] as? String,
+                platform = values[PREVIOUS_RUN_FAILURE_PLATFORM_KEY] as? String,
             )
-        clear()
+        // apply removes the marker from memory now. A later crash commit waits for the queued write.
+        runCatching { preferences.edit().clear().apply() }
         return marker
     }
 
+    @Synchronized
     override fun clear() {
-        runCatching { preferences.edit().clear().commit() }
+        // Opt-out also uses this path, so persist deletion before returning.
+        runCatching {
+            if (preferences.all.isEmpty()) return
+            preferences.edit().clear().commit()
+        }
     }
 }
 

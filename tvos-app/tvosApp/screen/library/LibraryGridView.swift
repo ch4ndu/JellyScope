@@ -16,6 +16,7 @@ private extension FocusedValues {
 
 struct LibraryGridView: View {
     let state: TvLibraryBrowseState
+    let grid: LibraryGridItems
     let onRetry: () -> Void
     let onLoadMore: (Int) -> Void
     let onPlay: (TvMediaCard) -> Void
@@ -59,11 +60,12 @@ struct LibraryGridView: View {
                 lastFocusedIndex = nil
                 proxy.scrollTo("library-grid-top", anchor: .top)
             }
-            .onChange(of: itemIdentity) { _, _ in
+            .onChange(of: grid.ids) { _, _ in
                 guard isVisible, gridOwnsFocus || focusRestorePending else { return }
                 if focusedGridOwner == true,
                    let focusedCardId,
-                   state.items.contains(where: { $0.id == focusedCardId }) {
+                   let index = grid.firstIndexById[focusedCardId] {
+                    lastFocusedIndex = index
                     return
                 }
                 focusRestorePending = true
@@ -78,7 +80,7 @@ struct LibraryGridView: View {
         }
         .onChange(of: focusedCardId) { _, itemId in
             guard let itemId,
-                  let index = state.items.firstIndex(where: { $0.id == itemId })
+                  let index = grid.firstIndexById[itemId]
             else { return }
             lastFocusedCardId = itemId
             lastFocusedIndex = index
@@ -105,7 +107,7 @@ struct LibraryGridView: View {
 
     @ViewBuilder
     private var content: some View {
-        if state.items.isEmpty {
+        if grid.cards.isEmpty {
             emptyContent
                 .focusedValue(\.libraryGridFocusOwner, true)
                 .frame(maxWidth: .infinity)
@@ -116,7 +118,7 @@ struct LibraryGridView: View {
                 columns: [GridItem(.adaptive(minimum: appearance.cards.posterWidth), spacing: TvDimensions.ribbonCardSpacing)],
                 spacing: TvDimensions.ribbonSpacing
             ) {
-                ForEach(Array(state.items.enumerated()), id: \.element.id) { index, card in
+                ForEach(grid.cards, id: \.id) { card in
                     MediaCardView(
                         card: card,
                         width: appearance.cards.posterWidth,
@@ -128,7 +130,7 @@ struct LibraryGridView: View {
                     .focused($focusedCardId, equals: card.id)
                     .focusedValue(\.libraryGridFocusOwner, true)
                     .onAppear {
-                        requestMoreIfNeeded(at: index)
+                        if let index = grid.firstIndexById[card.id] { requestMoreIfNeeded(at: index) }
                     }
                 }
             }
@@ -173,10 +175,6 @@ struct LibraryGridView: View {
         }
     }
 
-    private var itemIdentity: String {
-        state.items.map(\.id).joined(separator: ",")
-    }
-
     private func requestMoreIfNeeded(at index: Int) {
         guard state.canLoadMore else { return }
         onLoadMore(index)
@@ -198,20 +196,16 @@ struct LibraryGridView: View {
                 await Task.yield()
                 guard !Task.isCancelled, isVisible else { return }
             }
-            guard state.items.contains(where: { $0.id == target }) else { return }
+            guard grid.firstIndexById[target] != nil else { return }
             focusedCardId = target
         }
     }
 
     private var restoredCardId: String? {
-        if let lastFocusedCardId,
-           state.items.contains(where: { $0.id == lastFocusedCardId }) {
+        if let lastFocusedCardId, grid.firstIndexById[lastFocusedCardId] != nil {
             return lastFocusedCardId
         }
-        if let lastFocusedIndex,
-           !state.items.isEmpty {
-            return state.items[min(lastFocusedIndex, state.items.count - 1)].id
-        }
-        return state.items.first?.id
+        guard let lastFocusedIndex, !grid.ids.isEmpty else { return grid.ids.first }
+        return grid.ids[min(lastFocusedIndex, grid.ids.count - 1)]
     }
 }

@@ -3,13 +3,31 @@
 import SharedTv
 import SwiftUI
 
-struct DownloadSettingsView: View {
-    @StateObject private var model: DownloadsModel
-    @State private var customWholeGb = ""
+struct StandaloneDownloadSettingsView: View {
+    let session: Session
+    @State private var model: DownloadsModel?
 
-    init(session: Session) {
-        _model = StateObject(wrappedValue: DownloadsModel(session: session))
+    var body: some View {
+        ZStack {
+            if let model {
+                DownloadSettingsView(model: model)
+            } else {
+                ProgressView(String(localized: "Loading storage…"))
+            }
+        }
+        .onAppear {
+            if model == nil { model = DownloadsModel(session: session, storageOnly: true) }
+        }
+        .onDisappear {
+            model?.close()
+            model = nil
+        }
     }
+}
+
+struct DownloadSettingsView: View {
+    @ObservedObject var model: DownloadsModel
+    @State private var customWholeGb = ""
 
     var body: some View {
         NavigationStack {
@@ -49,7 +67,7 @@ struct DownloadSettingsView: View {
                         }
                         .disabled(Int64(customWholeGb) == nil || model.state.isRefreshingStorage)
                     }
-                } else {
+                } else if model.state.error != .loadfailed || model.state.isRefreshingStorage {
                     Section {
                         ProgressView(String(localized: "Loading storage…"))
                     }
@@ -59,6 +77,10 @@ struct DownloadSettingsView: View {
                     Section {
                         Label(error.message, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.orange)
+                        if error == .loadfailed {
+                            Button(String(localized: "Retry"), action: model.refreshStorage)
+                                .disabled(model.state.isRefreshingStorage)
+                        }
                     }
                 }
 
@@ -70,7 +92,6 @@ struct DownloadSettingsView: View {
             }
             .navigationTitle(String(localized: "Download Storage"))
         }
-        .onDisappear(perform: model.close)
     }
 
     private func presets(maximumBytes: Int64) -> [Int64] {

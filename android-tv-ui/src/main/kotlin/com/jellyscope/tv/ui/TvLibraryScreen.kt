@@ -307,8 +307,8 @@ private fun TvLibraryBrowseRoute(
     val libraryViewModel =
         viewModel ?: tvRouteViewModel(
             key = viewModelKey,
-            parameters = { parametersOf(session, parentId, collectionType) },
-            demo = { LibraryBrowseViewModel(it, parentId, collectionType) },
+            parameters = { parametersOf(session, parentId, collectionType, initialFilters ?: LibraryFilterSelection()) },
+            demo = { LibraryBrowseViewModel(it, parentId, collectionType, initialFilters ?: LibraryFilterSelection()) },
         )
     val state by libraryViewModel.state.collectAsStateWithLifecycle()
     val tvUiPreferencesStore = koinInject<TvUiPreferencesStore>()
@@ -407,9 +407,8 @@ internal fun TvLibraryContent(
     onAmbientPresentationChanged: (TvHeroAmbientPresentation) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var focusedCard by remember { mutableStateOf<Pair<MediaCardUi, Boolean>?>(null) }
-    var heroCard by remember { mutableStateOf<Pair<MediaCardUi, Boolean>?>(null) }
-    val heroItem = heroCard?.first
+    var focusedItem by remember { mutableStateOf<MediaCardUi?>(null) }
+    var focusedWide by remember { mutableStateOf(false) }
     var sortPickerOpen by rememberSaveable { mutableStateOf(false) }
     var filterPickerOpen by rememberSaveable { mutableStateOf(false) }
     val sortButtonRequester = remember { FocusRequester() }
@@ -418,15 +417,12 @@ internal fun TvLibraryContent(
     val gridFocusRequester = remember { FocusRequester() }
     val loadingFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(focusedCard) {
-        val target = focusedCard ?: return@LaunchedEffect
-        if (heroItem != null && heroItem.id != target.first.id) delay(HERO_SETTLE_MS)
-        heroCard = target
-    }
     val heroVisible = showGridHero && state.items.isNotEmpty()
+    val heroCard = if (heroVisible) rememberSettledHeroCard(focusedItem, focusedWide) else null
+    val heroItem = heroCard?.first
     val ambientState =
         rememberTvHeroAmbientState(
-            item = heroItem.takeIf { heroVisible },
+            item = heroItem,
             surface = TvHeroAmbientSurface.Library,
             wide = heroCard?.second == true,
             accountKey = "${session.serverId}|${session.userId}",
@@ -598,7 +594,9 @@ internal fun TvLibraryContent(
         val removedId = gridOwnerId.value ?: return@LaunchedEffect
         val path = coordinator.activePath ?: return@LaunchedEffect
         if (path.scopeKey != "library/grid" || path.targetKey != "item:$removedId") return@LaunchedEffect
-        if (state.items.any { it.id == removedId }) return@LaunchedEffect
+        if (state.items.getOrNull(path.fallbackIndex)?.id == removedId || state.items.any { it.id == removedId }) {
+            return@LaunchedEffect
+        }
         val inputGeneration = hostedRailController.inputGeneration
 
         fun ownsRemoval(): Boolean =
@@ -770,7 +768,8 @@ internal fun TvLibraryContent(
                 onItemPlayDirect = onItemPlayDirect,
                 onItemFocused = { item, wide ->
                     gridOwnerId.value = item.id
-                    focusedCard = item to wide
+                    focusedItem = item
+                    focusedWide = wide
                 },
                 onFocusRegionChanged = onFocusRegionChanged,
                 onPosterLoaded = if (heroVisible) ambientState.onPosterLoaded else null,
@@ -826,6 +825,21 @@ internal fun TvLibraryContent(
             )
         }
     }
+}
+
+@Composable
+internal fun rememberSettledHeroCard(
+    focusedItem: MediaCardUi?,
+    wide: Boolean = false,
+): Pair<MediaCardUi, Boolean>? {
+    var settled by remember { mutableStateOf<Pair<MediaCardUi, Boolean>?>(null) }
+    if (focusedItem != null) {
+        LaunchedEffect(focusedItem, wide) {
+            if (settled != null && settled?.first?.id != focusedItem.id) delay(HERO_SETTLE_MS)
+            settled = focusedItem to wide
+        }
+    }
+    return settled
 }
 
 private fun requestLibraryContentFocus(

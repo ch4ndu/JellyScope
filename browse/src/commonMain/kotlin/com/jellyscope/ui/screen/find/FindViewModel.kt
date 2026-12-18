@@ -24,11 +24,13 @@ import com.jellyscope.core.util.DiagnosticOperation
 import com.jellyscope.core.util.DiagnosticTag
 import com.jellyscope.core.util.diagnosticLogger
 import com.jellyscope.core.util.formatSafeFailureDiagnostic
+import com.jellyscope.core.util.runCatchingCancellable
 import com.jellyscope.ui.component.toMediaCardUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -234,21 +236,25 @@ class FindViewModel(
         searchJob =
             viewModelScope.launch {
                 val suggestions =
-                    if (queryState.queryText.isNotBlank() && queryState.selectedPerson == null) {
-                        findPersonsUseCase(queryState.queryText).getOrElse { emptyList() }
+                    if (query.text.isNotBlank()) {
+                        async(workDispatcher) {
+                            runCatchingCancellable { findPersonsUseCase(query.text).getOrThrow() }
+                                .getOrDefault(emptyList())
+                                .map { person -> person.toUi() }
+                        }
                     } else {
-                        emptyList()
+                        null
                     }
-                val searchResult = searchLibraryUseCase(query)
+                val searchResult =
+                    withContext(workDispatcher) {
+                        runCatchingCancellable { searchLibraryUseCase(query).getOrThrow() }.map { it.toUi() }
+                    }
+                val mappedSuggestions = suggestions?.await().orEmpty()
+                if (state.value.activeRequestToken != requestToken) return@launch
 
-                // Project results off Main before publishing the transition.
-                val mappedSuggestions = withContext(workDispatcher) { suggestions.map { person -> person.toUi() } }
                 searchResult.fold(
                     onSuccess = { results ->
-                        val mappedResults = withContext(workDispatcher) { results.toUi() }
-                        if (state.value.activeRequestToken != requestToken) return@fold
-
-                        reduce(FindChange.SearchSucceeded(requestToken, mappedSuggestions, mappedResults))
+                        reduce(FindChange.SearchSucceeded(requestToken, mappedSuggestions, results))
                         if (addRecent != null && history != null) enqueueRecentSearch(addRecent, history)
                     },
                     onFailure = {

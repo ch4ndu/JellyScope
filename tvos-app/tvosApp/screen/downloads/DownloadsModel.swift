@@ -25,8 +25,10 @@ final class DownloadsModel: ObservableObject {
     private var handle: WatchHandle?
     private var closed = false
 
-    init(session: Session) {
-        let presenter = TvosEntry.shared.downloadsPresenter(session: session)
+    init(session: Session, storageOnly: Bool = false) {
+        let presenter = storageOnly
+            ? TvosEntry.shared.downloadStoragePresenter(session: session)
+            : TvosEntry.shared.downloadsPresenter(session: session)
         self.presenter = presenter
         self.state = presenter.state.value as! TvDownloadsState
         self.handle = presenter.watchState { [weak self] state in
@@ -36,6 +38,10 @@ final class DownloadsModel: ObservableObject {
 
     func refresh() {
         presenter.accept(intent: TvDownloadsIntentRefresh.shared)
+    }
+
+    func refreshStorage() {
+        presenter.accept(intent: TvDownloadsIntentRefreshStorage.shared)
     }
 
     func configureQuota(wholeGb: Int64) {

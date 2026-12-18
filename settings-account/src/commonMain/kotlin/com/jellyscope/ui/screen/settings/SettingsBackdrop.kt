@@ -14,6 +14,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import com.jellyscope.ui.adaptive.WindowWidthTier
+import com.jellyscope.ui.component.launch.rememberLaunchBackdropImage
 import com.jellyscope.ui.theme.Dimensions
 import com.jellyscope.ui.theme.JellyfinPalette
 import com.jellyscope.ui.theme.LocalAppBackgroundBrush
@@ -33,7 +34,7 @@ internal fun SettingsBackdrop(modifier: Modifier = Modifier) {
                     .fillMaxSize()
                     .background(LocalAppBackgroundBrush.current),
         ) {
-            rememberSettingsBackdropImage(useLandscapeBackdrop)?.let { backdrop ->
+            rememberLaunchBackdropImage(useLandscapeBackdrop)?.let { backdrop ->
                 Image(
                     bitmap = backdrop,
                     contentDescription = null,

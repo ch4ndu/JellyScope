@@ -28,6 +28,7 @@ import com.jellyscope.core.domain.model.SendClientLogsResult
 import com.jellyscope.core.domain.playback.MediaSegment
 import com.jellyscope.core.domain.playback.PlaybackInfo
 import com.jellyscope.core.domain.playback.PlaybackInfoRequestPolicy
+import com.jellyscope.core.domain.usecase.DiscoveryLoad
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
@@ -88,6 +89,9 @@ interface MediaRepository {
 
     suspend fun getUpcomingEpisodes(forceRefresh: Boolean = false): Result<List<MediaItem>> = Result.success(emptyList())
 
+    suspend fun getUpcomingEpisodesWithFreshness(forceRefresh: Boolean): Result<DiscoveryLoad<List<MediaItem>>> =
+        getUpcomingEpisodes(forceRefresh).map { DiscoveryLoad(it) }
+
     suspend fun getLibraryItems(request: LibraryItemsRequest): Result<PagedItems> =
         Result.success(
             PagedItems(
@@ -104,10 +108,20 @@ interface MediaRepository {
         forceRefresh: Boolean = false,
     ): Result<List<LibraryFacet>> = Result.success(emptyList())
 
+    suspend fun getGenresWithFreshness(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ): Result<DiscoveryLoad<List<LibraryFacet>>> = getGenres(parentId, forceRefresh).map { DiscoveryLoad(it) }
+
     suspend fun getStudios(
         parentId: String?,
         forceRefresh: Boolean = false,
     ): Result<List<LibraryFacet>> = Result.success(emptyList())
+
+    suspend fun getStudiosWithFreshness(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ): Result<DiscoveryLoad<List<LibraryFacet>>> = getStudios(parentId, forceRefresh).map { DiscoveryLoad(it) }
 
     suspend fun getLibraryFilters(parentId: String?): Result<LibraryFacets> = Result.success(LibraryFacets())
 
@@ -120,6 +134,11 @@ interface MediaRepository {
         parentId: String? = null,
         forceRefresh: Boolean = false,
     ): Result<List<MediaItem>> = Result.success(emptyList())
+
+    suspend fun getCollectionsWithFreshness(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ): Result<DiscoveryLoad<List<MediaItem>>> = getCollections(parentId, forceRefresh).map { DiscoveryLoad(it) }
 
     suspend fun getCollectionItems(
         collectionId: String,
@@ -153,6 +172,9 @@ interface MediaRepository {
     ): Result<PersonFilmography> = getPersonItems(personId)
 
     suspend fun getSuggestions(forceRefresh: Boolean = false): Result<MediaSuggestions> = Result.success(MediaSuggestions(seedItem = null))
+
+    suspend fun getSuggestionsWithFreshness(forceRefresh: Boolean): Result<DiscoveryLoad<MediaSuggestions>> =
+        getSuggestions(forceRefresh).map { DiscoveryLoad(it) }
 
     suspend fun getItemsByIds(ids: List<String>): Result<List<MediaItem>> = Result.success(emptyList())
 

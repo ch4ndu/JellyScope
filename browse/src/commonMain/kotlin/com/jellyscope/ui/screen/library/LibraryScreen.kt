@@ -57,18 +57,18 @@ fun LibraryScreen(
     initialFilterLabel: String? = null,
     collectionType: LibraryCollectionType = LibraryCollectionType.Other,
     viewModel: LibraryBrowseViewModel =
-        demoViewModel(parentId) { LibraryBrowseViewModel(it, parentId.takeIf(String::isNotBlank), collectionType) } ?: koinViewModel(
-            parameters = { parametersOf(session, parentId.takeIf { id -> id.isNotBlank() }, collectionType) },
+        demoViewModel(parentId) {
+            LibraryBrowseViewModel(it, parentId.takeIf(String::isNotBlank), collectionType, initialFilters ?: LibraryFilterSelection())
+        } ?: koinViewModel(
+            parameters = {
+                parametersOf(session, parentId.takeIf(String::isNotBlank), collectionType, initialFilters ?: LibraryFilterSelection())
+            },
         ),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     OnResumeEffect { viewModel.accept(LibraryBrowseIntent.Refresh) }
-
-    LaunchedEffect(viewModel, initialFilters) {
-        initialFilters?.let { filters -> viewModel.accept(LibraryBrowseIntent.SetFilters(filters)) }
-    }
 
     LibraryContent(
         session = session,

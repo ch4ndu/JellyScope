@@ -5,6 +5,7 @@ package com.jellyscope.core.playback
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.playback.LocalSubtitleKind
 import com.jellyscope.core.domain.playback.PlaybackPlan
+import com.jellyscope.core.domain.playback.PlaybackStatus
 import com.jellyscope.core.domain.playback.ProgressReportingPolicy
 import com.jellyscope.core.domain.playback.StreamMode
 import com.jellyscope.core.domain.playback.SubtitleActivationIdentity
@@ -27,6 +28,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -36,6 +38,50 @@ import kotlin.test.assertTrue
  * — is issued outside that lock under a lease that teardown must await.
  */
 class MpvPlayerControllerEngineLeaseTest {
+    @Test
+    fun stopDuringRemoteSubtitleLoadDefersReplacementAndOnlyResumesTheNewFile() {
+        val lib = LeaseLibMpv(blockStop = true)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val controller = MpvPlayerController(leaseSession, scope, lib)
+        try {
+            controller.prepare(externalSubtitlePlan(leaseSubtitleTarget), remoteSubtitleAsset)
+            val epoch = assertNotNull(controller.runtimeDiagnostics.value.prepareEpoch)
+            lib.enqueueStart(lib.currentPlaylistEntryId)
+            lib.enqueueFileLoaded()
+            assertTrue(lib.subAddEntered.await(3L, TimeUnit.SECONDS))
+            val beforeStop = lib.lifecycle.size
+
+            controller.stop()
+            assertTrue(lib.stopEntered.await(3L, TimeUnit.SECONDS))
+            assertEquals(PlaybackStatus.Buffering, controller.playbackState.value.status)
+            val replacement =
+                playbackPlan().copy(
+                    itemId = "item-2",
+                    mediaSourceId = "source-2",
+                    streamUrl = "https://jellyfin.example/Videos/item-2/stream",
+                    startPositionMs = 8_000L,
+                )
+            controller.prepare(replacement)
+            controller.play()
+
+            assertTrue(assertNotNull(controller.runtimeDiagnostics.value.prepareEpoch) > epoch)
+            assertEquals(PlaybackStatus.Loading, controller.playbackState.value.status)
+            assertEquals(8_000L, controller.playbackState.value.positionMs)
+            assertTrue(lib.lifecycle.drop(beforeStop).isEmpty())
+
+            lib.releaseSubAdd.countDown()
+            lib.releaseStop.countDown()
+            waitUntil { "pause=no" in lib.lifecycle }
+            assertEquals(listOf("stop", "loadfile", "pause=no"), lib.lifecycle.drop(beforeStop))
+            assertEquals(replacement.streamUrl, lib.commands.last { it.firstOrNull() == "loadfile" }.getOrNull(1))
+        } finally {
+            lib.releaseSubAdd.countDown()
+            lib.releaseStop.countDown()
+            controller.release()
+            scope.cancel()
+        }
+    }
+
     @Test
     fun nativeLayerSurvivesDeferredLeasesAndDestroyWithoutARenderContext() {
         val lib = LeaseLibMpv()
@@ -246,9 +292,13 @@ class MpvPlayerControllerEngineLeaseTest {
     }
 }
 
-private class LeaseLibMpv : LibMpv {
+private class LeaseLibMpv(
+    blockStop: Boolean = false,
+) : LibMpv {
     val subAddEntered = CountDownLatch(1)
     val releaseSubAdd = CountDownLatch(1)
+    val stopEntered = CountDownLatch(1)
+    val releaseStop = CountDownLatch(if (blockStop) 1 else 0)
     val terminateEntered = CountDownLatch(1)
     val releaseTerminate = CountDownLatch(1)
     val blockTerminate = AtomicBoolean(false)
@@ -292,6 +342,7 @@ private class LeaseLibMpv : LibMpv {
         data: String,
     ): Int {
         propertyWrites += "$name=$data"
+        if (name == "pause" && data == "no") lifecycle += "pause=no"
         return 0
     }
 
@@ -326,7 +377,14 @@ private class LeaseLibMpv : LibMpv {
         commands += command
         return when (command.firstOrNull()) {
             "loadfile" -> {
+                lifecycle += "loadfile"
                 currentPlaylistEntryId += 1L
+                0
+            }
+            "stop" -> {
+                stopEntered.countDown()
+                check(releaseStop.await(10L, TimeUnit.SECONDS))
+                lifecycle += "stop"
                 0
             }
             "sub-add" -> {

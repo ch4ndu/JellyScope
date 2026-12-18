@@ -84,9 +84,7 @@ data class MediaCardUi(
     val isFavorite: Boolean = false,
     val unplayedCount: Int?,
     val imageUrl: String?,
-    // The inputs the URL above was built from, when they are known. Cards prefer
-    // this so they can request the variant width they are going to decode at;
-    // `imageUrl` remains the fallback for producers that only have a finished URL.
+    /** Optional source for requesting [imageUrl] at the card's decode width. */
     val imageRef: MediaImageRef? = null,
     val kind: MediaCardKind,
     val supported: Boolean = true,
@@ -102,6 +100,8 @@ data class MediaCardUi(
     val backdropUrl: String? = null,
     val resumePositionTicks: Long? = null,
     val libraryCollectionType: LibraryCollectionType? = null,
+    /** Source selected for [backdropUrl], including primary artwork when it is the fallback. */
+    val backdropRef: MediaImageRef? = null,
 )
 
 enum class MediaCardKind {
@@ -410,25 +410,27 @@ data class ImageDecode(
     }
 }
 
-/**
- * Everything needed to build an image URL, so the requested variant width can be
- * chosen where the display size is known rather than baked in by the mapper.
- *
- * Building the URL here keeps display-size selection out of the data layer; the
- * tile scale and density are available only inside composition.
- */
+/** A Jellyfin image whose request width can be chosen at the display site. */
 data class MediaImageRef(
     val serverUrl: String,
     val itemId: String,
     val type: JellyfinImageType,
     val tag: String?,
-)
+) {
+    internal fun url(
+        builder: JellyfinImageUrlBuilder,
+        maxWidth: Int,
+    ): String =
+        builder.build(
+            serverUrl = serverUrl,
+            itemId = itemId,
+            type = type,
+            tag = tag,
+            maxWidth = maxWidth,
+        )
+}
 
-/**
- * Request for an image whose URL is built here, at the width it will be decoded
- * at, so the download and the decode agree instead of the server sending a fixed
- * 300px variant that then gets scaled to something else.
- */
+/** Requests the source variant at the decode width before any measured quality reduction. */
 @Composable
 fun authenticatedImageRequest(
     image: MediaImageRef,
@@ -445,13 +447,7 @@ fun authenticatedImageRequest(
         }
     val imageUrl =
         remember(image, decode.width, imageUrlBuilder) {
-            imageUrlBuilder.build(
-                serverUrl = image.serverUrl,
-                itemId = image.itemId,
-                type = image.type,
-                tag = image.tag,
-                maxWidth = decode.width,
-            )
+            image.url(imageUrlBuilder, maxWidth = decode.width)
         }
     return authenticatedImageRequest(imageUrl, session, decode)
 }

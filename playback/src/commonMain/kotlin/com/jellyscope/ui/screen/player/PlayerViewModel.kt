@@ -298,10 +298,16 @@ class PlayerViewModel(
     private val _selectedPlaybackTarget = MutableStateFlow(initialPlaybackTarget)
     val selectedPlaybackTarget: StateFlow<PlayerPlaybackTarget> = _selectedPlaybackTarget.asStateFlow()
     private var selectedPlaybackGeneration = 0L
+    private var pendingQueueIds: List<String>? = null
     private var queueState =
-        PlayerQueueState(
-            ids = normalizedQueue(initialItemId = itemId, queue = if (isKidsSingleAsset) emptyList() else queue),
-        )
+        when {
+            isKidsSingleAsset || offlineDownloadId != null -> PlayerQueueState(ids = emptyList())
+            queue.size <= QUEUE_METADATA_BATCH_SIZE -> PlayerQueueState(ids = normalizedQueue(itemId, queue))
+            else -> {
+                pendingQueueIds = queue
+                PlayerQueueState(ids = emptyList())
+            }
+        }
     private var currentItemId = itemId
     private var currentStartPositionTicks = startPositionTicks
     private var playSessionId = deviceInfoProvider.newDeviceId()
@@ -407,6 +413,7 @@ class PlayerViewModel(
     private var recordedFailurePrepareEpoch: Long? = null
     private var playlistMetadataJob: Job? = null
     private var derivedEpisodeQueueJob: Job? = null
+    private var queueShuffleJob: Job? = null
     private var queueSwitchJob: Job? = null
     private var replanJob: Job? = null
     private var replanRequestGeneration = 0L
@@ -1316,19 +1323,34 @@ class PlayerViewModel(
     }
 
     private fun shuffleQueue() {
-        if (isKidsSingleAsset || queueState.ids.size <= 1) return
+        if (disposed || isKidsSingleAsset || queueState.ids.size <= 1) return
         invalidateBackendSwitch()
-        val existingItemsById = queueState.itemsById()
-        queueState = queueState.shuffled(currentItemId, existingItemsById)
-        publishContent()
-        if (queueState.ids.any { id -> id !in existingItemsById }) {
-            fetchPlaylistMetadata()
+        queueShuffleJob?.cancel()
+        val switching = queueSwitchJob?.takeIf { queueSwitchInFlight && it.isActive }
+        if (switching == null && queueState.ids.size <= QUEUE_METADATA_BATCH_SIZE) {
+            queueState = queueState.shuffled()
+            publishContent()
+            return
         }
+        queueShuffleJob =
+            viewModelScope.launch {
+                // The accepted switch still owns an index in the outgoing order until Stop settles.
+                switching?.join()
+                val source = queueState
+                val itemId = currentItemId
+                projectQueue(
+                    ownsRequest = {
+                        queueState.ids === source.ids && queueState.currentIndex == source.currentIndex && currentItemId == itemId
+                    },
+                    transform = PlayerQueueState::shuffled,
+                )
+            }
     }
 
     private fun stop() {
         // Close before invalidation so deferred Stop already refuses recovery and drops PiP evidence.
         recoveryClosedByStop = true
+        queueShuffleJob?.cancel()
         pendingPictureInPictureRecoveryTrigger = null
         externalLaunchEpoch += 1L
         externalLaunchesClosed = true
@@ -2200,6 +2222,7 @@ class PlayerViewModel(
         playlistMetadataJob?.cancel()
         playlistMetadataJob = null
         derivedEpisodeQueueJob?.cancel()
+        queueShuffleJob?.cancel()
         playbackReportingCoordinator.dispose(playerController.playbackState.value.positionMs)
         releaseOwnedPlayerController()
     }
@@ -2277,21 +2300,31 @@ class PlayerViewModel(
         }
         val effectiveStartPositionTicks = options.startPositionTicks
         currentStartPositionTicks = effectiveStartPositionTicks
+        val launchScope = CoroutineScope(currentCoroutineContext())
+        val initialQueue =
+            pendingQueueIds?.let { ids ->
+                launchScope.async(workDispatcher) { PlayerQueueState(ids = normalizedQueue(itemId, ids)) }
+            }
         // Fetch skip segments concurrently so they do not delay first frame.
         val segmentsDeferred =
-            CoroutineScope(currentCoroutineContext()).async(workDispatcher) {
+            launchScope.async(workDispatcher) {
                 getMediaSegmentsUseCase(itemId).getOrDefault(emptyList())
             }
         val detail =
             withContext(workDispatcher) {
                 getItemDetailUseCase(itemId, includePlaybackFields = true).getOrNull()
             }
+        val preparedQueue = initialQueue?.await()
         // A superseded detail read must not publish an Error over the newer launch.
         currentCoroutineContext().ensureActive()
         if (!isCurrentPlaybackLaunch(launchGeneration, itemId)) {
             segmentsDeferred.cancel()
             clearPlaybackLaunch(launchGeneration)
             return false
+        }
+        if (preparedQueue != null) {
+            queueState = preparedQueue
+            pendingQueueIds = null
         }
         val selectedVersion = detail?.selectedVersion(options.mediaSourceId)
 
@@ -2779,7 +2812,7 @@ class PlayerViewModel(
         activePlaybackPreferences = launchContext.playbackPreferences
         currentItemId = itemId
         currentStartPositionTicks = startPositionTicks
-        queueState = PlayerQueueState(ids = listOf(itemId), playlist = queueState.playlist)
+        queueState = PlayerQueueState(ids = listOf(itemId))
         activePlaybackTimelineFacts = offlineProjection.timelineFacts
         chapters = offlineProjection.chapters
         trickplay = null
@@ -6352,7 +6385,7 @@ class PlayerViewModel(
     private fun upNextFor(playbackState: PlaybackState): UpNextInfo? =
         queueProjection.upNextFor(
             playbackState = playbackState,
-            playlist = queueState.playlist,
+            queue = queueState,
             mediaSegments = mediaSegments,
         )
 
@@ -6481,6 +6514,7 @@ class PlayerViewModel(
             return
         }
         if (explicitPlaybackAction) recoveryClosedByStop = false
+        queueShuffleJob?.cancel()
         invalidateBackendSwitch()
         autoplayGeneration += 1
         // Invalidate identity before async planning so held seeks cancel now.
@@ -6526,38 +6560,26 @@ class PlayerViewModel(
             return
         }
 
-        val sourceItemId = item.id
+        val source = queueState
         derivedEpisodeQueueJob =
             viewModelScope.launch {
-                val derivedQueue =
-                    try {
-                        withContext(workDispatcher) {
-                            getChronologicalEpisodeQueue(item)
-                                .getOrDefault(emptyList())
-                        }
-                    } catch (exception: CancellationException) {
-                        throw exception
-                    } catch (exception: Throwable) {
-                        emptyList()
-                    }
-                val derivedIds =
-                    normalizedQueue(
-                        initialItemId = sourceItemId,
-                        queue = derivedQueue.map { episode -> episode.id },
-                    )
-                if (currentItemId != sourceItemId || queueState.ids.isNotEmpty() || derivedIds.isEmpty()) {
-                    return@launch
-                }
-
-                // Build full-series queue projections off Main.
-                val resolvedItems =
+                val derived =
                     withContext(workDispatcher) {
-                        val itemsById = derivedQueue.associateBy { episode -> episode.id }
-                        queueProjection.queueItemsForMediaItems(derivedIds, itemsById)
-                    }
-                // Do not overwrite a queue installed during the off-Main build.
-                if (currentItemId != sourceItemId) return@launch
-                queueState = queueState.withDerivedEpisodes(derivedIds, resolvedItems) ?: return@launch
+                        val episodes =
+                            try {
+                                getChronologicalEpisodeQueue(item).getOrThrow()
+                            } catch (exception: CancellationException) {
+                                throw exception
+                            } catch (_: Throwable) {
+                                return@withContext null
+                            }
+                        val ids = normalizedQueue(item.id, episodes.map { episode -> episode.id })
+                        if (ids.isEmpty()) return@withContext null
+                        val itemsById = episodes.associateBy { episode -> episode.id }
+                        PlayerQueueState(ids, queueProjection.queueItemsForMediaItems(ids, itemsById), metadataComplete = true)
+                    } ?: return@launch
+                if (!isActive || disposed || currentItemId != item.id || queueState !== source) return@launch
+                queueState = derived
                 publishContent()
             }
     }
@@ -6569,17 +6591,40 @@ class PlayerViewModel(
             viewModelScope.launch(start = CoroutineStart.LAZY) {
                 val owner = coroutineContext[Job]
                 try {
-                    val resolvedItemsById = queueProjection.resolveQueueItems(queueState.ids)
-                    if (!isActive || disposed || playlistMetadataJob !== owner) return@launch
-                    // A shuffle keeps the same request but owns the new order and current index.
-                    queueState = queueState.withMetadata(resolvedItemsById)
-                    publishContent()
+                    queueProjection.resolveQueueItems(queueState) { items, complete ->
+                        projectQueue(ownsRequest = { playlistMetadataJob === owner }) { queue -> queue.withMetadata(items, complete) }
+                    }
                 } finally {
                     if (playlistMetadataJob === owner) playlistMetadataJob = null
                 }
             }
         playlistMetadataJob = job
         job.start()
+    }
+
+    private suspend fun projectQueue(
+        ownsRequest: () -> Boolean,
+        transform: (PlayerQueueState) -> PlayerQueueState,
+    ) {
+        while (true) {
+            val source = queueState
+            val projected = withContext(workDispatcher) { transform(source) }
+            currentCoroutineContext().ensureActive()
+            if (disposed || !ownsRequest()) return
+            val current = queueState
+            // An empty final batch changes completion without replacing the rows.
+            if (
+                source.ids !== current.ids ||
+                source.playlist?.items !== current.playlist?.items ||
+                source.metadataComplete != current.metadataComplete
+            ) {
+                continue
+            }
+            if (current.ids.getOrNull(current.currentIndex) != currentItemId) return
+            queueState = if (source.currentIndex == current.currentIndex) projected else projected.select(current.currentIndex)
+            if (!queueSwitchInFlight && state.value is PlayerUiState.Content) publishContent()
+            return
+        }
     }
 }
 

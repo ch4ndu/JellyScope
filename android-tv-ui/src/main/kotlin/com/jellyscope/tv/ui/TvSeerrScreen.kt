@@ -41,8 +41,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -95,10 +97,8 @@ import com.jellyscope.ui.component.DetailTitleStyle
 import com.jellyscope.ui.component.FocusableBox
 import com.jellyscope.ui.component.LoadMoreOnApproachEnd
 import com.jellyscope.ui.component.MeasuredAsyncImage
-import com.jellyscope.ui.component.MediaCardUi
 import com.jellyscope.ui.component.PersonCard
 import com.jellyscope.ui.component.TmdbCredits
-import com.jellyscope.ui.focus.FocusRestoreRequest
 import com.jellyscope.ui.generated.resources.Res
 import com.jellyscope.ui.generated.resources.library_filters
 import com.jellyscope.ui.generated.resources.seerr_back
@@ -201,7 +201,6 @@ import com.jellyscope.ui.screen.seerr.seerrSectionText
 import com.jellyscope.ui.theme.Dimensions
 import com.jellyscope.ui.theme.LocalAppBackgroundBrush
 import com.jellyscope.ui.theme.LocalJellyfinPalette
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -209,13 +208,28 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
-private data class SeerrRetryFocusReturn(
+private data class SeerrFeedFocusReturn(
     val requestRevision: Long,
     val inputGeneration: Long,
     val rowId: String?,
     val index: Int,
     val cancelled: Boolean = false,
 )
+
+private fun Set<String>.fallbackInGroup(
+    preferred: String,
+    fallbackIndex: Int,
+): String? {
+    val group = preferred.substringBefore(':')
+    var last: String? = null
+    var index = 0
+    for (key in this) {
+        if (key.substringBefore(':') != group) continue
+        if (index++ >= fallbackIndex) return key
+        last = key
+    }
+    return last
+}
 
 private fun SeerrViewModel.entryIntents(entryId: Long?): (SeerrIntent) -> Unit =
     { intent ->
@@ -324,21 +338,27 @@ private fun TvSeerrContent(
     val detail = state.detail
     val heroEntry = "requests:${state.section}:${state.catalog}:${state.feed.resetRevision}"
     val demo = LocalDemoPresentation.current != null
-    var focusedHeroItem by remember(account, heroEntry, detail?.entryId) { mutableStateOf<MediaCardUi?>(null) }
+    val browseSlots =
+        if (state.ownerValid && state.section != SeerrSection.Connection) tvSeerrBrowseSlots(state, demo) else emptyMap()
     val feedAvailable =
         detail == null &&
             state.section != SeerrSection.Connection &&
             state.ownerValid &&
             !state.restricted &&
             state.connected
+    val heroFocus = remember(account, heroEntry, detail?.entryId, feedAvailable) { TvGridHeroFocus() }
     val currentHeroItem =
-        focusedHeroItem?.takeIf { feedAvailable }?.let { focused ->
-            state.feed.rows
-                .firstOrNull { it.id == focused.id }
-                ?.card
+        heroFocus.visibleId?.let { id ->
+            browseSlots[id]?.let { index ->
+                state.feed.rows
+                    .getOrNull(index)
+                    ?.takeIf { it.id == id }
+                    ?.card
+            }
         }
     val hero = rememberTvBrowseHero(account, currentHeroItem, TvHeroAmbientSurface.Requests, heroEntry, publicArtwork = true)
     val heroVisible = feedAvailable && hero.enabled && state.feed.rows.isNotEmpty()
+    heroFocus.BindVisibility(heroVisible)
     val rail = LocalTvHostedRailController.current
     val coordinator = LocalTvFocusCoordinator.current
     val routeEntry = coordinator?.activeRouteEntryId
@@ -364,12 +384,10 @@ private fun TvSeerrContent(
     val body = rememberTvFocusScopeNode(listOf("requests", surface))
     val currentState by rememberUpdatedState(state)
     val currentBody by rememberUpdatedState(body)
-    val browseSlots =
-        if (state.ownerValid && state.section != SeerrSection.Connection) tvSeerrBrowseSlots(state, demo) else emptyMap()
     val currentBrowseSlots by rememberUpdatedState(browseSlots)
     val currentTab by rememberUpdatedState(selectedTab)
-    var pendingEntry by remember { mutableStateOf(false) }
-    var entryGeneration by remember { mutableStateOf(0L) }
+    var pendingEntryGeneration by remember { mutableStateOf<Long?>(null) }
+    var localInputGeneration by remember { mutableLongStateOf(0L) }
     var entrySurface by remember { mutableStateOf("") }
     val currentSurface by rememberUpdatedState(surface)
     var requestBodyEntry by remember { mutableStateOf<(() -> Boolean)?>(null) }
@@ -394,7 +412,7 @@ private fun TvSeerrContent(
         state.hideAvailable,
         feedAvailable,
         picker,
-    ) { mutableStateOf<SeerrRetryFocusReturn?>(null) }
+    ) { mutableStateOf<SeerrFeedFocusReturn?>(null) }
     val refreshRequester = header.rememberChildRequester("refresh")
     val manageRequester = header.rememberChildRequester(SeerrSection.Connection.name)
     val catalogRequester = header.rememberChildRequester("catalog")
@@ -408,9 +426,8 @@ private fun TvSeerrContent(
     val enterContent =
         remember {
             {
-                entryGeneration = rail.inputGeneration
                 entrySurface = currentSurface
-                pendingEntry = true
+                pendingEntryGeneration = rail.inputGeneration
                 true
             }
         }
@@ -460,7 +477,7 @@ private fun TvSeerrContent(
             }
         }
         DisposableEffect(kind) {
-            onDispose { pendingEntry = false }
+            onDispose { pendingEntryGeneration = null }
         }
     }
     var dismissedPicker by remember { mutableStateOf<String?>(null) }
@@ -487,7 +504,7 @@ private fun TvSeerrContent(
                         openerValid -> (if (kind == "filters") filterRequester else catalogRequester).requestFocusSafely()
                         !latest.ownerValid -> rail.requestRailFocus()
                         latest.detail == null -> currentTab.requestFocusSafely()
-                        else -> currentBody.requestEntry(currentBrowseSlots.keys.toList())
+                        else -> currentBody.requestEntry(currentBrowseSlots.keys)
                     }
                 }
                 dismissedPicker = null
@@ -519,6 +536,8 @@ private fun TvSeerrContent(
                 .fillMaxSize()
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown) {
+                        localInputGeneration++
+                        pendingEntryGeneration = null
                         retryReturn?.takeUnless { it.cancelled }?.let { retryReturn = it.copy(cancelled = true) }
                     }
                     false
@@ -734,91 +753,76 @@ private fun TvSeerrContent(
                     onIntent(intent)
                 }
                 val savedIndex = remember { coordinator?.activePath?.takeIf { it.scopes == body.scopes }?.fallbackIndex ?: 0 }
-                var localInputGeneration by remember { mutableStateOf(0L) }
-                val currentLocalGeneration by rememberUpdatedState(localInputGeneration)
 
                 suspend fun revealTarget(
                     preferred: String?,
                     fallbackIndex: Int = 0,
                 ): Boolean {
                     val generation = rail.inputGeneration
-                    val localGeneration = currentLocalGeneration
-                    val keys = latestSlots.keys.toList()
-                    val sameGroup =
-                        preferred
-                            ?.substringBefore(':')
-                            ?.let { group ->
-                                keys.filter { it.substringBefore(':') == group }
-                            }.orEmpty()
-                    val selectedSeason =
-                        currentState.detail
-                            ?.selectedSeasons
-                            ?.firstOrNull()
-                            ?.let { "season:$it" }
+                    val localGeneration = localInputGeneration
+                    val keys = latestSlots.keys
                     val target =
                         preferred?.takeIf { it in keys }
-                            ?: selectedSeason?.takeIf { preferred?.startsWith("season:") == true && it in keys }
-                            ?: sameGroup.getOrNull(fallbackIndex.coerceIn(0, (sameGroup.size - 1).coerceAtLeast(0)))
+                            ?: currentState.detail
+                                ?.selectedSeasons
+                                ?.firstOrNull()
+                                ?.let { "season:$it" }
+                                ?.takeIf { preferred?.startsWith("season:") == true && it in keys }
+                            ?: preferred?.let { keys.fallbackInGroup(it, fallbackIndex) }
                             ?: keys.firstOrNull() ?: return false
-                    val semanticKeys =
-                        if (!isFeed &&
-                            ':' in target
-                        ) {
-                            keys.filter { it.substringBefore(':') == target.substringBefore(':') }
-                        } else {
-                            keys
+                    val slot = latestSlots.getValue(target)
+                    val index =
+                        when {
+                            isFeed &&
+                                currentState.feed.rows
+                                    .getOrNull(slot)
+                                    ?.id == target -> slot
+                            !isFeed && ':' in target -> {
+                                val group = target.substringBefore(':')
+                                keys.asSequence().filter { it.substringBefore(':') == group }.indexOf(target)
+                            }
+                            else -> keys.indexOf(target)
                         }
-                    val index = semanticKeys.indexOf(target)
-                    return body.restoreFocus(
-                        FocusRestoreRequest(target, index),
-                        semanticKeys,
-                        { latestSlots.getValue(semanticKeys[it]) },
-                        { slot ->
-                            if (generation != rail.inputGeneration ||
-                                localGeneration != currentLocalGeneration
-                            ) {
-                                throw CancellationException("Focus ownership changed")
-                            }
-                            if (target != "loading") {
-                                if (isFeed) gridScroll.scrollToItem(slot) else scroll.scrollToItem(slot)
-                            }
-                            val d = currentState.detail
+
+                    fun current(): Boolean =
+                        generation == rail.inputGeneration &&
+                            localGeneration == localInputGeneration &&
+                            latestSlots[target] == slot
+
+                    return body.restoreChild(target, index, isCurrent = ::current) {
+                        if (target != "loading") {
+                            if (isFeed) gridScroll.scrollToItem(slot) else scroll.scrollToItem(slot)
+                        }
+                        if (current()) {
                             when {
-                                target.startsWith("season:") ->
-                                    seasonScroll.scrollToItem(
-                                        d?.seasons?.indexOfFirst { "season:${it.season.number}" == target }?.coerceAtLeast(0) ?: 0,
-                                    )
-                                target.startsWith("cast:") ->
-                                    castScroll.scrollToItem(
-                                        target.substringAfter(':').substringBefore(':').toIntOrNull() ?: 0,
-                                    )
-                                target.startsWith("similar:") ->
-                                    relatedScroll.scrollToItem(
-                                        d
-                                            ?.related
-                                            ?.rows
-                                            ?.indexOfFirst { "similar:${it.id}" == target }
-                                            ?.coerceAtLeast(0) ?: 0,
-                                    )
+                                target.startsWith("season:") -> seasonScroll.scrollToItem(index)
+                                target.startsWith("cast:") -> castScroll.scrollToItem(index)
+                                target.startsWith("similar:") -> relatedScroll.scrollToItem(index)
                             }
-                        },
-                    )
+                        }
+                    }
                 }
-                val entryAction: () -> Boolean = {
+
+                fun requestBodyFocus(target: String? = null): Boolean {
+                    focusJob?.cancel()
                     val generation = rail.inputGeneration
                     val localGeneration = localInputGeneration
-                    focusJob?.cancel()
-                    focusJobGeneration = rail.inputGeneration
+                    focusJobGeneration = generation
                     focusJobAvailability = availability
-                    focusJob =
+
+                    fun current(): Boolean = generation == rail.inputGeneration && localGeneration == localInputGeneration
+
+                    val job =
                         workScope.launch {
+                            if (!current()) return@launch
+                            if (target != null) {
+                                revealTarget(target)
+                                return@launch
+                            }
                             val preferred = currentState.detail?.focusedId ?: currentState.feed.selectedId ?: savedFocus
-                            val focused = revealTarget(preferred, savedIndex)
-                            if (focused) {
+                            if (revealTarget(preferred, savedIndex)) {
                                 entered = true
-                            } else if (generation == rail.inputGeneration &&
-                                localGeneration == currentLocalGeneration
-                            ) {
+                            } else if (current()) {
                                 if (currentState.detail != null) {
                                     revealTarget(null)
                                 } else {
@@ -826,33 +830,28 @@ private fun TvSeerrContent(
                                 }
                             }
                         }
-                    true
+                    focusJob = job
+                    job.invokeOnCompletion { if (focusJob === job) focusJob = null }
+                    return true
                 }
-                LaunchedEffect(
-                    rail.inputGeneration,
-                    headerHasFocus,
-                    rail.railHasFocus,
-                    picker,
-                    state.detail?.modalVisible,
-                    state.ownerValid,
-                    state.connected,
-                    state.restricted,
-                ) {
+
+                val modalVisible = picker != null || detail?.modalVisible == true
+                val entryBlocked = headerHasFocus || rail.railHasFocus || modalVisible
+                focusJob?.let { job ->
                     if (focusJobGeneration != rail.inputGeneration ||
-                        picker != null ||
-                        (state.detail?.modalVisible == true) ||
+                        modalVisible ||
                         focusJobAvailability != availability
                     ) {
-                        focusJob?.cancel()
+                        SideEffect { job.cancel() }
                     }
-                    if (headerHasFocus || rail.railHasFocus || picker != null || (state.detail?.modalVisible == true)) bodyOwned = false
                 }
+                if (entryBlocked && bodyOwned) SideEffect { bodyOwned = false }
                 DisposableEffect(body, lifecycleOwner) {
                     val observer =
                         LifecycleEventObserver { _, event ->
                             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                                 focusJob?.cancel()
-                                pendingEntry = false
+                                pendingEntryGeneration = null
                                 retryReturn = null
                                 localInputGeneration++
                             }
@@ -863,80 +862,65 @@ private fun TvSeerrContent(
                         focusJob?.cancel()
                     }
                 }
-                DisposableEffect(body, slots, waitingForSimilar) {
-                    requestBodyEntry = if (waitingForSimilar) enterContent else entryAction
+                DisposableEffect(body, slots, waitingForSimilar, availability) {
+                    requestBodyEntry = { if (waitingForSimilar) enterContent() else requestBodyFocus() }
                     onDispose { requestBodyEntry = null }
                 }
-                LaunchedEffect(
-                    pendingEntry,
-                    entryGeneration,
-                    rail.inputGeneration,
-                    body,
-                    state.detail?.modalVisible,
-                    picker,
-                    surface,
-                    slots,
-                    waitingForSimilar,
-                ) {
-                    if (!pendingEntry) return@LaunchedEffect
-                    if (entryGeneration != rail.inputGeneration ||
-                        entrySurface != surface ||
-                        picker != null ||
-                        (state.detail?.modalVisible == true)
+                pendingEntryGeneration?.let { generation ->
+                    LaunchedEffect(
+                        generation,
+                        rail.inputGeneration,
+                        body,
+                        modalVisible,
+                        surface,
+                        slots,
+                        waitingForSimilar,
+                        lifecycleOwner,
                     ) {
-                        pendingEntry = false
-                        return@LaunchedEffect
-                    }
-                    if (waitingForSimilar) return@LaunchedEffect
-                    lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        val focused = revealTarget(currentState.detail?.focusedId ?: currentState.feed.selectedId ?: savedFocus)
-                        pendingEntry = false
-                        if (focused) {
-                            entered = true
-                        } else if (entryGeneration == rail.inputGeneration) {
-                            rail.requestRailFocus()
+                        if (pendingEntryGeneration != generation) return@LaunchedEffect
+                        if (generation != rail.inputGeneration || entrySurface != surface || modalVisible) {
+                            pendingEntryGeneration = null
+                            return@LaunchedEffect
+                        }
+                        if (waitingForSimilar) return@LaunchedEffect
+
+                        fun current(): Boolean = pendingEntryGeneration == generation && generation == rail.inputGeneration
+
+                        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                            if (!current()) return@repeatOnLifecycle
+                            val focused = revealTarget(currentState.detail?.focusedId ?: currentState.feed.selectedId ?: savedFocus)
+                            if (!current()) return@repeatOnLifecycle
+                            pendingEntryGeneration = null
+                            if (focused) {
+                                entered = true
+                            } else {
+                                rail.requestRailFocus()
+                            }
                         }
                     }
                 }
-                LaunchedEffect(
-                    restore?.token,
-                    state.detail?.loading,
-                    state.feed.loading,
-                    slots,
-                    waitingForSimilar,
-                    rail.inputGeneration,
-                    localInputGeneration,
-                ) {
-                    if (entered ||
-                        waitingForSimilar ||
-                        retryReturn != null ||
-                        pendingEntry ||
-                        picker != null ||
-                        headerHasFocus ||
-                        rail.railHasFocus ||
-                        rail.contentAutofocusSuppressed ||
-                        (state.detail?.modalVisible == true)
+                val automaticEntry = !entryBlocked && pendingEntryGeneration == null && retryReturn == null && focusJob == null
+                if (automaticEntry && !entered && !waitingForSimilar && !rail.contentAutofocusSuppressed) {
+                    LaunchedEffect(
+                        restore?.token,
+                        detail?.loading,
+                        state.feed.loading,
+                        slots,
+                        rail.inputGeneration,
+                        localInputGeneration,
                     ) {
-                        return@LaunchedEffect
+                        val preferred = similarReturn ?: restore?.path?.targetKey ?: savedFocus
+                        entered = revealTarget(preferred, restore?.path?.fallbackIndex ?: savedIndex)
                     }
-                    val preferred = similarReturn ?: restore?.path?.targetKey ?: savedFocus
-                    entered = revealTarget(preferred, restore?.path?.fallbackIndex ?: savedIndex)
                 }
-                LaunchedEffect(slots, state.detail?.loading, state.feed.loading, rail.inputGeneration, localInputGeneration) {
-                    val focusedId = focusedBodyId
-                    if (bodyOwned &&
-                        retryReturn == null &&
-                        !pendingEntry &&
-                        picker == null &&
-                        (currentState.detail?.modalVisible != true) &&
-                        !headerHasFocus &&
-                        !rail.railHasFocus &&
-                        focusedId != null &&
-                        focusedId !in slots &&
-                        currentState.detail?.loading != true &&
-                        !currentState.feed.loading
-                    ) {
-                        revealTarget(focusedId, coordinator?.activePath?.fallbackIndex ?: savedIndex)
+                val missingFocus by remember {
+                    derivedStateOf { focusedBodyId?.takeUnless { it in latestSlots } }
+                }
+                if (automaticEntry && bodyOwned && detail?.loading != true && !state.feed.loading) {
+                    missingFocus?.let { id ->
+                        LaunchedEffect(id, slots, rail.inputGeneration, localInputGeneration) {
+                            revealTarget(id, coordinator?.activePath?.fallbackIndex ?: savedIndex)
+                        }
                     }
                 }
                 LaunchedEffect(scroll, gridScroll, isFeed) {
@@ -980,14 +964,10 @@ private fun TvSeerrContent(
                         .weight(1f)
                         .fillMaxWidth()
                         .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown) {
-                                localInputGeneration++
-                                focusJob?.cancel()
-                                pendingEntry = false
-                            }
+                            if (event.type == KeyEventType.KeyDown) focusJob?.cancel()
                             false
                         }.onFocusChanged { if (it.hasFocus) bodyOwned = true }
-                        .tvFocusScope(body) { slots.keys.toList() }
+                        .tvFocusScope(body) { slots.keys }
                 when {
                     !state.ownerValid || (state.section != SeerrSection.Connection && (state.restricted || !state.connected)) -> {
                         LazyColumn(
@@ -1057,7 +1037,7 @@ private fun TvSeerrContent(
                             requestFocusOnAttach =
                                 !rail.contentAutofocusSuppressed &&
                                     !rail.railHasFocus &&
-                                    !pendingEntry &&
+                                    pendingEntryGeneration == null &&
                                     (detail != null || !headerHasFocus),
                             modifier =
                                 bodyModifier
@@ -1089,13 +1069,7 @@ private fun TvSeerrContent(
                             padding,
                             bodyModifier,
                             rail::requestRailFocus,
-                            { target ->
-                                focusJob?.cancel()
-                                focusJobGeneration = rail.inputGeneration
-                                focusJobAvailability = availability
-                                focusJob = workScope.launch { revealTarget(target) }
-                                true
-                            },
+                            ::requestBodyFocus,
                         )
                     else ->
                         TvSeerrFeed(
@@ -1111,22 +1085,13 @@ private fun TvSeerrContent(
                             rail::requestRailFocus,
                             selectedTab,
                             { lowerContentFocused = it },
-                            headerHasFocus || rail.railHasFocus || picker != null || (state.detail?.modalVisible == true),
+                            entryBlocked,
                             refreshRequester,
                             hero,
-                            { focusedHeroItem = it },
+                            heroFocus::record,
+                            slots = slots,
                             retryReturn = retryReturn,
-                            onFocusedRetry = { index ->
-                                retryReturn =
-                                    SeerrRetryFocusReturn(
-                                        state.feed.requestRevision + 1,
-                                        rail.inputGeneration,
-                                        state.feed.rows
-                                            .getOrNull(index)
-                                            ?.id,
-                                        index,
-                                    )
-                            },
+                            onFocusedRetry = { retryReturn = it },
                             canReturn = { request ->
                                 retryReturn == request &&
                                     !request.cancelled &&
@@ -1291,11 +1256,12 @@ private fun TvSeerrFeed(
     entryBlocked: Boolean,
     refreshRequester: FocusRequester,
     hero: TvBrowseHeroState,
-    onMediaFocused: (MediaCardUi) -> Unit,
-    retryReturn: SeerrRetryFocusReturn?,
-    onFocusedRetry: (Int) -> Unit,
-    canReturn: (SeerrRetryFocusReturn) -> Boolean,
-    onRetryHandled: (SeerrRetryFocusReturn) -> Unit,
+    onMediaFocused: (Int, String) -> Unit,
+    slots: Map<String, Int>,
+    retryReturn: SeerrFeedFocusReturn?,
+    onFocusedRetry: (SeerrFeedFocusReturn) -> Unit,
+    canReturn: (SeerrFeedFocusReturn) -> Boolean,
+    onRetryHandled: (SeerrFeedFocusReturn) -> Unit,
 ) {
     val feed = state.feed
     val heroVisible = hero.enabled && feed.rows.isNotEmpty()
@@ -1324,61 +1290,72 @@ private fun TvSeerrFeed(
         if (retryReturn == null && gridHasFocus && feed.rows.isNotEmpty()) nav.requestFocus(focusedIndex)
     }
     var footerFocused by remember { mutableStateOf(false) }
-    var footerLoadGeneration by remember { mutableStateOf<Long?>(null) }
-    var footerReturnIndex by remember { mutableStateOf(0) }
+    var footerLoad by remember { mutableStateOf<SeerrFeedFocusReturn?>(null) }
     val recoveryVisible = feed.error != null || feed.showLoadMore
-    val footerVisible = recoveryVisible || footerLoadGeneration != null || retryReturn != null
-    LaunchedEffect(retryReturn, feed.requestRevision, feed.loading, rail.inputGeneration) {
-        val request = retryReturn ?: return@LaunchedEffect
-        if (feed.loading || feed.requestRevision < request.requestRevision) return@LaunchedEffect
-        if (feed.requestRevision == request.requestRevision && canReturn(request)) {
-            val rows = feed.rows
-            val previousIndex = rows.indexOfFirst { it.id == request.rowId }
-            val index = if (previousIndex >= 0) previousIndex else request.index.coerceAtMost(rows.lastIndex)
-            if (index >= 0) scroll.scrollToItem(index)
-            requestTvFocusWithRetry {
-                when {
-                    !canReturn(request) -> false
-                    index >= 0 -> nav.requestFocusNow(index)
-                    else -> refreshRequester.requestFocusSafely()
+    val footerVisible = recoveryVisible || footerLoad != null || retryReturn != null
+
+    fun focusReturn() =
+        SeerrFeedFocusReturn(
+            requestRevision = feed.requestRevision + 1,
+            inputGeneration = rail.inputGeneration,
+            rowId = feed.rows.getOrNull(focusedIndex)?.id,
+            index = focusedIndex,
+        )
+
+    fun returnIndex(request: SeerrFeedFocusReturn): Int =
+        request.rowId?.let { id -> slots[id]?.takeIf { feed.rows.getOrNull(it)?.id == id } }
+            ?: request.index.coerceAtMost(feed.rows.lastIndex)
+
+    if (retryReturn != null && !feed.loading && feed.requestRevision >= retryReturn.requestRevision) {
+        LaunchedEffect(retryReturn, feed.requestRevision, slots, rail.inputGeneration) {
+            if (feed.requestRevision == retryReturn.requestRevision && canReturn(retryReturn)) {
+                val index = returnIndex(retryReturn)
+                if (index >= 0) scroll.scrollToItem(index)
+                requestTvFocusWithRetry {
+                    when {
+                        !canReturn(retryReturn) -> false
+                        index >= 0 -> nav.requestFocusNow(index)
+                        else -> refreshRequester.requestFocusSafely()
+                    }
                 }
             }
+            onRetryHandled(retryReturn)
         }
-        onRetryHandled(request)
     }
-    LaunchedEffect(feed.loading, feed.page, feed.error, recoveryVisible, entryBlocked, rail.inputGeneration) {
-        val generation = footerLoadGeneration ?: return@LaunchedEffect
-        if (entryBlocked || generation != rail.inputGeneration) {
-            footerLoadGeneration = null
-            return@LaunchedEffect
-        }
-        if (feed.loading) return@LaunchedEffect
-        footerLoadGeneration = null
-        if (!footerFocused || recoveryVisible || feed.error != null) return@LaunchedEffect
-        if (feed.rows.isNotEmpty()) {
-            nav.requestFocus(footerReturnIndex.coerceIn(0, feed.rows.lastIndex))
-        } else {
-            refreshRequester.requestFocusSafely()
+    footerLoad?.let { request ->
+        LaunchedEffect(request, feed.loading, feed.requestRevision, recoveryVisible, entryBlocked, rail.inputGeneration) {
+            if (footerLoad !== request) return@LaunchedEffect
+            if (entryBlocked || request.inputGeneration != rail.inputGeneration || feed.requestRevision > request.requestRevision) {
+                footerLoad = null
+                return@LaunchedEffect
+            }
+            if (feed.loading || feed.requestRevision < request.requestRevision) return@LaunchedEffect
+            footerLoad = null
+            if (!footerFocused || recoveryVisible) return@LaunchedEffect
+            val index = returnIndex(request)
+            if (index >= 0) nav.requestFocus(index) else refreshRequester.requestFocusSafely()
         }
     }
 
     fun focusFooter(): Boolean {
         nav.cancelNavigation()
         footerJob?.cancel()
-        footerGeneration = rail.inputGeneration
-        footerJob =
+        val generation = rail.inputGeneration
+        footerGeneration = generation
+        val job =
             workScope.launch {
+                if (generation != rail.inputGeneration || rail.railHasFocus) return@launch
                 scroll.scrollToItem(feed.rows.size)
-                requestTvFocusWithRetry { retryRequester.requestFocusSafely() }
+                requestTvFocusWithRetry {
+                    generation == rail.inputGeneration && !rail.railHasFocus && retryRequester.requestFocusSafely()
+                }
             }
+        footerJob = job
+        job.invokeOnCompletion { if (footerJob === job) footerJob = null }
         return true
     }
-    LaunchedEffect(rail.inputGeneration, rail.railHasFocus) {
-        if (footerGeneration != rail.inputGeneration ||
-            rail.railHasFocus
-        ) {
-            footerJob?.cancel()
-        }
+    footerJob?.let { job ->
+        if (footerGeneration != rail.inputGeneration || entryBlocked) SideEffect { job.cancel() }
     }
     DisposableEffect(nav) { onDispose { footerJob?.cancel() } }
     LoadMoreOnApproachEnd(
@@ -1390,7 +1367,15 @@ private fun TvSeerrFeed(
         lastVisibleIndex = { scroll.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: 0 },
         onLoadMore = { onIntent(SeerrIntent.LoadMoreAutomatically) },
     )
-    Column(modifier) {
+    Column(
+        modifier.onPreviewKeyEvent { event ->
+            if (event.type == KeyEventType.KeyDown) {
+                footerJob?.cancel()
+                footerLoad = null
+            }
+            false
+        },
+    ) {
         if (state.section == SeerrSection.Search) {
             Column(
                 Modifier.padding(
@@ -1550,9 +1535,9 @@ private fun TvSeerrFeed(
                             },
                         onFocused = {
                             footerFocused = false
-                            footerLoadGeneration = null
+                            footerLoad = null
                             focusedIndex = index
-                            onMediaFocused(row.card)
+                            onMediaFocused(index, row.id)
                             nav.onItemFocused(index)
                             scope.onChildFocused(row.id, TvFocusTargetKind.Item, index)
                             onLowerContentFocused(index >= columns)
@@ -1618,11 +1603,10 @@ private fun TvSeerrFeed(
                                 ),
                                 {
                                     if (feed.failedOperation != null) {
-                                        if (footerFocused) onFocusedRetry(focusedIndex)
+                                        if (footerFocused) onFocusedRetry(focusReturn())
                                         onIntent(SeerrIntent.RetryFeed)
                                     } else if (feed.canLoadMore(automatic = false)) {
-                                        footerLoadGeneration = rail.inputGeneration
-                                        footerReturnIndex = focusedIndex
+                                        footerLoad = focusReturn()
                                         onIntent(SeerrIntent.LoadMore)
                                     }
                                 },

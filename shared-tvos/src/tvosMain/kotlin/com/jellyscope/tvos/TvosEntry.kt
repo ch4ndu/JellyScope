@@ -135,6 +135,8 @@ object TvosEntry {
 
     fun downloadsPresenter(session: Session): TvDownloadsPresenter = koin().get { parametersOf(session) }
 
+    fun downloadStoragePresenter(session: Session): TvDownloadsPresenter = koin().get { parametersOf(session, true) }
+
     fun downloadArtworkPresenter(
         session: Session,
         downloadId: String,

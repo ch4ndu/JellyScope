@@ -55,7 +55,6 @@ import com.jellyscope.ui.focus.rememberRestoreAwareBringIntoViewSpec
 import com.jellyscope.ui.screen.library.LibraryRecommendationRowState
 import com.jellyscope.ui.screen.library.LibraryRecommendationRowUi
 import com.jellyscope.ui.theme.LocalJellyfinPalette
-import kotlinx.coroutines.delay
 import org.koin.compose.koinInject
 import com.jellyscope.ui.component.DetailBodyStyle as TvBodyStyle
 import com.jellyscope.ui.component.DetailText as TvText
@@ -147,7 +146,6 @@ internal fun TvLibraryRecommendedContent(
     val preferences = koinInject<TvUiPreferencesStore>()
     val heroEnabled by preferences.showLibraryGridHero.collectAsStateWithLifecycle()
     var focusedItem by remember { mutableStateOf<MediaCardUi?>(null) }
-    var heroItem by remember { mutableStateOf<MediaCardUi?>(null) }
     var focusedRibbonIdentity by remember { mutableStateOf<String?>(null) }
     var recommendedHasFocus by remember { mutableStateOf(false) }
     val rows =
@@ -194,15 +192,11 @@ internal fun TvLibraryRecommendedContent(
         return
     }
 
-    val showHero = heroEnabled && rows.any { it.items.isNotEmpty() }
-    LaunchedEffect(focusedItem) {
-        val target = focusedItem ?: return@LaunchedEffect
-        if (heroItem != null && heroItem?.id != target.id) delay(HERO_SETTLE_MS)
-        heroItem = target
-    }
+    val showHero = heroEnabled && remember(rows) { rows.any { it.items.isNotEmpty() } }
+    val heroItem = if (showHero) rememberSettledHeroCard(focusedItem)?.first else null
     val ambientState =
         rememberTvHeroAmbientState(
-            item = heroItem.takeIf { showHero },
+            item = heroItem,
             surface = TvHeroAmbientSurface.Recommended,
             accountKey = "${session.serverId}|${session.userId}",
         )
@@ -211,7 +205,11 @@ internal fun TvLibraryRecommendedContent(
     val horizontalBringIntoViewSpec = rememberMarioBringIntoViewSpec()
     val focusedRegion =
         if (recommendedHasFocus) {
-            recommendedRibbonFocusRegion(rows, focusedRibbonIdentity)
+            remember(rows, focusedRibbonIdentity) {
+                val identity = focusedRibbonIdentity ?: return@remember TvLibraryFocusRegion.Chrome
+                val index = rows.indexOfFirst { recommendationRibbonIdentity(it.section, it.key) == identity }
+                recommendedRibbonFocusRegion(index)
+            }
         } else {
             null
         }
@@ -293,9 +291,7 @@ internal fun TvLibraryRecommendedContent(
                                             retryModifier.onFocusChanged { focusState ->
                                                 if (focusState.isFocused) {
                                                     focusedRibbonIdentity = ribbonIdentity
-                                                    onFocusRegionChanged(
-                                                        recommendedRibbonFocusRegion(rows, ribbonIdentity),
-                                                    )
+                                                    onFocusRegionChanged(recommendedRibbonFocusRegion(rowIndex))
                                                 }
                                             },
                                     )
@@ -348,7 +344,10 @@ internal fun TvLibraryRecommendedContent(
                                             Modifier
                                                 .fillMaxWidth()
                                                 .tvFocusScope(rowScope) {
-                                                    row.items.map { item -> "item:${item.id}" }
+                                                    row.items
+                                                        .asSequence()
+                                                        .map { item -> "item:${item.id}" }
+                                                        .asIterable()
                                                 },
                                         contentPadding =
                                             PaddingValues(
@@ -359,9 +358,6 @@ internal fun TvLibraryRecommendedContent(
                                             ),
                                         horizontalArrangement = Arrangement.spacedBy(TvDimens.itemGap),
                                     ) {
-                                        // itemsIndexed, so the semantic index comes
-                                        // from the item lambda rather than an O(n)
-                                        // `row.items.indexOf(item)` per focus event.
                                         itemsIndexed(row.items, key = { _, item -> item.id }) { index, item ->
                                             val itemKey = "item:${item.id}"
                                             val itemRequester = rowScope.rememberChildRequester(itemKey)
@@ -378,9 +374,7 @@ internal fun TvLibraryRecommendedContent(
                                                     },
                                                 onFocused = {
                                                     focusedRibbonIdentity = ribbonIdentity
-                                                    onFocusRegionChanged(
-                                                        recommendedRibbonFocusRegion(rows, ribbonIdentity),
-                                                    )
+                                                    onFocusRegionChanged(recommendedRibbonFocusRegion(rowIndex))
                                                     rowScope.onChildFocused(
                                                         itemKey,
                                                         TvFocusTargetKind.Item,
@@ -409,22 +403,12 @@ internal fun recommendationRibbonIdentity(
     rowKey: String,
 ): String = "${section.name}:$rowKey"
 
-private fun recommendedRibbonFocusRegion(
-    rows: List<LibraryRecommendationRowUi>,
-    focusedRibbonIdentity: String?,
-): TvLibraryFocusRegion {
-    val rowIndex =
-        focusedRibbonIdentity?.let { identity ->
-            rows.indexOfFirst { row ->
-                recommendationRibbonIdentity(row.section, row.key) == identity
-            }
-        } ?: -1
-    return when {
+private fun recommendedRibbonFocusRegion(rowIndex: Int): TvLibraryFocusRegion =
+    when {
         rowIndex == 0 -> TvLibraryFocusRegion.TopContent
         rowIndex > 0 -> TvLibraryFocusRegion.LowerContent
         else -> TvLibraryFocusRegion.Chrome
     }
-}
 
 @Composable
 private fun TvLibraryStatusFocusPark(

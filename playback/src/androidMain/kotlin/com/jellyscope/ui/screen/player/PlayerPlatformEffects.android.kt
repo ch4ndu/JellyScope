@@ -12,9 +12,13 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.PictureInPictureModeChangedInfo
@@ -27,6 +31,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.jellyscope.core.domain.playback.PlaybackState
 import com.jellyscope.core.domain.playback.PlayerController
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,7 +42,7 @@ import android.graphics.Rect as AndroidRect
 actual fun PlayerPlatformEffects(
     controller: PlayerController,
     content: PlayerUiState.Content?,
-    sourceBounds: Rect?,
+    sourceBounds: State<Rect?>?,
     commandCallbacks: PlayerPlatformCommandCallbacks,
     isFullscreen: Boolean,
     onPictureInPictureModeChanged: (Boolean) -> Unit,
@@ -55,8 +60,9 @@ actual fun PlayerPlatformEffects(
         originalSystemBars?.apply(fullscreen)
     }
 
-    SideEffect {
+    DisposableEffect(originalSystemBars, isFullscreen) {
         applySystemBars(isFullscreen)
+        onDispose {}
     }
 
     DisposableEffect(activity, originalSystemBars) {
@@ -120,18 +126,11 @@ actual fun PlayerPlatformEffects(
         }
     }
 
-    // A SideEffect, not a LaunchedEffect keyed on the values it writes. The body
-    // is a synchronous registry write with nothing to suspend on, and keying it
-    // on `content`/`sourceBounds` cancelled and relaunched a coroutine at least
-    // once a second — plus once per layout pass that moved the surface — to
-    // perform that one assignment. SideEffect publishes to the non-Compose
-    // registry after each successful composition instead, which is what it is
-    // for; the registry's StateFlow conflates a write that changes nothing, so
-    // recomposing without a real change still costs no emission downstream.
     SideEffect {
         val playlist = content?.playlist
         AndroidActivePlayerRegistry.publish(
             registration = activePlayerRegistration,
+            sourceBounds = sourceBounds,
             activePlayer =
                 content?.let { current ->
                     AndroidActivePlayer(
@@ -142,7 +141,7 @@ actual fun PlayerPlatformEffects(
                         videoHeight = current.videoPresentation?.height?.takeIf { height -> height > 0 },
                         isSeekable = current.isSeekable,
                         playbackItemId = current.playbackItemId,
-                        sourceRect = sourceBounds?.toAndroidRect(),
+                        sourceRect = null,
                         commandCallbacks = commandCallbacks,
                         hasNext = playlist?.let { value -> value.currentIndex < value.items.lastIndex } == true,
                         hasPrevious = playlist?.let { value -> value.currentIndex > 0 } == true,
@@ -234,22 +233,31 @@ object AndroidActivePlayerRegistry {
     private val _activePlayer = MutableStateFlow<AndroidActivePlayer?>(null)
     val activePlayer: StateFlow<AndroidActivePlayer?> = _activePlayer.asStateFlow()
     private val registrations = AndroidActivePlayerRegistrationOwner()
-
+    private var sourceBounds by mutableStateOf<State<Rect?>?>(null)
     private var inPictureInPictureMode = false
+
+    /** Geometry can change while playback is paused, independently of [activePlayer]. */
+    val pictureInPictureSourceRects: Flow<AndroidRect?> = snapshotFlow { sourceBounds?.value?.toAndroidRect() }
+
+    /** Manual entry can precede delivery of the latest source rectangle. */
+    fun pictureInPicturePlayer(): AndroidActivePlayer? = _activePlayer.value?.copy(sourceRect = sourceBounds?.value?.toAndroidRect())
 
     internal fun newRegistration(): AndroidActivePlayerRegistration = registrations.newRegistration()
 
     internal fun publish(
         registration: AndroidActivePlayerRegistration,
         activePlayer: AndroidActivePlayer?,
+        sourceBounds: State<Rect?>?,
     ) {
         if (registrations.acceptPublication(registration)) {
+            this.sourceBounds = if (activePlayer != null) sourceBounds else null
             _activePlayer.value = activePlayer
         }
     }
 
     internal fun release(registration: AndroidActivePlayerRegistration) {
         if (registrations.release(registration)) {
+            sourceBounds = null
             _activePlayer.value = null
         }
     }
@@ -302,11 +310,21 @@ private class AndroidPlayerGestureController(
     private val activity = context.findActivity()
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val brightnessBaseline = activity?.window?.attributes?.screenBrightness
+    private var disposed = false
     private var initialBrightness = DEFAULT_BRIGHTNESS_FRACTION
+    private var pendingBrightness: Float? = null
+    private val brightnessFrame =
+        Runnable {
+            val brightness = pendingBrightness ?: return@Runnable
+            pendingBrightness = null
+            setWindowBrightness(brightness)
+        }
     private var initialVolume = 0
+    private var lastVolume = 0
     private var maxVolume = 1
 
     override fun beginBrightness() {
+        if (disposed) return
         val windowBrightness = activity?.window?.attributes?.screenBrightness
         initialBrightness =
             windowBrightness
@@ -315,35 +333,58 @@ private class AndroidPlayerGestureController(
     }
 
     override fun updateBrightness(deltaFraction: Float): Float? {
-        val activity = activity ?: return null
+        if (disposed) return null
+        val window = activity?.window ?: return null
         val brightness = (initialBrightness + deltaFraction).coerceIn(0f, 1f)
-        val attributes = activity.window.attributes
-        attributes.screenBrightness = brightness
-        activity.window.attributes = attributes
+        if (pendingBrightness == brightness) return brightness
+        if (pendingBrightness == null) {
+            if (window.attributes.screenBrightness == brightness) return brightness
+            window.decorView.postOnAnimation(brightnessFrame)
+        }
+        pendingBrightness = brightness
         return brightness
     }
 
     override fun beginVolume() {
+        if (disposed) return
         val audioManager = audioManager ?: return
         maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         initialVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxVolume)
+        lastVolume = initialVolume
     }
 
     override fun updateVolume(deltaFraction: Float): Float? {
+        if (disposed) return null
         val audioManager = audioManager ?: return null
         val volume = (initialVolume + (deltaFraction * maxVolume).roundToInt()).coerceIn(0, maxVolume)
-        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0)
+        if (volume != lastVolume) {
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0)
+            lastVolume = volume
+        }
         return volume.toFloat() / maxVolume.toFloat()
     }
 
-    override fun endGesture() = Unit
+    override fun endGesture() {
+        if (pendingBrightness != null) {
+            activity?.window?.decorView?.removeCallbacks(brightnessFrame)
+            brightnessFrame.run()
+        }
+    }
 
     override fun dispose() {
-        val activity = activity ?: return
-        val brightnessBaseline = brightnessBaseline ?: return
-        val attributes = activity.window.attributes
-        attributes.screenBrightness = brightnessBaseline
-        activity.window.attributes = attributes
+        if (disposed) return
+        disposed = true
+        pendingBrightness = null
+        activity?.window?.decorView?.removeCallbacks(brightnessFrame)
+        brightnessBaseline?.let(::setWindowBrightness)
+    }
+
+    private fun setWindowBrightness(brightness: Float) {
+        val window = activity?.window ?: return
+        val attributes = window.attributes
+        if (attributes.screenBrightness == brightness) return
+        attributes.screenBrightness = brightness
+        window.attributes = attributes
     }
 
     private fun systemBrightness(): Float {

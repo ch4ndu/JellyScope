@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-package com.jellyscope.ui.screen.settings
+package com.jellyscope.ui.component.launch
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -16,14 +16,14 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.ExperimentalResourceApi
 import org.jetbrains.compose.resources.decodeToImageBitmap
 
-// Cache the off-Main decode because first entry is expensive on TV.
+// Retain one bitmap per orientation across launch and Settings.
 private var landscapeBackdropCache: ImageBitmap? = null
 private var portraitBackdropCache: ImageBitmap? = null
 
-/** Decodes the orientation-specific backdrop off Main; null preserves the theme fallback. */
+/** Returns the current orientation's bundled art, or null while loading or after a decode failure. */
 @OptIn(ExperimentalResourceApi::class)
 @Composable
-fun rememberSettingsBackdropImage(useLandscape: Boolean): ImageBitmap? {
+fun rememberLaunchBackdropImage(useLandscape: Boolean): ImageBitmap? {
     var image by remember(useLandscape) {
         mutableStateOf(if (useLandscape) landscapeBackdropCache else portraitBackdropCache)
     }

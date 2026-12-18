@@ -14,6 +14,8 @@ import com.jellyscope.core.domain.usecase.GetItemDetailUseCase
 import com.jellyscope.core.domain.usecase.GetItemsByIdsUseCase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 internal class PlayerQueueProjection(
@@ -23,32 +25,64 @@ internal class PlayerQueueProjection(
     private val serverUrl: String,
     private val workDispatcher: CoroutineDispatcher,
 ) {
-    suspend fun resolveQueueItems(queueIds: List<String>): Map<String, QueueItemUi> =
-        withContext(workDispatcher) {
-            val itemsById = mutableMapOf<String, MediaItem>()
-            val fallbackCandidates = mutableListOf<String>()
-            for (batch in queueIds.chunked(QUEUE_METADATA_BATCH_SIZE)) {
-                val batchItems =
-                    getItemsByIdsUseCase(batch).getOrElse { failure ->
-                        if (failure is CancellationException) throw failure
-                        null
-                    } ?: continue
-                batchItems.associateByTo(itemsById) { item -> item.id }
-                fallbackCandidates.addAll(batch)
-            }
-
-            for (id in fallbackCandidates) {
-                if (id in itemsById) continue
-                val detail =
-                    getItemDetailUseCase(id, includePlaybackFields = false).getOrElse { failure ->
-                        if (failure is CancellationException) throw failure
-                        null
-                    } ?: continue
-                itemsById[id] = detail.item
-            }
-
-            itemsById.mapValues { entry -> entry.value.toQueueItemUi() }
+    suspend fun resolveQueueItems(
+        queue: PlayerQueueState,
+        publish: suspend (items: Map<String, QueueItemUi>, complete: Boolean) -> Unit,
+    ) {
+        val ids = queue.ids
+        val requested = mutableSetOf<String>()
+        val missing = mutableListOf<String>()
+        if (ids.size > QUEUE_METADATA_BATCH_SIZE) {
+            val nearby =
+                withContext(workDispatcher) {
+                    val start =
+                        (queue.currentIndex - QUEUE_METADATA_BATCH_SIZE / 2).coerceIn(0, ids.size - QUEUE_METADATA_BATCH_SIZE)
+                    val batch = ids.subList(start, start + QUEUE_METADATA_BATCH_SIZE).filter(requested::add)
+                    val items = mutableMapOf<String, QueueItemUi>()
+                    resolveBatch(batch, items, missing)
+                    items
+                }
+            if (nearby.isNotEmpty()) publish(nearby, false)
         }
+
+        val resolved =
+            withContext(workDispatcher) {
+                val items = mutableMapOf<String, QueueItemUi>()
+                for (batch in ids.asSequence().filter(requested::add).chunked(QUEUE_METADATA_BATCH_SIZE)) {
+                    resolveBatch(batch, items, missing)
+                }
+                for (id in missing) {
+                    currentCoroutineContext().ensureActive()
+                    val detail =
+                        getItemDetailUseCase(id, includePlaybackFields = false).getOrElse { failure ->
+                            if (failure is CancellationException) throw failure
+                            null
+                        } ?: continue
+                    if (detail.item.id == id) items[id] = detail.item.toQueueItemUi()
+                }
+                items
+            }
+        publish(resolved, true)
+    }
+
+    private suspend fun resolveBatch(
+        batch: List<String>,
+        resolved: MutableMap<String, QueueItemUi>,
+        missing: MutableList<String>,
+    ) {
+        currentCoroutineContext().ensureActive()
+        val items =
+            getItemsByIdsUseCase(batch).getOrElse { failure ->
+                if (failure is CancellationException) throw failure
+                return
+            }
+        val itemsById = items.associateBy { item -> item.id }
+        // Only a successful batch can establish a miss eligible for a detail lookup.
+        for (id in batch) {
+            val item = itemsById[id]
+            if (item == null) missing.add(id) else resolved[id] = item.toQueueItemUi()
+        }
+    }
 
     fun queueItemsForMediaItems(
         queueIds: List<String>,
@@ -57,16 +91,16 @@ internal class PlayerQueueProjection(
 
     fun upNextFor(
         playbackState: PlaybackState,
-        playlist: PlaylistUi?,
+        queue: PlayerQueueState,
         mediaSegments: List<MediaSegment>,
     ): UpNextInfo? {
         if (!playbackState.isInUpNextWindow(mediaSegments)) {
             return null
         }
 
-        val currentPlaylist = playlist ?: return null
-        val nextIndex = currentPlaylist.currentIndex + 1
-        val nextItem = currentPlaylist.items.getOrNull(nextIndex) ?: return null
+        val nextIndex = queue.nextIndex ?: return null
+        val nextItem = queue.playlist?.items?.getOrNull(nextIndex) ?: return null
+        if (!queue.metadataComplete && nextItem.title.isBlank()) return null
         return UpNextInfo(
             itemId = nextItem.id,
             title = nextItem.title,
@@ -138,12 +172,7 @@ internal class PlayerQueueProjection(
     }
 }
 
-internal fun projectQueueItems(
-    queueIds: List<String>,
-    itemsById: Map<String, QueueItemUi>,
-): List<QueueItemUi> = queueIds.map { id -> itemsById[id] ?: unresolvedQueueItem(id) }
-
-private fun unresolvedQueueItem(id: String): QueueItemUi =
+internal fun unresolvedQueueItem(id: String): QueueItemUi =
     QueueItemUi(
         id = id,
         title = "",

@@ -28,6 +28,10 @@ for claims, retry, platform execution and recovery.
   may show that account's physical bytes and one aggregate for all other
   accounts, without their identities or titles. Switching accounts checkpoints
   work and keeps artifacts. Only the current account may claim work.
+- Title detail observes all versions of the current item in that account.
+  Downloads list and detail share a record owner when opened together.
+  Check playback leases by completed record ID and generation, including on
+  return from playback. These hints never authorize deletion.
 - Password and Quick Connect project Jellyfin `EnableContentDownloading` into
   the effective `Session` and `StoredSession` permission. Missing policy or stored
   values default to false. The launcher refreshes and saves this permission

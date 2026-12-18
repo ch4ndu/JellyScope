@@ -195,6 +195,39 @@ private fun TvDiscoverFacetGrid(
     }
 }
 
+// Keep the last real focus for a preference change without publishing hidden previews.
+internal class TvGridHeroFocus {
+    private var lastId: String? = null
+    private var enabled = false
+    var lastIndex = -1
+        private set
+    var visibleId by mutableStateOf<String?>(null)
+        private set
+
+    fun record(
+        index: Int,
+        id: String,
+    ) {
+        lastId = id
+        lastIndex = index
+        if (enabled) visibleId = id
+    }
+
+    @Composable
+    fun BindVisibility(visible: Boolean) {
+        if (visible) {
+            DisposableEffect(this) {
+                enabled = true
+                visibleId = lastId
+                onDispose {
+                    enabled = false
+                    visibleId = null
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun TvDiscoverMediaGrid(
     session: Session,
@@ -217,10 +250,16 @@ private fun TvDiscoverMediaGrid(
         DiscoverMediaItemsState.Empty -> TvDiscoverStatus(stringResource(R.string.tv_empty_row))
         is DiscoverMediaItemsState.Error -> TvDiscoverErrorState(retryable = state.retryable, onRetry = onRetry)
         is DiscoverMediaItemsState.Content -> {
-            var focusedItem by remember(session.serverId, session.userId, gridKey) { mutableStateOf<MediaCardUi?>(null) }
-            val currentItem = focusedItem?.let { focused -> state.items.firstOrNull { it.id == focused.id } }
+            val heroFocus = remember(session.serverId, session.userId, gridKey) { TvGridHeroFocus() }
+            val currentItem =
+                remember(state.items, heroFocus.visibleId) {
+                    heroFocus.visibleId?.let { id ->
+                        state.items.getOrNull(heroFocus.lastIndex)?.takeIf { it.id == id } ?: state.items.firstOrNull { it.id == id }
+                    }
+                }
             val hero = rememberTvBrowseHero(session, currentItem, TvHeroAmbientSurface.Discover, gridKey)
             val heroVisible = hero.enabled && state.items.isNotEmpty()
+            heroFocus.BindVisibility(heroVisible)
             Box(Modifier.fillMaxSize().tvHomeAmbientBackground(hero.ambient.presentation, overlay = true, enabled = heroVisible)) {
                 if (heroVisible) {
                     TvHeroBackdrop(
@@ -249,6 +288,7 @@ private fun TvDiscoverMediaGrid(
                             itemKey = { item -> item.id },
                             contentStartPadding = contentStartPadding,
                             constrainedByHero = heroVisible,
+                            onItemFocused = heroFocus::record,
                         ) { item, itemRequester, onFocused ->
                             val onItemClick = remember(item, onItemSelected) { { onItemSelected(item) } }
                             val onItemPlay = onItemPlayDirect?.let { callback -> remember(item, callback) { { callback(item) } } }
@@ -257,10 +297,7 @@ private fun TvDiscoverMediaGrid(
                                 item = item,
                                 wide = false,
                                 focusRequester = itemRequester,
-                                onFocused = {
-                                    onFocused()
-                                    focusedItem = item
-                                },
+                                onFocused = onFocused,
                                 onClick = onItemClick,
                                 onPlayDirect = onItemPlay,
                             )
@@ -282,6 +319,7 @@ internal fun <T> TvDiscoverGrid(
     itemKey: (T) -> String,
     contentStartPadding: Dp,
     constrainedByHero: Boolean = false,
+    onItemFocused: ((Int, String) -> Unit)? = null,
     itemContent: @Composable (T, FocusRequester?, () -> Unit) -> Unit,
 ) {
     val coordinator = requireNotNull(LocalTvFocusCoordinator.current)
@@ -326,9 +364,16 @@ internal fun <T> TvDiscoverGrid(
                     columnCount = columnCount,
                     revealComposedTargets = constrainedByHero,
                 )
+
+            fun indexFor(
+                id: String,
+                expected: Int,
+            ): Int = if (items.getOrNull(expected)?.let(itemKey) == id) expected else items.indexOfFirst { itemKey(it) == id }
+
             LaunchedEffect(constrainedByHero) {
                 if (gridHasFocus) {
-                    val index = items.indexOfFirst { itemKey(it) == lastFocusedItemKey }
+                    val id = lastFocusedItemKey ?: return@LaunchedEffect
+                    val index = indexFor(id, coordinator.activePath?.fallbackIndex ?: -1)
                     if (index >= 0) focusNav.requestFocus(index)
                 }
             }
@@ -340,8 +385,7 @@ internal fun <T> TvDiscoverGrid(
                 if (items.isEmpty()) return@LaunchedEffect
                 val targetKey = restore.path.targetKey.removePrefix("item:")
                 val targetIndex =
-                    items
-                        .indexOfFirst { item -> itemKey(item) == targetKey }
+                    indexFor(targetKey, restore.path.fallbackIndex)
                         .takeIf { index -> index >= 0 }
                         ?: restore.path.fallbackIndex.coerceIn(0, items.lastIndex)
                 focusNav.requestFocus(targetIndex)
@@ -386,7 +430,9 @@ internal fun <T> TvDiscoverGrid(
                     }
                     itemContent(item, itemFocusRequester) {
                         focusNav.onItemFocused(index)
-                        lastFocusedItemKey = itemKey(item)
+                        val id = itemKey(item)
+                        lastFocusedItemKey = id
+                        onItemFocused?.invoke(index, id)
                         val path = focusScope.path(stableItemKey, TvFocusTargetKind.Item, index)
                         coordinator.recordFocused(path)
                         coordinator.readyRestore?.let { restore ->

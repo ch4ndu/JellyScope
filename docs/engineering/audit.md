@@ -78,8 +78,12 @@ audit, inspect these areas in order.
   sort, group, build rows, and decide playback outside composition.
 - Check localized text, theme tokens, icon-only semantics, and usable touch targets.
 - Trace adaptive content and insets across supported widths.
-- Check lazy identity and virtualization. Use the [Compose audit](compose-performance-audit.md)
-  for performance findings.
+- Compare first entry, return and resume. Which optional work delays the first
+  usable action? Which requests or observers repeat while hidden?
+- Follow one focus move, drag or progress tick. Count the rows, owners and
+  native calls it touches as the collection grows. See the [Compose audit](compose-performance-audit.md).
+- Trace a second action before the first finishes. Check who owns late results,
+  what invalidates cached state and whether missing metadata blocks navigation or playback.
 - Trace D-pad, BACK, SELECT, media keys, focus restoration, and stable keys
   on the affected TV route.
 - Check observable behavior and state in tests. Keep shared tests independent

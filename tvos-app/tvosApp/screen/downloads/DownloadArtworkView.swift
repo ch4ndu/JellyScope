@@ -59,11 +59,18 @@ private struct DownloadArtworkContent: View {
     }
 
     private var pixelSize: CGSize? {
-        artworkPixelSize(bounds: bounds, displayScale: displayScale, decodeScale: CGFloat(appearanceModel.state.imageQuality.decodeScale))
+        let target = role == .logo
+            ? CGSize(width: TvDimensions.heroLogoWidth, height: TvDimensions.heroLogoHeight)
+            : bounds
+        return artworkPixelSize(
+            bounds: target,
+            displayScale: displayScale,
+            decodeScale: CGFloat(appearanceModel.state.imageQuality.decodeScale)
+        )
     }
 
     var body: some View {
-        Group {
+        ZStack(alignment: .leading) {
             if role == .logo {
                 if let image = model.image {
                     Image(uiImage: image)
@@ -86,9 +93,9 @@ private struct DownloadArtworkContent: View {
                     }
                 }
                 .clipped()
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { bounds = $0 }
             }
         }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { bounds = $0 }
         .onChange(of: pixelSize, initial: true) { _, size in model.setPixelSize(size) }
         .onAppear(perform: model.activate)
         .onDisappear(perform: model.deactivate)

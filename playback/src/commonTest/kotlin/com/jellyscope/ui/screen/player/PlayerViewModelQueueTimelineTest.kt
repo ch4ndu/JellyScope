@@ -26,6 +26,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
@@ -420,18 +421,100 @@ class PlayerViewModelQueueTimelineTest {
     @Test
     fun unresolvableQueueMetadataDoesNotExposeRawIdAsTitle() =
         runPlayerViewModelTest {
+            val queue = listOf("item-1", "item-2")
+            val fixture =
+                playerFixture(
+                    queue = queue,
+                    queueItems = listOf(mediaItem("item-1", "First")),
+                    detailFailures = setOf("item-2"),
+                )
             try {
-                val fixture =
-                    playerFixture(
-                        queue = listOf("item-1", "item-2"),
-                        queueItems = listOf(mediaItem("item-1", "First")),
-                        detailFailures = setOf("item-2"),
-                    )
                 runCurrent()
-
                 val playlist = (fixture.viewModel.state.value as PlayerUiState.Content).playlist
                 assertEquals("", playlist?.items?.first { item -> item.id == "item-2" }?.title)
+
+                fixture.viewModel.accept(PlayerIntent.ShuffleQueue)
+                fixture.controller.playbackStateFlow.value = playbackState(PlaybackStatus.Completed)
+                runCurrent()
+
+                val content = assertIs<PlayerUiState.Content>(fixture.viewModel.state.value)
+                val next = assertNotNull(content.upNext)
+                assertEquals("item-2", next.itemId)
+                assertEquals(1, next.index)
+                assertEquals("", next.title)
+                assertEquals(next.itemId, content.autoplayPolicy.itemId)
+                val completed = content.playbackState.status == PlaybackStatus.Completed
+                assertNotNull(content.autoplayPolicy.countdownDelayMs(countdownStarted = completed))
+                assertEquals(queue, fixture.repository.itemIdRequests.single())
             } finally {
+                fixture.viewModel.dispose()
+            }
+        }
+
+    @Test
+    fun lateQueueMetadataFillsTheShuffledOrderWithoutRevertingSelection() =
+        runPlayerViewModelTest {
+            val work = StandardTestDispatcher(TestCoroutineScheduler())
+            val ids = (1..QUEUE_METADATA_BATCH_SIZE + 1).map { index -> "item-$index" }
+            val fixture =
+                playerFixture(
+                    queue = ids,
+                    queueItems = ids.map { id -> mediaItem(id, "Title $id") },
+                    workDispatcher = work,
+                )
+            val player = fixture.viewModel
+
+            fun content() = assertIs<PlayerUiState.Content>(player.state.value)
+
+            try {
+                drainPlayerViewModelSchedulers(work)
+                fixture.controller.playbackStateFlow.value = playbackState(PlaybackStatus.Completed)
+                runCurrent()
+                val placeholders = assertNotNull(content().playlist)
+                assertEquals(ids, placeholders.items.map { it.id })
+                assertEquals("", placeholders.items[1].title)
+                assertEquals(PlaybackStatus.Completed, content().playbackState.status)
+                assertNull(content().upNext)
+
+                work.scheduler.runCurrent()
+                runCurrent()
+                assertEquals(1, fixture.repository.itemIdRequests.size)
+                assertEquals("Title item-2", content().upNext?.title)
+                assertEquals(
+                    "",
+                    content()
+                        .playlist
+                        ?.items
+                        ?.last()
+                        ?.title,
+                )
+
+                // Let shuffle commit while the final batch still has a projection in flight.
+                player.accept(PlayerIntent.ShuffleQueue)
+                runCurrent()
+                work.scheduler.runCurrent()
+                runCurrent()
+                val shuffled = assertNotNull(content().playlist)
+                val identity = content().autoplayPolicy.queueIdentity
+                val order = shuffled.items.map { it.id }
+                val lateIndex = order.indexOf(ids.last())
+                assertEquals(ids.first(), order.first())
+                assertTrue(lateIndex > 0)
+                assertEquals("", shuffled.items[lateIndex].title)
+                player.accept(PlayerIntent.PlayQueueItem(lateIndex))
+                assertNull(content().playbackItemId)
+                drainPlayerViewModelSchedulers(work)
+
+                val filled = assertNotNull(content().playlist)
+                assertEquals(ids.last(), content().playbackItemId)
+                assertEquals(identity, content().autoplayPolicy.queueIdentity)
+                assertEquals(lateIndex, filled.currentIndex)
+                assertEquals(order, filled.items.map { it.id })
+                assertTrue(filled.items.all { item -> item.title == "Title ${item.id}" })
+                assertEquals(ids, fixture.repository.itemIdRequests.flatten())
+            } finally {
+                player.dispose()
+                drainPlayerViewModelSchedulers(work)
             }
         }
 

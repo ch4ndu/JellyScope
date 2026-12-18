@@ -259,9 +259,10 @@ val tvosPresentationModule =
                 dispatchers = get(),
             )
         }
-        factory { (session: Session) ->
+        factory { parameters ->
             TvDownloadsPresenter(
-                session = session,
+                session = parameters.get<Session>(),
+                storageOnly = parameters.getOrNull<Boolean>() ?: false,
                 observeDownloads = get(),
                 getDownloadUsage = get(),
                 getDownloadSettings = get(),

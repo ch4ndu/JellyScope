@@ -90,7 +90,7 @@ fun PlayerScreen(
     SideEffect { onKidsExpandedChanged(!kidsMinimized && !isInPictureInPicture) }
     // The constructor already launched the first request; only later identities are admitted.
     val firstKidsLaunchRequestId = remember(viewModel) { kidsLaunchRequest?.requestId }
-    var playerSourceBounds by remember { mutableStateOf<Rect?>(null) }
+    val playerSourceBounds = remember { mutableStateOf<Rect?>(null) }
     val platformCapabilities = LocalPlatformCapabilities.current
     val currentOnBack by rememberUpdatedState(onBack)
     val currentOnOpenPlaybackSettings by rememberUpdatedState(onOpenPlaybackSettings)
@@ -153,7 +153,7 @@ fun PlayerScreen(
         remember(viewModel, platformCapabilities.desktopResizeModes) {
             { viewModel.accept(PlayerIntent.CycleResizeMode(twoState = platformCapabilities.desktopResizeModes)) }
         }
-    val onPlayerSourceBoundsChangedCallback = remember { { bounds: Rect? -> playerSourceBounds = bounds } }
+    val onPlayerSourceBoundsChangedCallback = remember { { bounds: Rect? -> playerSourceBounds.value = bounds } }
     val onPictureInPictureModeChangedCallback =
         remember(viewModel) {
             { inPictureInPicture: Boolean ->

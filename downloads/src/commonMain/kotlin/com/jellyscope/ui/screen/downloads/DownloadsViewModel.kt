@@ -43,6 +43,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -264,6 +265,12 @@ sealed interface DownloadsUiError {
     data object ArtifactInUse : DownloadsUiError
 }
 
+/** The shared detail route can borrow the list owner without keeping storage totals live. */
+enum class DownloadUsageScope {
+    ViewModel,
+    ResumedList,
+}
+
 /** Durable, account-scoped download state behind UseCases and Actions. */
 class DownloadsViewModel(
     private val session: Session,
@@ -281,13 +288,27 @@ class DownloadsViewModel(
     private val isDownloadArtifactLeasedUseCase: IsDownloadArtifactLeasedUseCase? = null,
     private val readDownloadArtworkUseCase: ReadDownloadArtworkUseCase? = null,
     private val workDispatcher: CoroutineDispatcher = platformIoDispatcher(),
+    usageScope: DownloadUsageScope = DownloadUsageScope.ViewModel,
 ) : ViewModel() {
     private val accountIdentity: AccountIdentity = session.accountIdentity()
     private val _state = MutableStateFlow(DownloadsUiState())
     val state: StateFlow<DownloadsUiState> = _state.asStateFlow()
     private val usageRefreshRequests = Channel<Unit>(Channel.CONFLATED)
+    private var usageConsumers = if (usageScope == DownloadUsageScope.ViewModel) 1 else 0
+    private var quotaRefreshPending = false
     private var leaseRefreshJob: Job? = null
-    private var leaseRefreshInitialized = false
+
+    private val needsUsageRefresh: Boolean
+        get() = usageConsumers > 0 || quotaRefreshPending
+
+    /**
+     * Call on Main when the list resumes, before [DownloadsIntent.Refresh].
+     * Invoke the returned function exactly once on Main when the list pauses or leaves composition.
+     */
+    fun observeUsage(): () -> Unit {
+        usageConsumers++
+        return { usageConsumers-- }
+    }
 
     fun accept(intent: DownloadsIntent) {
         when (intent) {
@@ -310,8 +331,16 @@ class DownloadsViewModel(
     init {
         viewModelScope.launch {
             for (request in usageRefreshRequests) {
+                if (!needsUsageRefresh) continue
+                quotaRefreshPending = false
                 refreshUsageNow()
                 delay(USAGE_REFRESH_COOLDOWN_MS)
+            }
+        }
+        // Overlay playback and deferred teardown can change leases without a screen resume or record update.
+        isDownloadArtifactLeasedUseCase?.let { leaseUseCase ->
+            viewModelScope.launch {
+                leaseUseCase.leaseRevision.collect { requestLeaseRefresh() }
             }
         }
         observeRecords()
@@ -335,21 +364,10 @@ class DownloadsViewModel(
                     reduce(DownloadsChange.RecordsFailed)
                 }.collect { records ->
                     val previous = _state.value
-                    val projection =
-                        withContext(workDispatcher) {
-                            DownloadRecordsProjection(
-                                sections = downloadSections(records, previous.sections),
-                                detailsByDownloadId =
-                                    records.associateBy(DownloadRecord::downloadId) { record ->
-                                        downloadDetailUi(record, previous.detailUi(record.downloadId))
-                                    },
-                            )
-                        }
-                    reduce(DownloadsChange.RecordsUpdated(records, projection.sections, projection.detailsByDownloadId))
+                    val projection = withContext(workDispatcher) { projectRecords(records, previous) }
+                    _state.update { current -> projection.applyTo(current) }
                     requestUsageRefresh()
-                    if (!leaseRefreshInitialized) {
-                        requestLeaseRefresh()
-                    }
+                    if (projection.completedArtifactsChanged) requestLeaseRefresh()
                 }
         }
     }
@@ -388,6 +406,7 @@ class DownloadsViewModel(
             reduce(DownloadsChange.QuotaStarted)
             try {
                 withContext(workDispatcher) { configureDownloadQuotaAction(quotaBytes) }
+                quotaRefreshPending = true
                 requestUsageRefresh()
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -575,44 +594,51 @@ class DownloadsViewModel(
     }
 
     private fun requestUsageRefresh() {
-        usageRefreshRequests.trySend(Unit)
+        if (needsUsageRefresh) usageRefreshRequests.trySend(Unit)
     }
 
     private fun requestLeaseRefresh() {
         val leaseUseCase = isDownloadArtifactLeasedUseCase ?: return
-        leaseRefreshInitialized = true
         leaseRefreshJob?.cancel()
+        val completed = _state.value.sections.completedRecords()
+        if (completed.isEmpty()) return
+        val revision = leaseUseCase.leaseRevision.value
         leaseRefreshJob =
             viewModelScope.launch {
-                val completed =
-                    _state.value.sections
-                        .firstOrNull { it.kind == DownloadsSectionKind.Completed }
-                        ?.records
-                        .orEmpty()
                 val leased =
-                    completed
-                        .mapNotNull { record ->
-                            val inUse =
-                                try {
-                                    withContext(workDispatcher) { leaseUseCase(accountIdentity, record.downloadId) }
-                                } catch (cancellation: CancellationException) {
-                                    throw cancellation
-                                } catch (exception: Throwable) {
-                                    downloadsViewModelLogger.w {
-                                        formatSafeFailureDiagnostic(
-                                            stage = "lease",
-                                            event = "failed",
-                                            operation = DiagnosticOperation.DownloadLease,
-                                            throwable = exception,
-                                        )
-                                    }
-                                    false
-                                }
-                            record.downloadId.value.takeIf { inUse }
-                        }.toSet()
-                reduce(DownloadsChange.LeasesUpdated(leased))
+                    withContext(workDispatcher) {
+                        buildSet<String> {
+                            for (record in completed) {
+                                ensureActive()
+                                if (record.businessKey.accountIdentity != accountIdentity) continue
+                                if (leaseUseCase.isLeased(record)) add(record.downloadId.value)
+                            }
+                        }
+                    }
+                ensureActive()
+                _state.update { current ->
+                    if (leaseUseCase.leaseRevision.value != revision) return@update current
+                    reduceDownloads(current, DownloadsChange.LeasesUpdated(leased))
+                }
             }
     }
+
+    private suspend fun IsDownloadArtifactLeasedUseCase.isLeased(record: DownloadRecord): Boolean =
+        try {
+            forRecord(accountIdentity, record)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (exception: Throwable) {
+            downloadsViewModelLogger.w {
+                formatSafeFailureDiagnostic(
+                    stage = "lease",
+                    event = "failed",
+                    operation = DiagnosticOperation.DownloadLease,
+                    throwable = exception,
+                )
+            }
+            false
+        }
 
     private suspend fun refreshUsageNow() {
         reduce(DownloadsChange.UsageStarted)
@@ -658,9 +684,60 @@ private const val USAGE_REFRESH_COOLDOWN_MS = 500L
 private const val TICKS_PER_MILLISECOND = 10_000L
 
 private data class DownloadRecordsProjection(
-    val sections: List<DownloadsSection>,
-    val detailsByDownloadId: Map<DownloadId, DownloadDetailUi>,
-)
+    val update: DownloadsChange.RecordsUpdated,
+    val completedArtifactsChanged: Boolean,
+) {
+    fun applyTo(current: DownloadsUiState): DownloadsUiState {
+        val next = reduceDownloads(current, update)
+        if (!completedArtifactsChanged || current.leasedDownloadIds.isEmpty()) return next
+
+        // A hint belongs to one generation, even when its download ID survives replacement.
+        val retained =
+            current.leasedDownloadIds.filterTo(mutableSetOf()) { id ->
+                val downloadId = DownloadId(id)
+                current.detailUi(downloadId)?.record.sameCompletedArtifact(next.detailUi(downloadId)?.record)
+            }
+        if (retained.size == current.leasedDownloadIds.size) return next
+        return reduceDownloads(next, DownloadsChange.LeasesUpdated(retained))
+    }
+}
+
+private fun projectRecords(
+    records: List<DownloadRecord>,
+    previous: DownloadsUiState,
+): DownloadRecordsProjection {
+    val sections = downloadSections(records, previous.sections)
+    val completed = sections.completedRecords()
+    val oldCompleted = previous.sections.completedRecords()
+    val completedArtifactsChanged =
+        when {
+            completed === oldCompleted -> false
+            completed.size != oldCompleted.size -> true
+            else -> completed.any { record -> !record.sameCompletedArtifact(previous.detailUi(record.downloadId)?.record) }
+        }
+    return DownloadRecordsProjection(
+        update =
+            DownloadsChange.RecordsUpdated(
+                records = records,
+                sections = sections,
+                detailsByDownloadId =
+                    records.associateBy(DownloadRecord::downloadId) { record ->
+                        downloadDetailUi(record, previous.detailUi(record.downloadId))
+                    },
+            ),
+        completedArtifactsChanged = completedArtifactsChanged,
+    )
+}
+
+private fun List<DownloadsSection>.completedRecords(): List<DownloadRecord> =
+    firstOrNull { it.kind == DownloadsSectionKind.Completed }?.records.orEmpty()
+
+private fun DownloadRecord?.sameCompletedArtifact(other: DownloadRecord?): Boolean =
+    this?.state == DownloadState.Completed &&
+        other?.state == DownloadState.Completed &&
+        downloadId == other.downloadId &&
+        businessKey.accountIdentity == other.businessKey.accountIdentity &&
+        attemptGeneration == other.attemptGeneration
 
 private fun DownloadCommandResult.diagnosticValue(): String =
     when (this) {

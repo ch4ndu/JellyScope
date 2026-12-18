@@ -12,6 +12,10 @@ import com.jellyscope.core.domain.playback.StreamMode
 import kotlinx.atomicfu.atomic
 import kotlinx.atomicfu.locks.ReentrantLock
 import kotlinx.atomicfu.locks.withLock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlin.experimental.ExperimentalObjCRefinement
 import kotlin.native.HiddenFromObjC
 
@@ -197,27 +201,35 @@ class OfflineArtifactLeaseRegistry {
     private val lock = ReentrantLock()
     private val activeLeaseCounts = mutableMapOf<OfflineArtifactLeaseIdentity, Int>()
     private val deleting = mutableSetOf<OfflineArtifactLeaseIdentity>()
+    private val _leaseRevision = MutableStateFlow(0L)
+    val leaseRevision: StateFlow<Long> = _leaseRevision.asStateFlow()
 
     fun acquire(
         identity: OfflineArtifactLeaseIdentity,
         artifactKind: DownloadArtifactKind,
         mainResource: TrustedOfflineArtifactResource,
         sidecarResources: List<TrustedOfflineArtifactResource> = emptyList(),
-    ): OfflineArtifactLease? =
-        lock.withLock {
-            if (identity in deleting) return@withLock null
-            val currentCount = activeLeaseCounts.getOrElse(identity) { 0 }
-            check(currentCount < Int.MAX_VALUE) { "Offline artifact lease count exceeded the supported range." }
-            val lease =
-                OfflineArtifactLease(
-                    artifactKind = artifactKind,
-                    mainResource = mainResource,
-                    sidecarResources = sidecarResources.toList(),
-                    releaseLease = { release(identity) },
-                )
-            activeLeaseCounts[identity] = currentCount + 1
-            lease
-        }
+    ): OfflineArtifactLease? {
+        var firstReader = false
+        val lease =
+            lock.withLock {
+                if (identity in deleting) return null
+                val currentCount = activeLeaseCounts.getOrElse(identity) { 0 }
+                check(currentCount < Int.MAX_VALUE) { "Offline artifact lease count exceeded the supported range." }
+                val admitted =
+                    OfflineArtifactLease(
+                        artifactKind = artifactKind,
+                        mainResource = mainResource,
+                        sidecarResources = sidecarResources.toList(),
+                        releaseLease = { release(identity) },
+                    )
+                activeLeaseCounts[identity] = currentCount + 1
+                firstReader = currentCount == 0
+                admitted
+            }
+        if (firstReader) invalidateLeaseHints()
+        return lease
+    }
 
     fun isLeased(identity: OfflineArtifactLeaseIdentity): Boolean = lock.withLock { activeLeaseCounts.getOrElse(identity) { 0 } > 0 }
 
@@ -259,11 +271,17 @@ class OfflineArtifactLeaseRegistry {
     private fun release(identity: OfflineArtifactLeaseIdentity) {
         lock.withLock {
             val current = activeLeaseCounts[identity] ?: return
-            if (current == 1) {
-                activeLeaseCounts.remove(identity)
-            } else {
+            if (current > 1) {
                 activeLeaseCounts[identity] = current - 1
+                return
             }
+            activeLeaseCounts.remove(identity)
         }
+        invalidateLeaseHints()
+    }
+
+    // Collectors can resume inline. Publish only after releasing the registry lock.
+    private fun invalidateLeaseHints() {
+        _leaseRevision.update { it + 1L }
     }
 }

@@ -243,7 +243,6 @@ internal fun PlayerGestureLayer(
     val currentOnSeekTo by rememberUpdatedState(onSeekTo)
     val currentOnSetPlaybackSpeed by rememberUpdatedState(onSetPlaybackSpeed)
     val currentOnHud by rememberUpdatedState(onHud)
-    val currentVolumeAndBrightnessEnabled by rememberUpdatedState(volumeAndBrightnessEnabled)
     val currentPlaybackGesturesEnabled by rememberUpdatedState(playbackGesturesEnabled)
     val currentOnFullscreenDrag by rememberUpdatedState(onFullscreenDrag)
     val currentOnFullscreenDragEnd by rememberUpdatedState(onFullscreenDragEnd)
@@ -261,7 +260,7 @@ internal fun PlayerGestureLayer(
             modifier
                 .onGloballyPositioned {
                     gestureCoordinates = it
-                }.pointerInput(volumeAndBrightnessEnabled, playbackGesturesEnabled, fullscreenDragDirections) {
+                }.pointerInput(gestureController, playbackGesturesEnabled, fullscreenDragDirections) {
                     coroutineScope {
                         var lastTapUptimeMs = 0L
                         var lastTapZone: PlayerTapZone? = null
@@ -369,13 +368,13 @@ internal fun PlayerGestureLayer(
                                                     }
                                                 if (currentOnFullscreenDrag != null && direction in fullscreenDragDirections) {
                                                     fullscreenDragDirection = direction
-                                                } else if (currentVolumeAndBrightnessEnabled) {
+                                                } else if (gestureController != null) {
                                                     verticalMode =
                                                         if (down.position.x < size.width / 2f) {
-                                                            gestureController?.beginBrightness()
+                                                            gestureController.beginBrightness()
                                                             PlayerVerticalGesture.Brightness
                                                         } else {
-                                                            gestureController?.beginVolume()
+                                                            gestureController.beginVolume()
                                                             PlayerVerticalGesture.Volume
                                                         }
                                                 }
@@ -388,33 +387,25 @@ internal fun PlayerGestureLayer(
                                                 currentOnFullscreenDrag?.invoke(totalOffset.y, initialVideoHeightPx, direction)
                                                 change.consume()
                                             }
-                                            val mode = verticalMode
-                                            if (mode != null) {
-                                                val distanceFull = (size.height * FULL_VERTICAL_SWIPE_HEIGHT_RATIO).coerceAtLeast(1f)
-                                                val deltaFraction = (down.position.y - change.position.y) / distanceFull
-                                                when (mode) {
-                                                    PlayerVerticalGesture.Brightness ->
-                                                        gestureController?.updateBrightness(deltaFraction)?.let { value ->
-                                                            currentOnHud(
-                                                                PlayerGestureHud.Meter(
-                                                                    type = PlayerGestureHudType.Brightness,
-                                                                    fraction = value,
-                                                                ),
-                                                            )
-                                                        }
-                                                    PlayerVerticalGesture.Volume ->
-                                                        gestureController?.updateVolume(deltaFraction)?.let { value ->
-                                                            currentOnHud(
-                                                                PlayerGestureHud.Meter(
-                                                                    type = PlayerGestureHudType.Volume,
-                                                                    fraction = value,
-                                                                ),
-                                                            )
-                                                        }
-                                                }
-                                                change.consume()
-                                            }
                                         }
+                                    }
+                                    val mode = verticalMode
+                                    if (mode != null && gestureController != null && (change.pressed || !change.isConsumed)) {
+                                        val distanceFull = (size.height * FULL_VERTICAL_SWIPE_HEIGHT_RATIO).coerceAtLeast(1f)
+                                        val deltaFraction = (down.position.y - change.position.y) / distanceFull
+                                        val meter =
+                                            when (mode) {
+                                                PlayerVerticalGesture.Brightness ->
+                                                    gestureController.updateBrightness(deltaFraction)?.let { value ->
+                                                        PlayerGestureHud.Meter(PlayerGestureHudType.Brightness, value)
+                                                    }
+                                                PlayerVerticalGesture.Volume ->
+                                                    gestureController.updateVolume(deltaFraction)?.let { value ->
+                                                        PlayerGestureHud.Meter(PlayerGestureHudType.Volume, value)
+                                                    }
+                                            }
+                                        if (meter != null) currentOnHud(meter)
+                                        if (change.pressed) change.consume()
                                     }
                                     if (!change.pressed) {
                                         fullscreenDragDirection?.let { direction ->

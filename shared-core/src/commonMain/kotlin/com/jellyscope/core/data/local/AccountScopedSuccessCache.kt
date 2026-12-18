@@ -25,6 +25,7 @@ internal class AccountScopedSuccessCache(
         boundaryEpoch: Long,
         key: String,
         forceRefresh: Boolean = false,
+        onStored: (() -> Unit)? = null,
         load: suspend () -> Result<T>,
     ): Result<T> {
         val registry = serverScopedStoreRegistry
@@ -52,11 +53,13 @@ internal class AccountScopedSuccessCache(
         if (cachedResult != null) return cachedResult
         val result = load()
         if (result.isSuccess) {
-            if (registry != null && lease != null) {
-                registry.withGuardedLease(lease) { store(cacheKey, result, forceRefresh) }
-            } else {
-                store(cacheKey, result, forceRefresh)
-            }
+            val stored =
+                if (registry != null && lease != null) {
+                    registry.withGuardedLease(lease) { store(cacheKey, result, forceRefresh) } == true
+                } else {
+                    store(cacheKey, result, forceRefresh)
+                }
+            if (stored) onStored?.invoke()
         }
         return result
     }
@@ -76,17 +79,17 @@ internal class AccountScopedSuccessCache(
         cacheKey: CacheKey,
         result: Result<*>,
         forceRefresh: Boolean,
-    ) {
+    ): Boolean =
         mutex.withLock {
             // An ordinary miss may finish after a refresh has populated this key.
-            if (!forceRefresh && cacheKey in entries) return@withLock
+            if (!forceRefresh && cacheKey in entries) return@withLock false
             entries.remove(cacheKey)
             entries[cacheKey] = result
             if (capacity != null && entries.size > capacity) {
                 entries.remove(entries.keys.first())
             }
+            true
         }
-    }
 
     override suspend fun clearServerScoped() {
         mutex.withLock { entries.clear() }

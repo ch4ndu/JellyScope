@@ -4,6 +4,7 @@ package com.jellyscope.ui.screen.player
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Rect
 import com.jellyscope.core.domain.playback.PlaybackStatus
@@ -14,7 +15,7 @@ import com.jellyscope.core.playback.DesktopDisplaySleep
 actual fun PlayerPlatformEffects(
     controller: PlayerController,
     content: PlayerUiState.Content?,
-    sourceBounds: Rect?,
+    sourceBounds: State<Rect?>?,
     commandCallbacks: PlayerPlatformCommandCallbacks,
     isFullscreen: Boolean,
     onPictureInPictureModeChanged: (Boolean) -> Unit,

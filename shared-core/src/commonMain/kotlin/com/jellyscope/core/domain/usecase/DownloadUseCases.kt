@@ -15,12 +15,22 @@ import com.jellyscope.core.domain.model.DownloadUsage
 import com.jellyscope.core.domain.model.OfflineArtworkRole
 import com.jellyscope.core.download.DownloadCleanupCoordinator
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 
 /** The durable current-account download list; no server or transfer is started here. */
 class ObserveDownloadsUseCase(
     private val repository: DownloadRepository,
 ) {
     operator fun invoke(accountIdentity: AccountIdentity): Flow<List<DownloadRecord>> = repository.observeDownloads(accountIdentity)
+
+    /** Retains every media source so a version switch can use the current item snapshot. */
+    fun item(
+        accountIdentity: AccountIdentity,
+        itemId: String,
+    ): Flow<List<DownloadRecord>> = repository.observeItemDownloads(accountIdentity, itemId)
+
+    /** Emits initially and on record invalidation. Read fresh totals with [GetDownloadUsageUseCase]. */
+    fun usageChanges(accountIdentity: AccountIdentity): Flow<Unit> = repository.observeUsageChanges(accountIdentity)
 }
 
 class GetDownloadUseCase(
@@ -90,10 +100,19 @@ class GetOfflinePlaybackPlanUseCase(
 class IsDownloadArtifactLeasedUseCase(
     private val repository: DownloadRepository,
 ) {
+    /** Recheck [forRecord] on the initial emission and changes. Discard results from older revisions. */
+    val leaseRevision: StateFlow<Long> = repository.leaseRevision
+
     suspend operator fun invoke(
         accountIdentity: AccountIdentity,
         downloadId: DownloadId,
     ): Boolean = repository.isArtifactLeased(accountIdentity, downloadId)
+
+    /** Recheck on playback return even if the observed generation is unchanged. */
+    suspend fun forRecord(
+        accountIdentity: AccountIdentity,
+        record: DownloadRecord,
+    ): Boolean = repository.isObservedArtifactLeased(accountIdentity, record)
 }
 
 class GetDownloadSettingsUseCase(

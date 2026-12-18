@@ -2,13 +2,15 @@
 
 package com.jellyscope.ui.navigation
 
+import com.jellyscope.core.domain.usecase.LibraryShuffleQueue
+
 internal class PlaybackQueueHandoffStore {
     private var nextKey = 0L
     private var pending: PendingQueue? = null
 
     fun put(itemIds: List<String>): String {
         val key = (++nextKey).toString()
-        pending = PendingQueue(key, itemIds.filter(String::isNotBlank).distinct())
+        pending = PendingQueue(key, LibraryShuffleQueue.from(itemIds))
         return key
     }
 
@@ -25,6 +27,6 @@ internal class PlaybackQueueHandoffStore {
 
     private data class PendingQueue(
         val key: String,
-        val itemIds: List<String>,
+        val itemIds: LibraryShuffleQueue,
     )
 }

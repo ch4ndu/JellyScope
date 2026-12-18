@@ -10,9 +10,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
-import com.jellyscope.ui.screen.settings.rememberSettingsBackdropImage
 import com.jellyscope.ui.theme.LocalAppBackgroundBrush
 import com.jellyscope.ui.theme.LocalJellyfinPalette
+import com.jellyscope.ui.component.launch.rememberLaunchBackdropImage as rememberSettingsBackdropImage
 
 /**
  * Settings owns no full-screen background. The hosted drawer installs this one

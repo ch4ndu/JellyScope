@@ -3,11 +3,6 @@
 import SharedTv
 import SwiftUI
 
-private struct PersonMediaFocusTarget: Hashable {
-    let section: String
-    let itemId: String
-}
-
 private struct PersonMediaFocusOwnerKey: FocusedValueKey {
     typealias Value = Bool
 }
@@ -21,6 +16,7 @@ private extension FocusedValues {
 
 struct PersonMediaGrid: View {
     let state: TvPersonState
+    let media: PersonMediaIndex
     let scrollProxy: ScrollViewProxy
     let onRetry: () -> Void
     let onLoadMore: (Int) -> Void
@@ -39,20 +35,15 @@ struct PersonMediaGrid: View {
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: TvDimensions.ribbonSpacing) {
-            if state.movies.isEmpty && state.shows.isEmpty {
+            if media.targets.isEmpty {
                 emptyContent
                     .focusedValue(\.personMediaFocusOwner, true)
             } else {
-                if !state.movies.isEmpty {
-                    section(title: String(localized: "Movies"), key: "movies", cards: state.movies, baseIndex: 0)
+                if !media.movies.isEmpty {
+                    section(title: String(localized: "Movies"), key: .movies, cards: media.movies)
                 }
-                if !state.shows.isEmpty {
-                    section(
-                        title: String(localized: "Shows"),
-                        key: "shows",
-                        cards: state.shows,
-                        baseIndex: state.movies.count
-                    )
+                if !media.shows.isEmpty {
+                    section(title: String(localized: "Shows"), key: .shows, cards: media.shows)
                 }
                 if state.isLoadingMore {
                     ProgressView()
@@ -68,11 +59,14 @@ struct PersonMediaGrid: View {
                 }
             }
         }
-        .onChange(of: topology) { _, _ in
+        .onChange(of: media.targets) { _, _ in
             guard isVisible, mediaOwnsFocus || focusRestorePending else { return }
             if focusedMediaOwner == true,
                let focusedTarget,
-               index(for: focusedTarget) != nil { return }
+               let index = media.firstIndex[focusedTarget] {
+                lastFocusedIndex = index
+                return
+            }
             focusRestorePending = true
             restoreFocus()
         }
@@ -90,7 +84,7 @@ struct PersonMediaGrid: View {
             focusRestorePending = false
         }
         .onChange(of: focusedTarget) { _, target in
-            guard let target, let index = index(for: target) else { return }
+            guard let target, let index = media.firstIndex[target] else { return }
             lastFocusedTarget = target
             lastFocusedIndex = index
             onLoadMore(index)
@@ -117,9 +111,8 @@ struct PersonMediaGrid: View {
 
     private func section(
         title: String,
-        key: String,
-        cards: [TvMediaCard],
-        baseIndex: Int
+        key: PersonMediaFocusTarget.Section,
+        cards: [TvMediaCard]
     ) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(title)
@@ -128,7 +121,7 @@ struct PersonMediaGrid: View {
                 columns: [GridItem(.adaptive(minimum: appearance.cards.posterWidth), spacing: TvDimensions.ribbonCardSpacing)],
                 spacing: TvDimensions.ribbonSpacing
             ) {
-                ForEach(Array(cards.enumerated()), id: \.element.id) { offset, card in
+                ForEach(cards, id: \.id) { card in
                     let target = PersonMediaFocusTarget(section: key, itemId: card.id)
                     MediaCardView(
                         card: card,
@@ -148,8 +141,10 @@ struct PersonMediaGrid: View {
                     .id(target)
                     .focused($focusedTarget, equals: target)
                     .focusedValue(\.personMediaFocusOwner, true)
-                    .defaultFocus($focusedTarget, initialTarget)
-                    .onAppear { onLoadMore(baseIndex + offset) }
+                    .defaultFocus($focusedTarget, media.targets.first)
+                    .onAppear {
+                        if let index = media.firstIndex[target] { onLoadMore(index) }
+                    }
                 }
             }
             .padding(.vertical, TvDimensions.ribbonFocusReserve)
@@ -173,26 +168,6 @@ struct PersonMediaGrid: View {
         }
     }
 
-    private var initialTarget: PersonMediaFocusTarget? {
-        if let card = state.movies.first {
-            return PersonMediaFocusTarget(section: "movies", itemId: card.id)
-        }
-        return state.shows.first.map { PersonMediaFocusTarget(section: "shows", itemId: $0.id) }
-    }
-
-    private var topology: String {
-        "movies:\(state.movies.map(\.id).joined(separator: ","))|shows:\(state.shows.map(\.id).joined(separator: ","))"
-    }
-
-    private func cards(in section: String) -> [TvMediaCard] {
-        section == "movies" ? state.movies : state.shows
-    }
-
-    private func index(for target: PersonMediaFocusTarget) -> Int? {
-        guard let offset = cards(in: target.section).firstIndex(where: { $0.id == target.itemId }) else { return nil }
-        return target.section == "movies" ? offset : state.movies.count + offset
-    }
-
     private func restoreFocus() {
         restoreTask?.cancel()
         restoreTask = Task { @MainActor in
@@ -202,7 +177,7 @@ struct PersonMediaGrid: View {
                 scrollProxy.scrollTo(target, anchor: .center)
                 await Task.yield()
                 guard !Task.isCancelled, isVisible else { return }
-                if restoredTarget == target, index(for: target) != nil {
+                if restoredTarget == target, media.firstIndex[target] != nil {
                     focusedTarget = target
                     return
                 }
@@ -211,19 +186,10 @@ struct PersonMediaGrid: View {
     }
 
     private var restoredTarget: PersonMediaFocusTarget? {
-        if let lastFocusedTarget, index(for: lastFocusedTarget) != nil {
+        if let lastFocusedTarget, media.firstIndex[lastFocusedTarget] != nil {
             return lastFocusedTarget
         }
-        let movies = state.movies
-        let index = lastFocusedIndex ?? 0
-        if index < movies.count {
-            return PersonMediaFocusTarget(section: "movies", itemId: movies[index].id)
-        }
-        let shows = state.shows
-        guard !shows.isEmpty else {
-            return movies.last.map { PersonMediaFocusTarget(section: "movies", itemId: $0.id) }
-        }
-        let offset = min(index - movies.count, shows.count - 1)
-        return PersonMediaFocusTarget(section: "shows", itemId: shows[offset].id)
+        guard let lastFocusedIndex, !media.targets.isEmpty else { return media.targets.first }
+        return media.targets[min(lastFocusedIndex, media.targets.count - 1)]
     }
 }

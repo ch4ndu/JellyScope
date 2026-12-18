@@ -221,23 +221,24 @@ private fun LibraryListItem(
             horizontalArrangement = Arrangement.spacedBy(Dimensions.formSpacing),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val thumbnailWidth = Dimensions.listThumbnailWidth.tileScaled()
             Surface(
                 modifier =
                     Modifier
-                        .width(Dimensions.listThumbnailWidth.tileScaled())
+                        .width(thumbnailWidth)
                         .aspectRatio(Dimensions.listThumbnailAspectRatio),
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
                 val imageUrl = item.backdropUrl ?: item.imageUrl
                 if (imageUrl != null) {
+                    val imageRef = if (item.backdropUrl != null) item.backdropRef else item.imageRef
+                    val decode = rememberCardImageDecode(thumbnailWidth, CardImageAspect.Wide)
+                    val request =
+                        imageRef?.let { ref -> authenticatedImageRequest(ref, session, decode) }
+                            ?: authenticatedImageRequest(imageUrl, session, decode)
                     AsyncImage(
-                        model =
-                            authenticatedImageRequest(
-                                imageUrl,
-                                session,
-                                rememberCardImageDecode(Dimensions.listThumbnailWidth.tileScaled(), CardImageAspect.Wide),
-                            ),
+                        model = request,
                         contentDescription = null,
                         modifier =
                             Modifier

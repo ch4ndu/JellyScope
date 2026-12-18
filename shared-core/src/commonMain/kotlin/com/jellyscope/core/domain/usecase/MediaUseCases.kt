@@ -164,10 +164,18 @@ class GetRecentlyAddedUseCase(
     suspend operator fun invoke() = mediaRepository.getRecentlyAdded()
 }
 
+/** Only a confirmed source load satisfies the first resume. Cached and unknown results still need a refresh. */
+data class DiscoveryLoad<T>(
+    val value: T,
+    val isFresh: Boolean = false,
+)
+
 class GetUpcomingEpisodesUseCase(
     private val mediaRepository: MediaRepository,
 ) {
     suspend operator fun invoke(forceRefresh: Boolean = false) = mediaRepository.getUpcomingEpisodes(forceRefresh)
+
+    suspend fun withFreshness(forceRefresh: Boolean) = mediaRepository.getUpcomingEpisodesWithFreshness(forceRefresh)
 }
 
 class GetFavoritesUseCase(
@@ -191,10 +199,34 @@ class GetLibraryItemsUseCase(
     suspend operator fun invoke(request: LibraryItemsRequest) = mediaRepository.getLibraryItems(request)
 }
 
+/** Owns the first occurrence of each nonblank ID so navigation can retain the order without copying it. */
+class LibraryShuffleQueue internal constructor(
+    itemIds: Sequence<String?>,
+) : AbstractList<String>(),
+    RandomAccess {
+    private val ids =
+        buildList<String> {
+            val seen = HashSet<String>()
+            for (id in itemIds) {
+                if (!id.isNullOrBlank() && seen.add(id)) add(id)
+            }
+        }
+
+    override val size: Int get() = ids.size
+
+    override fun get(index: Int): String = ids[index]
+
+    companion object {
+        fun from(itemIds: List<String>): LibraryShuffleQueue =
+            if (itemIds is LibraryShuffleQueue) itemIds else LibraryShuffleQueue(itemIds.asSequence())
+    }
+}
+
 class GetLibraryShuffleQueueUseCase(
     private val mediaRepository: MediaRepository,
 ) {
-    suspend operator fun invoke(request: LibraryShuffleRequest) = mediaRepository.getLibraryShuffleQueue(request)
+    suspend operator fun invoke(request: LibraryShuffleRequest): Result<List<String>> =
+        mediaRepository.getLibraryShuffleQueue(request).map { LibraryShuffleQueue.from(it) }
 }
 
 class GetLibraryFiltersUseCase(
@@ -210,6 +242,11 @@ class GetGenresUseCase(
         parentId: String? = null,
         forceRefresh: Boolean = false,
     ) = mediaRepository.getGenres(parentId, forceRefresh)
+
+    suspend fun withFreshness(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ) = mediaRepository.getGenresWithFreshness(parentId, forceRefresh)
 }
 
 class GetStudiosUseCase(
@@ -219,6 +256,11 @@ class GetStudiosUseCase(
         parentId: String? = null,
         forceRefresh: Boolean = false,
     ) = mediaRepository.getStudios(parentId, forceRefresh)
+
+    suspend fun withFreshness(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ) = mediaRepository.getStudiosWithFreshness(parentId, forceRefresh)
 }
 
 class GetMediaSegmentsUseCase(
@@ -234,6 +276,11 @@ class GetCollectionsUseCase(
         parentId: String? = null,
         forceRefresh: Boolean = false,
     ) = mediaRepository.getCollections(parentId, forceRefresh)
+
+    suspend fun withFreshness(
+        parentId: String?,
+        forceRefresh: Boolean,
+    ) = mediaRepository.getCollectionsWithFreshness(parentId, forceRefresh)
 }
 
 class GetLibraryRecommendationSectionUseCase(
@@ -300,6 +347,8 @@ class GetSuggestionsUseCase(
     private val mediaRepository: MediaRepository,
 ) {
     suspend operator fun invoke(forceRefresh: Boolean = false) = mediaRepository.getSuggestions(forceRefresh)
+
+    suspend fun withFreshness(forceRefresh: Boolean) = mediaRepository.getSuggestionsWithFreshness(forceRefresh)
 }
 
 class GetItemsByIdsUseCase(

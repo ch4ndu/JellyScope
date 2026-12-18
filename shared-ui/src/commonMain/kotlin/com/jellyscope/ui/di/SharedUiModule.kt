@@ -6,6 +6,7 @@ import com.jellyscope.core.data.local.ServerScopedStoreRegistry
 import com.jellyscope.core.domain.action.QuickConnectLoginAction
 import com.jellyscope.core.domain.model.DownloadId
 import com.jellyscope.core.domain.model.LibraryCollectionType
+import com.jellyscope.core.domain.model.LibraryFilterSelection
 import com.jellyscope.core.domain.model.ServerInfo
 import com.jellyscope.core.domain.model.Session
 import com.jellyscope.core.domain.model.SessionState
@@ -20,6 +21,7 @@ import com.jellyscope.ui.screen.detail.OpenSubtitleSearchViewModel
 import com.jellyscope.ui.screen.detail.SeriesViewModel
 import com.jellyscope.ui.screen.detail.platformAmbientColorExtractor
 import com.jellyscope.ui.screen.discover.DiscoverViewModel
+import com.jellyscope.ui.screen.downloads.DownloadUsageScope
 import com.jellyscope.ui.screen.downloads.DownloadsViewModel
 import com.jellyscope.ui.screen.find.FindViewModel
 import com.jellyscope.ui.screen.grid.GridViewModel
@@ -157,11 +159,13 @@ val sharedUiModule =
                 setGridSortAction = get(),
             )
         }
-        viewModel { (session: Session, parentId: String?, collectionType: LibraryCollectionType) ->
+        viewModel { parameters ->
+            val (session: Session, parentId: String?, collectionType: LibraryCollectionType) = parameters
             LibraryBrowseViewModel(
                 session = session,
                 parentId = parentId,
                 collectionType = collectionType,
+                initialFilters = parameters.getOrNull<LibraryFilterSelection>() ?: LibraryFilterSelection(),
                 getLibraryItemsUseCase = get(),
                 getLibraryShuffleQueueUseCase = get(),
                 getLibraryFiltersUseCase = get(),
@@ -213,6 +217,7 @@ val sharedUiModule =
             val appInfo = get<AppInfo>()
             SettingsViewModel(
                 session = session,
+                loadDownloadUsageOnInit = false,
                 versionName = appInfo.versionName,
                 sourceRevision = appInfo.sourceRevision,
                 playerBackendPolicy = playerBackendPolicy,
@@ -261,9 +266,10 @@ val sharedUiModule =
                 sendPlaybackTimelineAction = get(),
             )
         }
-        viewModel { (session: Session) ->
+        viewModel { parameters ->
             DownloadsViewModel(
-                session = session,
+                session = parameters.get<Session>(),
+                usageScope = parameters.getOrNull<DownloadUsageScope>() ?: DownloadUsageScope.ViewModel,
                 observeDownloadsUseCase = get(),
                 getDownloadUsageUseCase = get(),
                 getDownloadSettingsUseCase = get(),

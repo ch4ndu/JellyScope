@@ -19,11 +19,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import com.jellyscope.ui.adaptive.LocalWindowWidthTier
 import com.jellyscope.ui.adaptive.WindowWidthTier
-import com.jellyscope.ui.generated.resources.Res
-import com.jellyscope.ui.generated.resources.launch_backdrop_landscape
-import com.jellyscope.ui.generated.resources.launch_backdrop_portrait
 import com.jellyscope.ui.theme.AmbientLaunchTokens
-import org.jetbrains.compose.resources.painterResource
 
 /**
  * Edge-to-edge root for the logged-out Ambient launch flow.
@@ -61,19 +57,14 @@ fun AmbientLaunchScaffold(
                             ),
                         ),
             ) {
-                Image(
-                    painter =
-                        painterResource(
-                            if (useLandscapeBackdrop) {
-                                Res.drawable.launch_backdrop_landscape
-                            } else {
-                                Res.drawable.launch_backdrop_portrait
-                            },
-                        ),
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                )
+                rememberLaunchBackdropImage(useLandscapeBackdrop)?.let { backdrop ->
+                    Image(
+                        bitmap = backdrop,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
                 // Uniform dim so the poster wall stays subtle behind the UI, then
                 // a directional scrim for text legibility on the content side.
                 Box(

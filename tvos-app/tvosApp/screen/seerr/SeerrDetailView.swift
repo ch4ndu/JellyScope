@@ -3,6 +3,14 @@
 import SharedTv
 import SwiftUI
 
+private extension TvSeerrSeason {
+    var focusID: String { "season:\(number)" }
+}
+
+private extension TvSeerrCard {
+    var similarFocusID: String { "similar:\(id)" }
+}
+
 struct SeerrDetailView: View {
     let state: TvSeerrDetailState
     let onBack: () -> Void
@@ -17,6 +25,7 @@ struct SeerrDetailView: View {
     let onFocus: (String) -> Void
     let onPosition: (String, String?) -> Void
     @State private var restoreTarget: String?
+    @State private var pendingShelfFocus: String?
     @State private var verticalAnchor: String?
     @State private var seasonAnchor: String?
     @State private var castAnchor: String?
@@ -31,7 +40,7 @@ struct SeerrDetailView: View {
                 VStack(alignment: .leading, spacing: 36) {
                     hero.id("hero")
                     metadata
-                    if !state.cast.isEmpty { cast.id("cast-section") }
+                    if !state.castCredits.isEmpty { cast.id("cast-section") }
                     if state.relatedPhase != TvSeerrRelatedPhase.notattempted && (state.relatedPhase != TvSeerrRelatedPhase.ready || !state.similar.isEmpty) { similar.id("similar-section") }
                     if demo != nil {
                         TmdbCredits()
@@ -53,22 +62,25 @@ struct SeerrDetailView: View {
                 castAnchor = state.castAnchor
                 similarAnchor = state.similarAnchor
                 restoreTarget = state.focusedId
-                let target = restorationTarget(state.focusedId)
-                proxy.scrollTo(target, anchor: .center)
-                DispatchQueue.main.async { focusedID = target }
             }
+            .task(id: state.loading) {
+                pendingShelfFocus = nil
+                if state.loading { restoreTarget = restoreTarget ?? state.focusedId }
+                let target = restorationTarget(restoreTarget ?? state.focusedId)
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                reveal(target, using: proxy)
+            }
+            .onDisappear { pendingShelfFocus = nil }
             .onChange(of: focusedID) { _, id in
                 guard let id else { return }
-                if id == restoreTarget || (id != "recovery" && id != "loading" && id != "summary") { restoreTarget = nil }
-                if restoreTarget == nil { onFocus(id) }
-            }
-            .onChange(of: state.loading) { _, loading in
-                if !loading {
-                    let saved = restoreTarget ?? state.focusedId
-                    let target = restorationTarget(saved)
-                    proxy.scrollTo(target, anchor: .center)
-                    DispatchQueue.main.async { focusedID = target }
+                let placeholder = id == "recovery" || id == "loading" || id == "summary"
+                if pendingShelfFocus != nil && placeholder { return }
+                if id == restoreTarget || !placeholder {
+                    pendingShelfFocus = nil
+                    restoreTarget = nil
                 }
+                if restoreTarget == nil { onFocus(id) }
             }
         }
         .background(appearance.background)
@@ -121,21 +133,23 @@ struct SeerrDetailView: View {
     private var seasons: some View {
         Text(SeerrCopy.text("seerr.seasons.choose")).font(.title2.bold())
         ScrollView(.horizontal) {
-            HStack(alignment: .top, spacing: 24) {
-                ForEach(state.seasons, id: \.number) { season in
+            LazyHStack(alignment: .top, spacing: 24) {
+                ForEach(state.seasons, id: \.focusID) { season in
                     VStack(alignment: .leading, spacing: 10) {
                         if demo != nil, let poster = season.posterUrl {
                             SeerrPosterView(url: poster, width: appearance.cards.posterWidth)
                         }
                         seasonControl(season)
-                            .focused($focusedID, equals: "season:\(season.number)")
+                            .focused($focusedID, equals: season.focusID)
                             .accessibilityAddTraits(season.selected ? .isSelected : [])
                             .accessibilityHint(season.reasonKey.map(SeerrCopy.text) ?? "")
                         Text(String(format: SeerrCopy.text("seerr.season.episodes"), Int(season.episodeCount)))
                         SeerrMessage(key: season.availabilityKey)
                         if let reason = season.reasonKey { SeerrMessage(key: reason) }
                     }
-                    .frame(width: appearance.cards.posterWidth, alignment: .leading).id("season:\(season.number)")
+                    .frame(width: appearance.cards.posterWidth, alignment: .leading)
+                    .id(season.focusID)
+                    .onChange(of: pendingShelfFocus, initial: true) { _, _ in focusIfPending(season.focusID) }
                 }
             }
             .scrollTargetLayout()
@@ -143,6 +157,32 @@ struct SeerrDetailView: View {
         }
         .scrollPosition(id: $seasonAnchor)
         .focusSection()
+        .id("seasons-section")
+    }
+
+    private func reveal(_ target: String, using proxy: ScrollViewProxy) {
+        if target.hasPrefix("season:") {
+            proxy.scrollTo("seasons-section", anchor: .center)
+            seasonAnchor = target
+        } else if target.hasPrefix("cast:") {
+            proxy.scrollTo("cast-section", anchor: .center)
+            castAnchor = target
+        } else if target.hasPrefix("similar:") {
+            proxy.scrollTo("similar-section", anchor: .center)
+            similarAnchor = target
+        } else {
+            proxy.scrollTo(target, anchor: .center)
+            focusedID = target
+            return
+        }
+        pendingShelfFocus = target
+    }
+
+    // Offscreen lazy children can accept focus only after the horizontal scroll mounts them.
+    private func focusIfPending(_ id: String) {
+        guard pendingShelfFocus == id else { return }
+        pendingShelfFocus = nil
+        focusedID = id
     }
 
     private func restorationTarget(_ preferred: String?) -> String {
@@ -159,13 +199,13 @@ struct SeerrDetailView: View {
         case "reconcile" where state.reconciliationRequired: return preferred
         case "similar-retry" where state.relatedEnabled && (state.relatedPhase == TvSeerrRelatedPhase.error || state.relatedPhase == TvSeerrRelatedPhase.interrupted): return preferred
         default:
-            if state.selectionEnabled && state.seasons.contains(where: { "season:\($0.number)" == preferred && $0.enabled }) {
+            if state.selectionEnabled && state.seasons.contains(where: { $0.focusID == preferred && $0.enabled }) {
                 return preferred
             }
-            if state.cast.enumerated().contains(where: { "cast:\($0.offset):\($0.element.id)" == preferred }) {
+            if state.castCredits.contains(where: { $0.id == preferred }) {
                 return preferred
             }
-            if state.relatedEnabled && state.similar.contains(where: { "similar:\($0.id)" == preferred }) {
+            if state.relatedEnabled && state.similar.contains(where: { $0.similarFocusID == preferred }) {
                 return preferred
             }
             return defaultTarget
@@ -221,8 +261,9 @@ struct SeerrDetailView: View {
         VStack(alignment: .leading, spacing: 24) {
             Text(SeerrCopy.text("seerr.cast")).font(.title2.bold()).padding(.horizontal, TvDimensions.screenInset)
             ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 24) {
-                    ForEach(Array(state.cast.enumerated()), id: \.offset) { index, member in
+                LazyHStack(alignment: .top, spacing: 24) {
+                    ForEach(state.castCredits, id: \.id) { credit in
+                        let member = credit.member
                         VStack(alignment: .leading, spacing: 10) {
                             SeerrPosterView(url: member.profileUrl, width: appearance.cards.peopleWidth, isPerson: true)
                             Text(member.name).font(.headline)
@@ -230,7 +271,8 @@ struct SeerrDetailView: View {
                         }
                         .frame(width: appearance.cards.peopleWidth, alignment: .leading)
                         .accessibilityElement(children: .combine)
-                        .focusable().focused($focusedID, equals: "cast:\(index):\(member.id)").id("cast:\(index):\(member.id)")
+                        .focusable().focused($focusedID, equals: credit.id).id(credit.id)
+                        .onChange(of: pendingShelfFocus, initial: true) { _, _ in focusIfPending(credit.id) }
                     }
                 }
                 .scrollTargetLayout()
@@ -257,7 +299,7 @@ struct SeerrDetailView: View {
             }
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 34) {
-                    ForEach(state.similar, id: \.id) { card in
+                    ForEach(state.similar, id: \.similarFocusID) { card in
                         Button {
                             onSimilar(card.id, verticalAnchor, similarAnchor)
                         } label: {
@@ -267,7 +309,8 @@ struct SeerrDetailView: View {
                         }
                         .buttonStyle(.card)
                         .disabled(!state.relatedEnabled || state.loading)
-                        .focused($focusedID, equals: "similar:\(card.id)").id("similar:\(card.id)")
+                        .focused($focusedID, equals: card.similarFocusID).id(card.similarFocusID)
+                        .onChange(of: pendingShelfFocus, initial: true) { _, _ in focusIfPending(card.similarFocusID) }
                     }
                 }
                 .scrollTargetLayout()

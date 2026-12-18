@@ -99,6 +99,8 @@ data class DiscoverFacetUi(
 sealed interface DiscoverIntent {
     data object Retry : DiscoverIntent
 
+    data object Resumed : DiscoverIntent
+
     data object RefreshSilently : DiscoverIntent
 
     data object RetryGenres : DiscoverIntent

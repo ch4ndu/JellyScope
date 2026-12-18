@@ -63,7 +63,7 @@ internal fun TvDiscoverScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     OnResumeEffect {
-        viewModel.accept(DiscoverIntent.RefreshSilently)
+        viewModel.accept(DiscoverIntent.Resumed)
     }
 
     TvDiscoverContent(

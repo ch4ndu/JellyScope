@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jellyscope.core.domain.model.DOWNLOAD_BYTES_PER_GB
 import com.jellyscope.core.domain.model.DownloadId
@@ -53,7 +54,6 @@ import com.jellyscope.core.domain.model.wholeGbDownloadQuotaBytes
 import com.jellyscope.ui.adaptive.adaptiveHorizontalContentPadding
 import com.jellyscope.ui.adaptive.tileScaled
 import com.jellyscope.ui.component.AppTopBar
-import com.jellyscope.ui.component.OnResumeEffect
 import com.jellyscope.ui.component.appNavigationBarContentPadding
 import com.jellyscope.ui.component.appTopBarContentPadding
 import com.jellyscope.ui.generated.resources.Res
@@ -103,7 +103,7 @@ fun DownloadsScreen(
     bottomContentPadding: Dp = Dimensions.zero,
     viewModel: DownloadsViewModel =
         koinViewModel(
-            parameters = { parametersOf(session) },
+            parameters = { parametersOf(session, DownloadUsageScope.ResumedList) },
         ),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -111,10 +111,12 @@ fun DownloadsScreen(
     var lastSelectedDownloadId by rememberSaveable(session.serverId, session.userId) { mutableStateOf<String?>(null) }
     var lastSelectedSemanticIndex by rememberSaveable(session.serverId, session.userId) { mutableStateOf<Int?>(null) }
     var pendingRestoreDownloadId by rememberSaveable(session.serverId, session.userId) { mutableStateOf<String?>(null) }
-    OnResumeEffect {
+    LifecycleResumeEffect(viewModel) {
+        val stopObservingUsage = viewModel.observeUsage()
         viewModel.accept(DownloadsIntent.Refresh)
         viewModel.accept(DownloadsIntent.WakeQueueOnScreenResume)
         pendingRestoreDownloadId = lastSelectedDownloadId
+        onPauseOrDispose { stopObservingUsage() }
     }
 
     DownloadsContent(

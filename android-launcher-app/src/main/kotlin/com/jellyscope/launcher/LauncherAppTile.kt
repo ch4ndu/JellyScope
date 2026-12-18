@@ -41,6 +41,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -70,6 +71,12 @@ internal val KeyEvent.isRepeatedLauncherActivation: Boolean
                 else -> false
             }
 
+private class TileAnchor {
+    var coordinates: LayoutCoordinates? = null
+
+    fun bounds(): Rect? = coordinates?.takeIf { it.isAttached }?.boundsInWindow()?.takeUnless { it.isEmpty }
+}
+
 @Composable
 internal fun LauncherAppTile(
     app: LauncherApp?,
@@ -91,9 +98,12 @@ internal fun LauncherAppTile(
     DisposableEffect(focus, container) {
         onDispose { focus.releaseTile(container) }
     }
-    key(interactionEpoch) {
+    key(target, interactionEpoch) {
         var focused by remember { mutableStateOf(false) }
-        var bounds by remember { mutableStateOf(Rect.Zero) }
+        val anchor = remember { TileAnchor() }
+        DisposableEffect(anchor) {
+            onDispose { anchor.coordinates = null }
+        }
         var size by remember { mutableStateOf(IntSize.Zero) }
         val active = focused || selected || moving
         val artwork = app?.banner ?: app?.icon
@@ -122,7 +132,7 @@ internal fun LauncherAppTile(
                 .launcherFocus(focus, target)
                 .bringIntoViewRequester(reveal)
                 .onSizeChanged { size = it }
-                .onGloballyPositioned { bounds = it.boundsInWindow() }
+                .onGloballyPositioned { anchor.coordinates = it }
                 .onFocusChanged {
                     focused = it.isFocused
                     if (it.isFocused && window.isWindowFocused) focus.retainTile(container)
@@ -139,8 +149,10 @@ internal fun LauncherAppTile(
                     onLongClick =
                         onLongClick?.let { action ->
                             {
-                                focus.request(target)
-                                action(bounds)
+                                anchor.bounds()?.let { bounds ->
+                                    focus.request(target)
+                                    action(bounds)
+                                }
                             }
                         },
                     onClick = onClick,

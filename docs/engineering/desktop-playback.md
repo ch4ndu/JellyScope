@@ -34,8 +34,11 @@
   surface and detach callbacks until actual destruction, then report
   `Terminated`. Quarantine an undrained Render API executor. On Metal, keep
   resources when destruction throws and completion is unknown.
-- Run `sub-add` outside the lifecycle lock. libmpv still serializes
-  `mpv_command`, so a slow sidecar fetch can delay another native command.
+- Run `sub-add` outside the lifecycle lock. While it holds up libmpv, dispatch
+  stop and seek off the UI thread. Order replacement `loadfile` after the
+  pending stop or admitted seek. Publish the new prepare epoch immediately
+  and replay its controls only on the matching load. A failed stop retains
+  the outgoing offline lease until destruction.
 
 ### Classify mpv errors and initialize tracks
 

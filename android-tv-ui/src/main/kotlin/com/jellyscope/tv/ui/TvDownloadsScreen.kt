@@ -39,6 +39,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Icon
 import com.jellyscope.core.domain.model.DOWNLOAD_BYTES_PER_GB
@@ -55,7 +56,6 @@ import com.jellyscope.tv.ui.focus.rememberChildRequester
 import com.jellyscope.tv.ui.focus.rememberTvFocusScopeNode
 import com.jellyscope.tv.ui.focus.tvFocusScope
 import com.jellyscope.ui.adaptive.tileScaled
-import com.jellyscope.ui.component.OnResumeEffect
 import com.jellyscope.ui.screen.detail.requestFocusSafely
 import com.jellyscope.ui.screen.downloads.DownloadRecordsStatus
 import com.jellyscope.ui.screen.downloads.DownloadsIntent
@@ -157,9 +157,11 @@ internal fun TvDownloadsScreen(
     var quotaDialogVisible by rememberSaveable(session.serverId, session.userId) { mutableStateOf(false) }
     var returnFocusKey by rememberSaveable(session.serverId, session.userId) { mutableStateOf<String?>(null) }
 
-    OnResumeEffect {
+    LifecycleResumeEffect(viewModel) {
+        val stopObservingUsage = viewModel.observeUsage()
         viewModel.accept(DownloadsIntent.Refresh)
         if (!completedOnly) viewModel.accept(DownloadsIntent.WakeQueueOnScreenResume)
+        onPauseOrDispose { stopObservingUsage() }
     }
 
     TvDownloadsContent(
@@ -230,7 +232,7 @@ private fun TvDownloadsContent(
             if (allocationNeedsAttention && !hasPausedDownloads) {
                 semanticKeys
             } else {
-                semanticKeys.drop(1) + TV_DOWNLOADS_MANAGE_FOCUS_KEY
+                (semanticKeys.asSequence().drop(1) + TV_DOWNLOADS_MANAGE_FOCUS_KEY).asIterable()
             }
         }
     val restoreRequest = focusScope.restoreRequest()
@@ -317,7 +319,7 @@ private fun TvDownloadsContent(
     LaunchedEffect(returnFocusKey, modalVisible, loading, semanticKeys) {
         val requestedKey = returnFocusKey ?: return@LaunchedEffect
         if (!modalVisible && !loading) {
-            val fallbackKeys = listOf(requestedKey) + defaultFocusKeys.filterNot { key -> key == requestedKey }
+            val fallbackKeys = (sequenceOf(requestedKey) + defaultFocusKeys).asIterable()
             requestTvFocusWithRetry { focusScope.requestEntry(fallbackKeys) }
             onReturnFocusConsumed()
         }
@@ -325,7 +327,7 @@ private fun TvDownloadsContent(
 
     LaunchedEffect(focusedKey, modalVisible, loading, semanticKeys, hostedRail.railHasFocus) {
         val previousKey = focusedKey ?: return@LaunchedEffect
-        if (!modalVisible && !loading && !hostedRail.railHasFocus && previousKey !in semanticKeys) {
+        if (!modalVisible && !loading && !hostedRail.railHasFocus && previousKey !in semanticIndexByFocusKey) {
             requestTvFocusWithRetry { focusScope.requestEntry(defaultFocusKeys) }
         }
     }

@@ -13,6 +13,8 @@ struct DownloadsView: View {
     @State private var lastFocusedDownloadId: String?
     @State private var lastFocusedIndex: Int?
     @State private var restoreFocusPending = false
+    @State private var refreshListOnReturn = false
+    @State private var returningToDetailFromPlayback = false
 
     init(
         session: Session,
@@ -84,6 +86,12 @@ struct DownloadsView: View {
             }
         }
         .navigationTitle(String(localized: "Downloads"))
+        .onDisappear { refreshListOnReturn = !showingStorage }
+        .onAppear {
+            guard refreshListOnReturn else { return }
+            refreshListOnReturn = false
+            model.refresh()
+        }
         .toolbar {
             ToolbarItem {
                 Button(action: model.refresh) {
@@ -92,16 +100,24 @@ struct DownloadsView: View {
             }
         }
         .sheet(isPresented: $showingStorage) {
-            DownloadSettingsView(session: session)
+            DownloadSettingsView(model: model)
         }
         .navigationDestination(for: DownloadDetailRoute.self) { route in
             DownloadDetailView(
                 session: session,
                 downloadId: route.downloadId,
                 model: model,
-                onPlay: onPlay,
+                onPlay: { id, restart in
+                    returningToDetailFromPlayback = true
+                    onPlay(id, restart)
+                },
                 onReturn: requestFocusRestoration
             )
+            .onAppear {
+                guard returningToDetailFromPlayback else { return }
+                returningToDetailFromPlayback = false
+                model.refresh()
+            }
         }
         .onChange(of: focusedDownloadId) { _, downloadId in
             guard let downloadId,
@@ -114,6 +130,7 @@ struct DownloadsView: View {
 
     private var storageSection: some View {
         Button {
+            if !model.state.isRefreshingStorage { model.refreshStorage() }
             showingStorage = true
         } label: {
             HStack {
